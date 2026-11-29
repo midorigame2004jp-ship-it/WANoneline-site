@@ -910,18 +910,19 @@ if (typeof window !== 'undefined') window.__MENU_WORDS = MENU_WORDS;
 //   既定まで localStorage に書くと陽性対照が効かなくなる。保存するのは「変えた項目」だけ。
 // 【段階フラグは出さない】__TERRAIN_AS_PATH などは陽性対照の道具で、意味が違う。
 const SETTING_DEFS = [
+  // 【2026-11-29】地面を WebGL で描くようになって段の数は重さに効かない（以前は段ごとに1つの塗りだった）。見た目の選択として残す
   { id: 'terrainBands', label: '地形の色の段数', 既定: 12, min: 2, max: 48, step: 1,
-    note: '多いほどなめらか。描く物が段の数だけ増える（すぐ効く）' },
+    note: '多いほどなめらか。少ないと地形図のような色分けになる（すぐ効く）' },
   // 【地形の網目は「メートル」で決める・2026-11-28 ユーザー報告「範囲を大きくすると拡大しても地面の高さがほぼ無いようになる」】
   //   従来は範囲を「地形の細かさ」の数（既定 81）で割っていたので、範囲が広いほど1マスが大きく（1.6km なら 20m）、
   //   護岸のような段差が坂に均されていた（高さそのものは実寸のまま）。既定は標高データの細かさ（5mメッシュなら 5m）で割る。
   //   決め方は App の _terrainDiv 1か所（面・崖・等高線・道路の塗り・建物を乗せる高さが全部これを読む）
-  { id: 'terrainCellM', label: '地形の1マスの大きさ', 既定: 0, min: -1, max: 20, step: 1,
-    選: [{ v: 0, label: '自動（標高データの細かさ）' }, { v: 2, label: '2m' }, { v: 5, label: '5m' }, { v: 10, label: '10m' }, { v: 20, label: '20m' },
-      { v: -1, label: '範囲を「地形の細かさ」の数で割る（従来）' }],
-    note: '小さいほど段差がくっきりし、重くなる。範囲が広くても同じ細かさ（1辺は多くても400マス）' },
-  { id: 'terrainGrid', label: '地形の細かさ', 既定: 81, min: 11, max: 401, step: 10,
-    note: '「地形の1マスの大きさ」が従来のときに使う。大きいほど細かく、重くなる。面の数は(値−1)²（すぐ効く）' },
+  // 【2026-11-29 ユーザー指示「WEBGLにしたことで意味のない設定がないか？ある場合はもういらないから消してくれ」】
+  //   「地形の細かさ」（範囲を数で割る・従来）は、この「1マスの大きさ」を「従来」にしたときしか効かず、2m などを選ぶと動かしても何も変わらなかった。
+  //   「従来」の選択肢ごと消した（以前に「従来」を選んでいた人は範囲の丸めで「自動」になる）。自動のときの下限は従来の既定 81 に固定（_terrainDiv）。
+  { id: 'terrainCellM', label: '地形の1マスの大きさ', 既定: 0, min: 0, max: 20, step: 1,
+    選: [{ v: 0, label: '自動（標高データの細かさ）' }, { v: 2, label: '2m' }, { v: 5, label: '5m' }, { v: 10, label: '10m' }, { v: 20, label: '20m' }],
+    note: '小さいほど段差がくっきりする。範囲が広くても同じ細かさ（1辺は多くても400マス）' },
   { id: 'terrainExag', label: '標高の強調', 既定: () => _terrainExagDefault(), min: 1, max: 10, step: 1,
     note: '1＝実寸。高低差の小さい敷地で起伏を見たいとき上げる（すぐ効く）' },
   // 【0m をどこに置くか・2026-11-23 ユーザー指摘「基準を海抜か標高か決めておかないといけないのでは」】
@@ -1010,6 +1011,47 @@ function 設定を保存(settings) {
     if (Object.keys(o).length) localStorage.setItem(SETTINGS_KEY, JSON.stringify(o));
     else localStorage.removeItem(SETTINGS_KEY);
   } catch (_) {}
+}
+
+// ── 崖（地形の外周の側面）は、こちらを向いている壁だけを描く（2026-11-29 ユーザー報告「地面から透けてしまうため、
+//   目の錯覚で手前に壁があるかのように見えてしまう。崖成分の縦の壁は地面に透けないようにしてくれ」）──
+//   崖は地面（WebGL・canvas）の上に重ねた SVG に描いていて奥行きの判定が無いので、奥側の壁（外向きの面が向こうを向いている壁）まで
+//   地面の上に描かれていた。外周は四角なので、こちらを向いている壁は地面より必ず手前にあり（地面は壁の内側＝奥）、隠れる所が無い。
+//   ＝向こうを向いている壁を描かなければ、上に重ねても重なりは正しい。壁は不透明（地面が壁から透けて見えないように）。
+//   壁の向き: 外周の辺（y=0・y=TH・x=0・x=TW）から外向きの向きを決め、外へ少し出た点が内へ少し入った点より手前（奥行きが小さい）なら、こちらを向いている。
+//   2つの描き方（SVG だけの描き方・地面を canvas に描く描き方）が同じこれを呼ぶ。旗 window.__TERRAIN_SKIRT_CULL=false で従来（全部の壁・半透明）
+// 外周のどの辺の壁か（'上'＝y=0・'下'＝y=TH・'左'＝x=0・'右'＝x=TW。図面の上下左右）。辺でなければ ''
+function _skirtSide(q) {
+  const e = 1e-6;
+  if (Math.abs(q.y0) < e && Math.abs(q.y1) < e) return '上';
+  if (Math.abs(q.y0 - TH) < e && Math.abs(q.y1 - TH) < e) return '下';
+  if (Math.abs(q.x0) < e && Math.abs(q.x1) < e) return '左';
+  if (Math.abs(q.x0 - TW) < e && Math.abs(q.x1 - TW) < e) return '右';
+  return '';
+}
+function _skirtFacesCamera(q, proj) {
+  const 辺 = _skirtSide(q);
+  const nx = 辺 === '左' ? -1 : 辺 === '右' ? 1 : 0, ny = 辺 === '上' ? -1 : 辺 === '下' ? 1 : 0;
+  if (!辺) return true;   // 外周の辺でない壁（今は無い）は従来どおり描く
+  const mx = (q.x0 + q.x1) / 2, my = (q.y0 + q.y1) / 2, mz = ((q.z0 || 0) + (q.z1 || 0)) / 2;
+  const k = 10;
+  return proj(mx + nx * k, my + ny * k, mz).depth < proj(mx - nx * k, my - ny * k, mz).depth;
+}
+function _skirtPathEl(側, proj, key) {
+  const cull = !(typeof window !== 'undefined' && window.__TERRAIN_SKIRT_CULL === false);
+  let d = '';
+  const 描いた辺 = new Set();
+  for (const q of 側) {
+    if (cull && !_skirtFacesCamera(q, proj)) continue;
+    描いた辺.add(_skirtSide(q));
+    const a = proj(q.x0, q.y0, q.z0), b = proj(q.x1, q.y1, q.z1);
+    const c = proj(q.x2, q.y2, q.z2), f = proj(q.x3, q.y3, q.z3);
+    d += `M${a.x},${a.y}L${b.x},${b.y}L${c.x},${c.y}L${f.x},${f.y}Z`;
+  }
+  if (!d) return null;
+  // data-skirt-sides は観測用（検査が「どの辺の壁を描いたか」を読む。製品は読まない）
+  return React.createElement('path', { key, 'data-terrain-skirt': '1', 'data-skirt-sides': [...描いた辺].sort().join(''), d,
+    fill: cull ? 'rgb(140,130,115)' : 'rgba(140,130,115,0.85)', stroke: 'rgba(90,84,74,0.9)', strokeWidth: 0.6 });
 }
 
 // ── カメラの印は独立した層に描く（2026-11-29 ユーザー報告「建物を描くと重くなる」「平面図を閉じたら一瞬で軽くなった」）──
@@ -1150,9 +1192,9 @@ window.App = function App() {
    //   選んだ後で歯車から個別に変えられる（固定ではない）。
   const 地面の見た目 = {
     // 図: 陰影を弱め、段をはっきりさせ、等高線で高さを読む。細かさを落とすので**軽い**
-    図: { terrainShade: 1, terrainBands: 7, terrainGrid: 41, terrainCellM: 20, terrainContour: 2 },
+    図: { terrainShade: 1, terrainBands: 7, terrainCellM: 20, terrainContour: 2 },
     // 実: 細部まで陰影で描く（従来の既定）
-    実: { terrainShade: 4, terrainBands: 12, terrainGrid: 81, terrainCellM: 0, terrainContour: 0 },
+    実: { terrainShade: 4, terrainBands: 12, terrainCellM: 0, terrainContour: 0 },
   };
   const _applyTerrainLook = useCallback((名) => {
     const v = 地面の見た目[名]; if (!v) return;
@@ -1164,18 +1206,19 @@ window.App = function App() {
   const terrainExag = _terrainZUnitOn() ? uiSettingValue(uiSettings, 'terrainExag') : 3;
   // ══ 地形の網目の数（1辺あたりの点の数）を決める・唯一の入口・2026-11-28 ══
   //   「地形の1マスの大きさ」（メートル）で範囲の長い辺を割る。自動は標高データの細かさ（取り込んだ種類から）。
-  //   従来（-1）・旗 window.__TERRAIN_CELL_BY_METERS = false のときは「地形の細かさ」の数。
+  //   旗 window.__TERRAIN_CELL_BY_METERS = false のときは従来の数（81）で割る（「地形の細かさ」の設定は 2026-11-29 に消した）。
   //   取り込んだ点の数より細かくはできない（terrainToMesh が間引くだけ）。多くても 401（1辺 400マス）。
   const _terrainResM = (t) => { const k = String((t && t._gsi && t._gsi.kind) || '');
     return /(^|[^0-9])1m/.test(k) ? 1 : (/5m/.test(k) ? 5 : (/10m/.test(k) ? 10 : 5)); };
   const _terrainDiv = () => {
-    const 従来 = uiSettingValue(uiSettings, 'terrainGrid');
+    // 範囲を数で割る従来の数（設定は 2026-11-29 に消した。旗で従来へ戻すときと、自動のときの下限に使う）
+    const 従来 = 81;
     const 選 = uiSettingValue(uiSettings, 'terrainCellM');
     if (!terrain || 選 < 0 || (typeof window !== 'undefined' && window.__TERRAIN_CELL_BY_METERS === false)) return 従来;
     const cell = 選 > 0 ? 選 : _terrainResM(terrain);
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
     let n = Math.round(Math.max(TW, TH) * mpp / cell) + 1;
-    // 自動のときは従来より粗くしない（狭い範囲は従来どおり「地形の細かさ」の数で割る＝見た目が変わらない）
+    // 自動のときは従来より粗くしない（狭い範囲は従来どおり 81 で割る＝見た目が変わらない）
     if (選 === 0) n = Math.max(n, 従来);
     const 点 = Math.max(terrain.cols || 0, terrain.rows || 0) || 401;
     return Math.max(11, Math.min(401, 点, n));
@@ -8410,7 +8453,7 @@ window.App = function App() {
       };
     }
     return _m;
-  }, [terrain, terrainExag, _mToPx今, uiSettings.terrainDatum, uiSettings.terrainGrid, uiSettings.terrainCellM, uiSettings.terrainLift]);
+  }, [terrain, terrainExag, _mToPx今, uiSettings.terrainDatum, uiSettings.terrainCellM, uiSettings.terrainLift]);
 
 
   // ウィンドウ状態
@@ -20217,14 +20260,8 @@ window.App = function App() {
                   const t3 = 海抜 ? { ...terrain, baseElev: 0 } : terrain;
                   const 側 = terrainSkirtQuads(t3, TW, TH, terrainExag, _terrainMToPx(),
                     _terrainDiv());
-                  let d = '';
-                  for (const q of 側) {
-                    const a = proj(q.x0, q.y0, q.z0), b = proj(q.x1, q.y1, q.z1);
-                    const c2 = proj(q.x2, q.y2, q.z2), e = proj(q.x3, q.y3, q.z3);
-                    d += `M${a.x},${a.y}L${b.x},${b.y}L${c2.x},${c2.y}L${e.x},${e.y}Z`;
-                  }
-                  if (d) out.push(<path key="terrain-skirt" data-terrain-skirt="1" d={d}
-                    fill="rgba(140,130,115,0.85)" stroke="rgba(90,84,74,0.9)" strokeWidth={0.6} />);
+                  const _崖 = _skirtPathEl(側, proj, 'terrain-skirt');
+                  if (_崖) out.push(_崖);
                 }
                 // ── 等高線。線と線の間が決まった高さ差なので、細かい段差を数で読める ──
                 {
@@ -20392,14 +20429,8 @@ window.App = function App() {
               const _div2 = _terrainDiv();
               if (uiSettingValue(uiSettings, 'terrainSkirt') === 1) {
                 const 側 = terrainSkirtQuads(t3, TW, TH, terrainExag, _terrainMToPx(), _div2);
-                let d = '';
-                for (const q of 側) {
-                  const a = proj(q.x0, q.y0, q.z0), b2 = proj(q.x1, q.y1, q.z1);
-                  const c2 = proj(q.x2, q.y2, q.z2), e = proj(q.x3, q.y3, q.z3);
-                  d += `M${a.x},${a.y}L${b2.x},${b2.y}L${c2.x},${c2.y}L${e.x},${e.y}Z`;
-                }
-                if (d) out.push(<path key="terrain-skirt" data-terrain-skirt="1" d={d}
-                  fill="rgba(140,130,115,0.85)" stroke="rgba(90,84,74,0.9)" strokeWidth={0.6} />);
+                const _崖 = _skirtPathEl(側, proj, 'terrain-skirt');
+                if (_崖) out.push(_崖);
               }
               const 選 = uiSettingValue(uiSettings, 'terrainContour');
               const 間隔 = [0, 0.5, 1, 2, 5, 10][選] || 0;
