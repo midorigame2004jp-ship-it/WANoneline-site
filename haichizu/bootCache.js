@@ -128,6 +128,43 @@ async function bootPrebuiltGet(key, ファイル) {
     return t.slice(i + 1);
   } catch (e) { return null; }
 }
+// ── 公開版は変換済みの結果だけで起動する（元のファイルは取りに行かない）・2026-11-29 ユーザー要望「初回を速くすることはできないのか。後回しにしてもよいものは後回しにする」──
+//   以前は、変換済みの結果があっても、その印を確かめるために元のファイル（本体 33 個・約2.7MB）を毎回全部取っていた。
+//   公開版では、変換済みの結果（boot-prebuilt.txt）と、その印だけの小さなファイル（boot-prebuilt.key）を一緒に置く。
+//   ・印のファイルだけ取る → 貯め（IndexedDB）にその印があれば、それで起動（2回目以降はこれだけ）
+//   ・無ければ変換済みの結果を取って起動し、貯めに入れる（初回）
+//   変換済みの結果は公開するときに同じファイルから作るので、元のファイルを取らなくても中身は同じ。
+//   開発サーバーには置かない（404）ので、従来どおり元のファイルを取って変換する＝編集した内容がそのまま反映される。
+//   戻り値 { code, 貯めから, 公開時の変換, ms } ／ 使えなければ null（呼ぶ側が従来の起動に進む）。旗 window.__BOOT_PREBUILT=false で使わない
+async function bootFromPrebuilt(opts) {
+  if (window.__BOOT_PREBUILT === false || window.__BOOT_PREBUILT_ONLY === false) return null;
+  const o = opts || {};
+  const 名 = o.name || '';
+  const ファイル = o.prebuilt || 'boot-prebuilt.txt';
+  const t0 = performance.now();
+  let key = '';
+  try {
+    const r = await fetch(ファイル.replace(/\.txt$/, '.key'), { cache: 'no-cache' });
+    if (!r.ok) return null;
+    key = (await r.text()).trim();
+  } catch (e) { return null; }
+  if (!/^\d+-[0-9a-z]+$/.test(key)) return null;
+  const 鍵 = 名 ? 名 + ':' + key : key;
+  const 貯 = await bootCacheGet(鍵);
+  if (貯) { _bootLast[名] = { key, code: 貯, その場で変換: false }; return { code: 貯, 貯めから: true, 公開時の変換: true, ms: Math.round(performance.now() - t0) }; }
+  bootStatus('配置図を読み込んでいます（新しい版を取っています）…');
+  try {
+    const res = await fetch(ファイル, { cache: 'no-cache' });
+    if (!res.ok) return null;
+    const t = await res.text();
+    const i = t.indexOf('\n');
+    if (i < 0 || t.slice(0, i) !== key) return null;   // 印のファイルと中身が食い違う（公開の途中など）→ 従来の起動へ
+    const code = t.slice(i + 1);
+    bootCachePut(鍵, code);
+    _bootLast[名] = { key, code, その場で変換: false };
+    return { code, 貯めから: false, 公開時の変換: true, ms: Math.round(performance.now() - t0) };
+  } catch (e) { return null; }
+}
 function bootEnsureBabel() {
   if (window.Babel) return Promise.resolve();
   return new Promise((ok, ng) => {

@@ -1012,6 +1012,16 @@ function 設定を保存(settings) {
   } catch (_) {}
 }
 
+// ── カメラの印は独立した層に描く（2026-11-29 ユーザー報告「建物を描くと重くなる」「平面図を閉じたら一瞬で軽くなった」）──
+//   自己診断で「ほかの窓をすべて隠す」と 7→60fps（GPU は AMD Radeon 780M＝本物）。3次元図を動かしている間、平面図と断面図にある
+//   カメラの位置の印（CAM の丸・視野の線・文字）が毎コマ動く。印の SVG は本体と別の要素だが、画面の重ね合わせの層は本体と同じなので、
+//   印が動くたびにその場所の本体（建物を取り込んだ平面図は SVG の部品が2万個以上）まで塗り直していた。
+//   印の SVG だけを独立した層にする（will-change: transform）。印が動いても本体は塗り直さない。見た目・操作は変わらない。
+//   旗 window.__CAM_MARKER_OWN_LAYER=false で従来（本体と同じ層）
+function _camMarkerLayerStyle() {
+  return (typeof window !== 'undefined' && window.__CAM_MARKER_OWN_LAYER === false) ? {} : { willChange: 'transform' };
+}
+
 // ── canvas の大きさは変わったときだけ設定する（2026-11-29 ユーザー報告「遅いんだけど。一時期めちゃくちゃ軽かったのに」）──
 //   3次元図を動かしている間、地面の塗り（道路・水面）の canvas と配電盤の canvas が**毎コマ** width/height を設定し直していた
 //   （盤が0台でも）。width を設定すると、同じ値でも描画面を捨てて確保し直す（GPU の描画面なら作り直し）。
@@ -6557,7 +6567,7 @@ window.App = function App() {
     //   GPU と画面の合成の重さは利用者のパソコン（GPU）でしか測れないので、その場で切り分ける道具を置く。
     //   3次元図を中ボタンで回す操作を合成のマウス操作で再現し（実際の操作と同じ受け口を通る）、
     //   描画面や窓を1つずつ隠したときにコマの速さがどれだけ戻るかを表にする。隠したものは測り終えたら戻す。カメラも元に戻す。
-    //   使い方: コンソールで __perfProbe()（約20秒。測っている間はマウスを動かさない）
+    //   使い方: コンソールで __perfProbe()（約30秒。測っている間はマウスを動かさない）
     window.__perfProbe = async (秒 = 2) => {
       const cab = cabRef.current;
       if (!cab) { console.warn('[自己診断] 3次元図が見つからない'); return null; }
@@ -6567,7 +6577,7 @@ window.App = function App() {
       const 元のカメラ = [camAzRef.current, camElRef.current, camZoomRef.current, camPanXRef.current, camPanYRef.current];
       const 札 = document.createElement('div');
       札.style.cssText = 'position:fixed;top:60px;right:12px;z-index:2147483647;background:#0F172A;color:#E2E8F0;font:12px/1.6 monospace;padding:8px 12px;border-radius:6px;white-space:pre;box-shadow:0 4px 20px rgba(0,0,0,.4)';
-      札.textContent = '自己診断中…（約20秒・マウスを動かさないでください）';
+      札.textContent = '自己診断中…（約30秒・マウスを動かさないでください）';
       document.body.appendChild(札);
       const 待つ = (ms) => new Promise(ok => setTimeout(ok, ms));
       const 回す = () => new Promise(ok => {
@@ -6586,8 +6596,13 @@ window.App = function App() {
       const 旗 = (名, 値) => () => { const 有 = Object.prototype.hasOwnProperty.call(window, 名), 前 = window[名]; window[名] = 値;
         return [{ __旗戻し: () => { if (有) window[名] = 前; else delete window[名]; } }]; };
       const 他の窓 = () => [...document.querySelectorAll('[data-floatwinid]')].filter(w => !w.contains(cab) && getComputedStyle(w).visibility !== 'hidden');
+      const 窓の = (id) => () => [...document.querySelectorAll('[data-floatwinid="' + id + '"]')].filter(w => !w.contains(cab));
       const 案 = [
         ['そのまま', () => []],
+        ['カメラの印を本体と同じ層に（以前の描き方）', 旗('__CAM_MARKER_OWN_LAYER', false)],
+        ['カメラの印だけ隠す（平面図・断面図）', () => [...document.querySelectorAll('[data-cam-marker]')]],
+        ['平面図だけ隠す', 窓の('plan')],
+        ['断面図だけ隠す', 窓の('elev')],
         ['地面の塗り（道路・水面）の描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-canvas]')]],
         ['地面の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-gl]')]],
         ['建物の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-cab-solids-gl],[data-cab-solids-canvas]')]],
@@ -6600,7 +6615,7 @@ window.App = function App() {
       const 結果 = [];
       try {
         for (const [名, 選ぶ] of 案) {
-          札.textContent = '自己診断中…（約20秒・マウスを動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
+          札.textContent = '自己診断中…（約30秒・マウスを動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
           const 選 = 選ぶ();
           const 旗戻し = 選.filter(x => x && x.__旗戻し).map(x => x.__旗戻し);
           const 戻す0 = 隠す(選.filter(x => x && !x.__旗戻し));
@@ -18419,7 +18434,7 @@ window.App = function App() {
             })()}
           </svg>
           {/* カメラ目線表示（ドラッグ可能・別レイヤー） */}
-          <svg style={{ position: "absolute", inset: 0, width: TW, height: TH, zIndex: 4, pointerEvents: "none" }}>
+          <svg data-cam-marker="plan" style={{ position: "absolute", inset: 0, width: TW, height: TH, zIndex: 4, pointerEvents: "none", ..._camMarkerLayerStyle() }}>
             {/* カメラを読むのでここだけ購読する（平面図全体はカメラで作り直さない） */}
             <StoreScope store={camStore} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
               const _pz = planZoom || 1;
@@ -19110,7 +19125,7 @@ window.App = function App() {
             const ca12 = lookA2 - fov4, ca22 = lookA2 + fov4;
             const isDragging = camDrag && camDrag.view === "elev";
             return (
-              <svg style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, zIndex: 4, pointerEvents: "none" }}>
+              <svg data-cam-marker="elev" style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, zIndex: 4, pointerEvents: "none", ..._camMarkerLayerStyle() }}>
                 <g opacity={isDragging ? 0.9 : 0.55}>
                   <path d={`M${camEX},${camEY} L${camEX + Math.cos(ca12) * cRad2},${camEY + Math.sin(ca12) * cRad2} A${cRad2},${cRad2} 0 0,1 ${camEX + Math.cos(ca22) * cRad2},${camEY + Math.sin(ca22) * cRad2} Z`}
                     fill="rgba(99,102,241,0.15)" stroke="rgba(99,102,241,0.4)" strokeWidth={1 / _ez} />
