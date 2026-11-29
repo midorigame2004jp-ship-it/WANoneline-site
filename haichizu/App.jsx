@@ -1012,6 +1012,24 @@ function 設定を保存(settings) {
   } catch (_) {}
 }
 
+// ── canvas の大きさは変わったときだけ設定する（2026-11-29 ユーザー報告「遅いんだけど。一時期めちゃくちゃ軽かったのに」）──
+//   3次元図を動かしている間、地面の塗り（道路・水面）の canvas と配電盤の canvas が**毎コマ** width/height を設定し直していた
+//   （盤が0台でも）。width を設定すると、同じ値でも描画面を捨てて確保し直す（GPU の描画面なら作り直し）。
+//   実測（建物539棟・地面あり・GPU の描き方）: 動かしている間 7fps・ページの中の処理は1コマ50ms未満＝待ちはページの外（描画側）。
+//   大きさが同じなら確保し直さずに、状態を戻して中身だけ消す（ctx.reset()。無い古いブラウザは従来どおり width を入れ直す）。
+//   width を入れ直したときと同じく、変換・切り抜き・save の積み重ねも初期に戻る＝描く側の前提は変わらない。
+//   旗 window.__CANVAS_KEEP_SIZE=false で従来（毎回設定し直す）
+function _canvasFitClear(canvas, w, h) {
+  if (window.__CANVAS_KEEP_SIZE === false || canvas.width !== w || canvas.height !== h) {
+    canvas.width = w; canvas.height = h;
+    const c = canvas.getContext('2d'); c.clearRect(0, 0, w, h); return c;
+  }
+  const ctx = canvas.getContext('2d');
+  if (typeof ctx.reset === 'function') ctx.reset();
+  else { canvas.width = w; ctx.clearRect(0, 0, w, h); }
+  return ctx;
+}
+
 // ── 作り直しのきっかけ（2026-11-28 ユーザー指示「ほかに原因がある。ログから探れるなら追加しろ」）──
 //   App はとても大きく、1回作り直すと 60ms 前後かかる（建物を表示した図）。何が作り直しを起こしているかを、
 //   「App のどの状態を・どの関数が書き換えたか」で数える。数えるのは速度表示（__perfHud）を出している間だけ。
@@ -6534,6 +6552,90 @@ window.App = function App() {
       drawWinSets: _perfRef.current.drawWinSets || 0,
       // 読み取り専用: 各2D窓の今の描画範囲（コンテンツ座標）。上限を超えていないかを検査が確かめる
       drawWins: (typeof _drawWinRefs !== 'undefined' && _drawWinRefs.current) ? { ..._drawWinRefs.current } : {} });
+    // ── 自己診断 __perfProbe()（2026-11-29 ユーザー報告「遅いんだけど。一時期めちゃくちゃ軽かったのに何でいま遅いの」）──
+    //   速度表示で「ページの中の処理は1コマ50ms未満なのに 7fps＝待ちはページの外（GPU・画面の合成）」だった。
+    //   GPU と画面の合成の重さは利用者のパソコン（GPU）でしか測れないので、その場で切り分ける道具を置く。
+    //   3次元図を中ボタンで回す操作を合成のマウス操作で再現し（実際の操作と同じ受け口を通る）、
+    //   描画面や窓を1つずつ隠したときにコマの速さがどれだけ戻るかを表にする。隠したものは測り終えたら戻す。カメラも元に戻す。
+    //   使い方: コンソールで __perfProbe()（約20秒。測っている間はマウスを動かさない）
+    window.__perfProbe = async (秒 = 2) => {
+      const cab = cabRef.current;
+      if (!cab) { console.warn('[自己診断] 3次元図が見つからない'); return null; }
+      const r = cab.getBoundingClientRect();
+      if (r.width < 50 || r.height < 50) { console.warn('[自己診断] 3次元図が畳まれている'); return null; }
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+      const 元のカメラ = [camAzRef.current, camElRef.current, camZoomRef.current, camPanXRef.current, camPanYRef.current];
+      const 札 = document.createElement('div');
+      札.style.cssText = 'position:fixed;top:60px;right:12px;z-index:2147483647;background:#0F172A;color:#E2E8F0;font:12px/1.6 monospace;padding:8px 12px;border-radius:6px;white-space:pre;box-shadow:0 4px 20px rgba(0,0,0,.4)';
+      札.textContent = '自己診断中…（約20秒・マウスを動かさないでください）';
+      document.body.appendChild(札);
+      const 待つ = (ms) => new Promise(ok => setTimeout(ok, ms));
+      const 回す = () => new Promise(ok => {
+        cab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, buttons: 4, clientX: cx, clientY: cy }));
+        const 間 = []; let t = performance.now(), i = 0; const 終 = t + 秒 * 1000;
+        const f = (n) => {
+          間.push(n - t); t = n; i++;
+          window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, button: 1, buttons: 4, clientX: cx + 140 * Math.sin(i / 12), clientY: cy + 25 * Math.sin(i / 17) }));
+          if (n < 終) requestAnimationFrame(f);
+          else { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1, clientX: cx, clientY: cy })); ok(間.slice(2)); }
+        };
+        requestAnimationFrame(f);
+      });
+      const 隠す = (els, how) => { const 戻 = []; for (const e of els) { if (!e) continue; 戻.push([e, e.style.visibility]); e.style.visibility = 'hidden'; } return () => { for (const [e, v] of 戻) e.style.visibility = v; }; };
+      // 旗を一時的に立てる（従来の描き方に切り替えて測る）。測り終えたら元の値に戻す
+      const 旗 = (名, 値) => () => { const 有 = Object.prototype.hasOwnProperty.call(window, 名), 前 = window[名]; window[名] = 値;
+        return [{ __旗戻し: () => { if (有) window[名] = 前; else delete window[名]; } }]; };
+      const 他の窓 = () => [...document.querySelectorAll('[data-floatwinid]')].filter(w => !w.contains(cab) && getComputedStyle(w).visibility !== 'hidden');
+      const 案 = [
+        ['そのまま', () => []],
+        ['地面の塗り（道路・水面）の描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-canvas]')]],
+        ['地面の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-gl]')]],
+        ['建物の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-cab-solids-gl],[data-cab-solids-canvas]')]],
+        ['3次元図の線・文字（SVG）を隠す', () => [...cab.querySelectorAll('svg')]],
+        ['ほかの窓をすべて隠す', 他の窓],
+        ['建物を GPU でなく従来の描き方で', 旗('__CAB_SOLIDS_WEBGL', false)],
+        ['地面を GPU でなく従来の描き方で', 旗('__TERRAIN_WEBGL', false)],
+        ['ぜんぶ隠す', () => [...cab.querySelectorAll('[data-terrain-canvas],[data-terrain-gl],[data-cab-solids-gl],[data-cab-solids-canvas],svg'), ...他の窓()]],
+      ];
+      const 結果 = [];
+      try {
+        for (const [名, 選ぶ] of 案) {
+          札.textContent = '自己診断中…（約20秒・マウスを動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
+          const 選 = 選ぶ();
+          const 旗戻し = 選.filter(x => x && x.__旗戻し).map(x => x.__旗戻し);
+          const 戻す0 = 隠す(選.filter(x => x && !x.__旗戻し));
+          const 戻す = () => { 戻す0(); for (const f of 旗戻し) f(); };
+          await 待つ(400);
+          const 間 = await 回す();
+          戻す();
+          await 待つ(500);
+          const 並 = 間.slice().sort((a, b) => a - b), 中 = 並.length ? 並[Math.floor(並.length / 2)] : 0;
+          const fps = 中 > 0 ? Math.round(1000 / 中) : 0, 遅 = 間.filter(x => x > 50).length;
+          結果.push({ 名, fps, 中央ms: +中.toFixed(1), 遅いコマ: 遅, コマ: 間.length, 表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ ' + 中.toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
+        }
+      } finally {
+        setCamAnglesSafe(元のカメラ[0], 元のカメラ[1]); setCamZoomSafe(元のカメラ[2]); setCamPanSafe(元のカメラ[3], 元のカメラ[4]);
+      }
+      const 基 = 結果[0] ? 結果[0].fps : 0;
+      // GPU の名前（CPU でまねて描いている＝ソフトウェア描画なら GPU で描く方式はかえって重い）
+      let GPU名 = '';
+      try { const c = document.createElement('canvas'); const g = c.getContext('webgl2') || c.getContext('webgl');
+        if (g) { const e = g.getExtension('WEBGL_debug_renderer_info'); GPU名 = String(e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER));
+          const lc = g.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); } else GPU名 = 'WebGL が使えない'; } catch (e) { GPU名 = '読めない'; }
+      const ソフト = /SwiftShader|llvmpipe|softpipe|Software Rasterizer|Microsoft Basic Render|Mesa OffScreen/i.test(GPU名);
+      const 効 = 結果.slice(1, -1).filter(x => x.fps >= 基 * 1.5 && x.fps - 基 >= 5).sort((a, b) => b.fps - a.fps);
+      const 結論 = 効.length ? ('→ いちばん効いたのは「' + 効[0].名 + '」') : (結果.length && 結果[結果.length - 1].fps < 基 * 1.5 ? '→ 隠しても速くならない（描画面や窓ではなく、計算か画面全体の大きさが効いている）' : '→ 1つでは決まらない（複数が少しずつ効いている）');
+      札.style.pointerEvents = 'auto';
+      札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）\n' + 結果.map(x => x.表).join('\n') + '\n' + 結論
+        + '\nGPU ' + GPU名.slice(0, 70) + (ソフト ? '（★GPU を使っていない＝CPU でまねて描いている）' : '')
+        + '\n画面 ' + innerWidth + '×' + innerHeight + '・倍率 ' + (window.devicePixelRatio || 1) + '・3次元図 ' + Math.round(r.width) + '×' + Math.round(r.height)
+        + '\n（この表の画面写真を送ってください。クリックで閉じる）';
+      札.onclick = () => 札.remove();
+      window.__perfProbeResult = 結果; window.__perfProbeGPU = GPU名;
+      console.table(結果.map(({ 名, fps, 中央ms, 遅いコマ, コマ }) => ({ 名, fps, 中央ms, 遅いコマ, コマ })));
+      return 結果;
+    };
+    window.__PerfProbe = window.__perfProbe;
     // 診断用: ウィンドウを隠す／出す（どのウィンドウの作り直しが重いかを切り分ける）
     window.__setWinHidden = (id, hidden) => setWinState(pr => pr[id] ? ({ ...pr, [id]: { ...pr[id], hidden: !!hidden } }) : pr);
     window.__winIds = () => [...new Set([...document.querySelectorAll('[data-floatwinid]')].map(e => e.dataset.floatwinid))];
@@ -9754,10 +9856,7 @@ window.App = function App() {
     const cw = rect.width, ch = rect.height;
     if (cw <= 0 || ch <= 0) return null;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(cw * dpr);
-    canvas.height = Math.round(ch * dpr);
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const ctx = _canvasFitClear(canvas, Math.round(cw * dpr), Math.round(ch * dpr));
     const sc = Math.min(cw / CAB_W, ch / CAB_H);
     const ox = (cw - CAB_W * sc) / 2, oy = (ch - CAB_H * sc) / 2;
     ctx.save();
@@ -10310,10 +10409,7 @@ window.App = function App() {
     const cw = rect.width, ch = rect.height;
     if (cw <= 0 || ch <= 0) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(cw * dpr);
-    canvas.height = Math.round(ch * dpr);
-    const ctx = canvas.getContext('2d');
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const ctx = _canvasFitClear(canvas, Math.round(cw * dpr), Math.round(ch * dpr));
     if (!_cabBoxDrawOrder.length) return;
     const sc = Math.min(cw / CAB_W, ch / CAB_H);
     const ox = (cw - CAB_W * sc) / 2, oy = (ch - CAB_H * sc) / 2;

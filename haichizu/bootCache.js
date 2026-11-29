@@ -49,13 +49,18 @@ async function bootCacheGet(key) {
 }
 
 // 変換結果を貯める。**古い版は消す**（溜め込むと容量を食うだけ）。失敗しても黙って進む
+// 【ページごとに分ける・2026-11-29】配電盤エディタ（窓の中の別ページ）も同じ倉庫を使う。以前の「全部消してから入れる」のままだと
+//   本体と配電盤エディタが交互にお互いの貯めを消して、どちらも毎回変換することになる。名前（鍵の「名前:」の前）が同じものだけ消す
+const _bootNameOf = (k) => { const s = String(k); const i = s.indexOf(':'); return i < 0 ? '' : s.slice(0, i); };
 async function bootCachePut(key, code) {
   try {
     const db = await _bootDb();
     const tx = db.transaction(BOOT_CACHE_STORE, 'readwrite');
     const st = tx.objectStore(BOOT_CACHE_STORE);
-    st.clear();
-    st.put(code, key);
+    const 名 = _bootNameOf(key);
+    const q = st.getAllKeys();
+    q.onsuccess = () => { for (const k of (q.result || [])) if (_bootNameOf(k) === 名 && k !== key) st.delete(k); st.put(code, key); };
+    q.onerror = () => { st.put(code, key); };
   } catch (e) { /* 容量超過・プライベートモード等。従来どおり毎回変換するだけ */ }
 }
 
@@ -73,18 +78,65 @@ async function bootCachePut(key, code) {
 //   texts … 取ってきた生のファイルの中身（srcFiles と同じ順）
 //   組み立てる … () => combined を返す関数（strip と結合。貯めてあるときは呼ばれない）
 //   戻り値 { code, 貯めから, 組み立てms, 変換ms, 貯め読みms }
-async function bootBuild(texts, 組み立てる, Babel) {
+//   opts … { name: 貯めの名前（ページごと・既定は本体）, prebuilt: 公開時の変換のファイル名, babelOptions: Babel の設定 }
+async function bootBuild(texts, 組み立てる, Babel, opts) {
+  const o = opts || {};
+  const 名 = o.name || '';
   const t0 = performance.now();
   const key = bootCacheKey(texts.join('\u0000'));
-  const 貯 = await bootCacheGet(key);
+  const 鍵 = 名 ? 名 + ':' + key : key;
+  const 貯 = await bootCacheGet(鍵);
   const 貯め読みms = Math.round(performance.now() - t0);
-  if (貯) return { code: 貯, 貯めから: true, 組み立てms: 0, 変換ms: 0, 貯め読みms };
+  if (貯) { _bootLast[名] = { key, code: 貯, その場で変換: false }; return { code: 貯, 貯めから: true, 組み立てms: 0, 変換ms: 0, 貯め読みms }; }
+  // 公開版には、公開するときに変換を済ませた結果（boot-prebuilt.txt）を置いてある。中身の印が合えばそれを使う
+  const 済 = await bootPrebuiltGet(key, o.prebuilt || 'boot-prebuilt.txt');
+  if (済) { bootCachePut(鍵, 済); _bootLast[名] = { key, code: 済, その場で変換: false };
+    return { code: 済, 貯めから: true, 公開時の変換: true, 組み立てms: 0, 変換ms: 0, 貯め読みms: Math.round(performance.now() - t0) }; }
+  bootStatus('初めて開いたので変換しています（数秒かかります。次からはすぐ開きます）…');
+  await bootEnsureBabel();
+  if (!Babel) Babel = window.Babel;
   const t1 = performance.now();
   const combined = 組み立てる();
   const 組み立てms = Math.round(performance.now() - t1);
   const t2 = performance.now();
-  const code = Babel.transform(combined, { presets: ['react'], filename: 'app.jsx' }).code;
+  const code = Babel.transform(combined, o.babelOptions || { presets: ['react'], filename: 'app.jsx' }).code;
   const 変換ms = Math.round(performance.now() - t2);
-  bootCachePut(key, code);   // 待たない（次回に間に合えばよい）
+  bootCachePut(鍵, code);   // 待たない（次回に間に合えばよい）
+  _bootLast[名] = { key, code, その場で変換: true };
   return { code, 貯めから: false, 組み立てms, 変換ms, 貯め読みms };
+}
+
+// ── 起動の真っ白な時間を縮める（2026-11-29 ユーザー指摘「配置図をリロードしたときに画面真っ白な時間が長いのどうにかして」）──
+//   実測: 貯めが無いとき（公開を更新した直後の最初の1回）は Babel が2回ぶん走って 約7秒、貯めがあれば 0.3秒。
+//   ・公開版には、公開するときに同じ変換を済ませた結果を boot-prebuilt.txt として置く（1行目が中身の印・2行目以降がコード）。
+//     印は取ってきたファイルの中身そのものから作るので、ファイルが1つでも違えば使わない（従来どおりその場で変換する）。
+//     開発サーバーには置かないので、編集した内容がそのまま反映される。旗 window.__BOOT_PREBUILT=false で使わない
+//   ・Babel（約3MB）は変換が要るときだけ取りに行く（貯めか公開時の変換があれば、読み込みも解釈もしない）
+//   ・待っている間は何をしているかを出す（真っ白にしない）
+const _bootLast = {};
+// 公開時の変換を作る道具（tools/build_boot_prebuilt.cjs）が読む口（名前ごと。本体は ''）
+window.__bootExport = (名 = '') => _bootLast[名] ? _bootLast[名].key + '\n' + _bootLast[名].code : null;
+window.__bootInfo = (名 = '') => _bootLast[名] ? { その場で変換: _bootLast[名].その場で変換, 印: _bootLast[名].key } : null;
+async function bootPrebuiltGet(key, ファイル) {
+  if (window.__BOOT_PREBUILT === false) return null;
+  try {
+    const res = await fetch(ファイル || 'boot-prebuilt.txt', { cache: 'no-cache' });
+    if (!res.ok) return null;
+    const t = await res.text();
+    const i = t.indexOf('\n');
+    if (i < 0 || t.slice(0, i) !== key) return null;   // 中身が違う（古い・別のファイル）なら使わない
+    return t.slice(i + 1);
+  } catch (e) { return null; }
+}
+function bootEnsureBabel() {
+  if (window.Babel) return Promise.resolve();
+  return new Promise((ok, ng) => {
+    const sc = document.createElement('script');
+    sc.src = window.BOOT_BABEL_URL || 'https://unpkg.com/@babel/standalone@7.26.4/babel.min.js';
+    sc.onload = () => ok(); sc.onerror = () => ng(new Error('Babel を読み込めません: ' + sc.src));
+    document.head.appendChild(sc);
+  });
+}
+function bootStatus(文) {
+  try { const e = document.getElementById('boot-status'); if (e) e.textContent = 文; } catch (e) {}
 }
