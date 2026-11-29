@@ -684,6 +684,45 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
   const 段 = [];
   const 足す = (a, b) => { if (Math.hypot(b.x - a.x, b.y - a.y) > 1e-9) 段.push([{ x: a.x, y: a.y }, { x: b.x, y: b.y }]); };
   for (const g of 縁線) for (let k = 1; k < g.length; k++) 足す(g[k - 1], g[k]);
+  // 【分離帯の線も辺にする・2026-11-29 ユーザー指摘「道路の隙間も含めて埋めちゃってるじゃん」】
+  //   道路構成線のうち分離帯（ftCode 2411。地理院地図で道路の中に描かれる細い二重線の細長い形）は、道路の縁の線（22xx）に入っていない。
+  //   辺にしないと分離帯ごと1つの道路の面になり、分離帯まで道路の色で塗っていた。辺にすれば、閉じた分離帯は道路の面の穴（島）、
+  //   タイルの縁で切れた分離帯は道路の面と別の面になる。**幅の実測（gsiRoadCoreEntry）には使わない**（分離帯で止まると幅が半分になる）。
+  //   縁の線の切れ目を閉じる処理（下）にも入れない（分離帯の端と道路の縁をつなぐと道路の面が分かれる）。
+  //   旗 globalThis.__GSI_ROAD_MEDIAN = false で従来（分離帯を見ない）＝陽性対照。
+  // 【1つの分離帯が複数の線に分かれて来る】実データでタイルの余白で2本に分かれ、継ぎ目が1m弱ずれていた。
+  //   端点どうしを 1.5m 以内でつなぎ、始めと終わりが 1.5m 以内なら閉じた輪とする。閉じないもの（片側だけの線）は使わない。
+  const 分離帯輪 = [];
+  if (Array.isArray(o.分離帯) && o.分離帯.length && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_MEDIAN === false)) {
+    const 許 = 1.5 / 単位m, 距 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    const 閉じた = (g) => 距(g[0], g[g.length - 1]) <= 1e-9;
+    const 片ら = o.分離帯.filter(g => Array.isArray(g) && g.length >= 2).map(g => g.slice());
+    for (let 変 = true; 変;) {
+      変 = false;
+      for (let i = 0; i < 片ら.length && !変; i++) {
+        const A = 片ら[i]; if (!A || 閉じた(A)) continue;
+        for (let j = 0; j < 片ら.length; j++) {
+          const B = 片ら[j]; if (j === i || !B || 閉じた(B)) continue;
+          let C = null;
+          if (距(A[A.length - 1], B[0]) <= 許) C = A.concat(B.slice(1));
+          else if (距(A[A.length - 1], B[B.length - 1]) <= 許) C = A.concat(B.slice(0, -1).reverse());
+          else if (距(A[0], B[B.length - 1]) <= 許) C = B.concat(A.slice(1));
+          else if (距(A[0], B[0]) <= 許) C = B.slice().reverse().concat(A.slice(1));
+          if (C) { 片ら[i] = C; 片ら[j] = null; 変 = true; break; }
+        }
+      }
+    }
+    for (const g of 片ら) {
+      if (!g || g.length < 3) continue;
+      const R = 閉じた(g) ? g : (距(g[0], g[g.length - 1]) <= 許 ? g.concat([g[0]]) : null);
+      if (!R || R.length < 4) { if (R === null) 数('閉じない分離帯'); continue; }
+      let a2 = 0; for (let k = 0; k < R.length - 1; k++) a2 += R[k].x * R[k + 1].y - R[k + 1].x * R[k].y;
+      if (Math.abs(a2 / 2) * 単位m * 単位m < 4) continue;   // 4m² 未満は描いても見えない（島と同じ）
+      分離帯輪.push(R);
+    }
+    for (const R of 分離帯輪) for (let k = 1; k < R.length; k++) 足す(R[k - 1], R[k]);
+    出.分離帯 = 分離帯輪.length;
+  }
   // 縁の線の小さな切れ目を閉じる（端点が他のどの端点とも一致しないものどうし）
   const 端 = new Map();
   縁線.forEach((g, gi) => { for (const e of [0, g.length - 1]) { const q = g[e], k = q.x + ',' + q.y; if (!端.has(k)) 端.set(k, []); 端.get(k).push({ q, gi }); } });
@@ -879,8 +918,16 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
     for (let s = 間 / 2; s < L.全; s += 間) { const q = 点at(L, s); if (q.x > 0 && q.x < ext && q.y > 0 && q.y < ext) 標.push({ x: q.x, y: q.y, i }); }
   });
   const 中 = (P, q) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j]; if ((a.y > q.y) !== (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
-  const 近さ = (q) => {   // どれかの中心線に 上半幅×2＋2m 以内か
+  // 【漏れの判定はその面に入っている中心線だけで見る・2026-11-29 ユーザー指摘「道路の隙間も含めて埋めちゃってるじゃん」】
+  //   従来は「タイルの中のどれかの中心線に近いか」で見ていた。幅の広い道路（区分の上限の半分＋1.5m＝21.5m）の近くでは
+  //   45m 以内なら何でも通るので、並んだ道路の間の細長い隙間（分離帯）が、遠くでつながった別の道路の中心線で選ばれても
+  //   漏れと判定されなかった（実測: 大分市の国道沿いで、下の交差点の幅4mの道路の中心線しか入っていない幅数mの隙間が 1071m² の道路の面になった）。
+  //   面を選んだ理由はその面に入っている中心線なので、近さもその中心線で測る。
+  //   旗 globalThis.__GSI_ROAD_LEAK_OWN_LINES = false で従来（タイルの中のどの中心線でもよい）＝陽性対照。
+  const _自分の線で = !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_LEAK_OWN_LINES === false);
+  const 近さ = (q, 対象) => {   // 中心線（対象＝その面に入っている中心線の番号の集合。無ければ全部）に 上半幅×2＋2m 以内か
     for (let i = 0; i < 線.length; i++) {
+      if (対象 && !対象.has(i)) continue;
       const L = 線[i], lim = 芯ら[i].上半幅 * 2 + 2 / 単位m;
       for (let k = 1; k < L.P.length; k++) {
         const a = L.P[k - 1], b = L.P[k], ex = b.x - a.x, ey = b.y - a.y, L2 = ex * ex + ey * ey;
@@ -895,13 +942,15 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
   //   島の中まで道路に選ばれる（しかも交差点の切り線で島が細かく割られる）。島の輪の中に収まる面は道路にしない。
   const 島輪 = [];
   if (_島も) {
-    const 閉 = 縁線.filter(g => g.length >= 4 && g[0].x === g[g.length - 1].x && g[0].y === g[g.length - 1].y);
+    // 閉じた分離帯（2411）も島の候補（中に縁が無いか・外側が道路かは縁の線と同じ規則で確かめる）
+    const _縁と分離帯 = 分離帯輪.length ? 縁線.concat(分離帯輪) : 縁線;
+    const 閉 = _縁と分離帯.filter(g => g.length >= 4 && g[0].x === g[g.length - 1].x && g[0].y === g[g.length - 1].y);
     for (const g of 閉) {
       let a2 = 0; for (let k = 0; k < g.length - 1; k++) a2 += g[k].x * g[k + 1].y - g[k + 1].x * g[k].y;
       if (Math.abs(a2 / 2) * 単位m * 単位m < 4) continue;   // 4m² 未満は描いても見えない
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const q of g) { if (q.x < x0) x0 = q.x; if (q.y < y0) y0 = q.y; if (q.x > x1) x1 = q.x; if (q.y > y1) y1 = q.y; }
-      const 中に縁 = 縁線.some(h => h !== g && h.some(q => q.x > x0 && q.x < x1 && q.y > y0 && q.y < y1 && 中(g, q)
+      const 中に縁 = _縁と分離帯.some(h => h !== g && h.some(q => q.x > x0 && q.x < x1 && q.y > y0 && q.y < y1 && 中(g, q)
         && !g.some(r => Math.abs(r.x - q.x) < 1e-6 && Math.abs(r.y - q.y) < 1e-6)));
       if (!中に縁) 島輪.push({ P: g, 箱: [x0, y0, x1, y1] });
     }
@@ -921,6 +970,45 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
   const 採 = [];
   // 島の成分（道路の面の穴になった成分）の内側の面は道路にしない（島の中を通る中心線で選ばれないように）
   const 島の成分 = new Set();
+  // 【道路と道路の隙間・2026-11-29】面を選んだ中心線（その面に入っている中心線）から遠い所が半分を超える面は、
+  //   別の道路の脇の細長い隙間（分離帯など）が、端でつながった道路の中心線で選ばれたもの。道路にしない。
+  //   実データ（大分市の国道沿い・1250面）でこの判定に当たったのは隙間の3面だけ（68〜95%）。本物の道路の面は 21% 以下だった。
+  const 隙間の割合 = 0.5;
+  // 漏れの検査（島の中は数えない）。入の線＝その面を選んだ中心線の番号の集合（null なら自分の線では測らない）
+  const 漏れの判定 = (f, P, 穴P, 箱, 入の線) => {
+    const [x0, y0, x1, y1] = 箱;
+    const 中F = (q) => 中(P, q) && !穴P.some(Q => 中(Q, q));
+    const 面積m2 = (f.面積 - f.穴.reduce((a, H) => a + H.面積, 0)) * 単位m * 単位m;
+    if (面積m2 > 40000) return { 理由: '大きすぎて漏れ' };
+    const 歩幅 = Math.max(2 / 単位m, Math.sqrt(f.面積 / 1500));
+    let 全数 = 0, 遠 = 0, 自遠 = 0; const 遠点 = o.記録 ? [] : null;   // 遠点は観測用（o.記録 を渡したときだけ）
+    for (let x = x0 + 歩幅 / 2; x < x1; x += 歩幅) for (let y = y0 + 歩幅 / 2; y < y1; y += 歩幅) {
+      const q = { x, y }; if (!中F(q)) continue; 全数++;
+      if (入の線 && 近さ(q, 入の線)) continue;   // 自分の線に近ければ、どの線にも近い
+      if (近さ(q, null)) { if (入の線) 自遠++; continue; }
+      遠++; 自遠++; if (遠点) 遠点.push(q);
+    }
+    if (o.割合) o.割合.push({ 輪: P, 遠: 自遠, 全: 全数, 全の遠: 遠, 線: 入の線 ? [...入の線] : [] });
+    if (全数 && 遠 / 全数 > 0.05) return { 理由: '街区へ漏れた', 遠, 全: 全数, 遠点 };
+    if (入の線 && 全数 && 自遠 / 全数 > 隙間の割合) return { 理由: '道路と道路の隙間', 遠: 自遠, 全: 全数 };
+    return { ok: true };
+  };
+  // 一直線上の点を落とす
+  const _簡 = (P) => P.filter((q, k) => { const a = P[(k - 1 + P.length) % P.length], b = P[(k + 1) % P.length];
+    return Math.abs((q.x - a.x) * (b.y - a.y) - (q.y - a.y) * (b.x - a.x)) > 1e-6 * Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)); });
+  const _採る = (f, P, 穴P, 線ら) => {
+    const 簡 = _簡(P);
+    if (簡.length < 3) return false;
+    const 穴 = 穴P.map(_簡).filter(Q => Q.length >= 3);
+    for (const H of f.穴) 島の成分.add(H.成);
+    採.push({ 輪: 簡, 穴, 元: P, 元穴: 穴P, 成: f.成, 線: 線ら });
+    return true;
+  };
+  // 分離帯の輪（中か縁の上は 島の上1 で判定する）
+  const 分離帯I = 分離帯輪.map(P => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const q of P) { if (q.x < x0) x0 = q.x; if (q.y < y0) y0 = q.y; if (q.x > x1) x1 = q.x; if (q.y > y1) y1 = q.y; }
+    return { P, 箱: [x0, y0, x1, y1] }; });
+  const _候補 = [];   // 中心線が入っていないが、分離帯に接する面（分離帯の向こう側の車線）
   for (const f of 面ら) {
     const P = f.番.map(v => 頂[v]);
     const 穴P = f.穴.map(H => H.番.map(v => 頂[v]));
@@ -929,25 +1017,31 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
     if (cx < 0 || cx > ext || cy < 0 || cy > ext) continue;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const q of P) { if (q.x < x0) x0 = q.x; if (q.y < y0) y0 = q.y; if (q.x > x1) x1 = q.x; if (q.y > y1) y1 = q.y; }
+    const 箱 = [x0, y0, x1, y1];
+    // 分離帯の中の面（輪の中か縁の上に全部の点がある）は道路にしない（切り線で割られた分離帯の中も同じ）
+    if (分離帯I.length && 分離帯I.some(I => P.every(q => 島の上1(I, q)))) { 数('分離帯の中'); continue; }
     const 入 = 標.filter(q => q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1 && 中F(q));
-    if (!入.length) continue;
-    // 4) 漏れの検査（島の中は数えない）
-    const 面積m2 = (f.面積 - f.穴.reduce((a, H) => a + H.面積, 0)) * 単位m * 単位m;
-    if (面積m2 > 40000) { 数('大きすぎて漏れ'); if (o.記録) o.記録.push({ 理由: '大きすぎて漏れ', 輪: P }); continue; }
-    const 歩幅 = Math.max(2 / 単位m, Math.sqrt(f.面積 / 1500));
-    let 全数 = 0, 遠 = 0;
-    for (let x = x0 + 歩幅 / 2; x < x1; x += 歩幅) for (let y = y0 + 歩幅 / 2; y < y1; y += 歩幅) {
-      const q = { x, y }; if (!中F(q)) continue; 全数++; if (!近さ(q)) 遠++;
+    if (!入.length) { if (分離帯I.length) _候補.push({ f, P, 穴P, 箱 }); continue; }
+    const 線ら = [...new Set(入.map(q => q.i))];
+    const r = 漏れの判定(f, P, 穴P, 箱, _自分の線で ? new Set(線ら) : null);
+    if (!r.ok) { 数(r.理由); if (o.記録) o.記録.push({ 理由: r.理由, 輪: P, 遠: r.遠, 全: r.全, 遠点: r.遠点, 線: 線ら }); continue; }
+    _採る(f, P, 穴P, 線ら);
+  }
+  // 【分離帯の向こう側の車線・2026-11-29】地理院の中心線は分離帯のある道路でも1本で、分離帯の片側を通ることがある。
+  //   分離帯で道路の面が左右に分かれると、中心線の無い側の面は選ばれずに抜けてしまう（実測: 大分市の国道で片側の車線が白く抜けた）。
+  //   同じ分離帯に接する面が道路に選ばれていれば、その面の中心線で漏れの検査をして、通れば道路にする。
+  if (_候補.length) {
+    const 接する = (P) => { const ks = new Set(); 分離帯I.forEach((I, k) => { if (P.some(q => 島の上1(I, q))) ks.add(k); }); return ks; };
+    const 採の接 = 採.map(a => 接する(a.元));
+    for (const c of _候補) {
+      const ks = 接する(c.P); if (!ks.size) continue;
+      const 線ら = new Set();
+      採.forEach((a, j) => { for (const k of ks) if (採の接[j].has(k)) { for (const i of a.線) 線ら.add(i); break; } });
+      if (!線ら.size) continue;
+      const r = 漏れの判定(c.f, c.P, c.穴P, c.箱, 線ら);
+      if (!r.ok) { 数('分離帯の向こう側（' + r.理由 + '）'); if (o.記録) o.記録.push({ 理由: '分離帯の向こう側（' + r.理由 + '）', 輪: c.P, 遠: r.遠, 全: r.全 }); continue; }
+      if (_採る(c.f, c.P, c.穴P, [])) 数('分離帯の向こう側の車線');
     }
-    if (全数 && 遠 / 全数 > 0.05) { 数('街区へ漏れた'); if (o.記録) o.記録.push({ 理由: '街区へ漏れた', 輪: P, 遠: 遠, 全: 全数 }); continue; }
-    // 一直線上の点を落とす
-    const _簡 = (P) => P.filter((q, k) => { const a = P[(k - 1 + P.length) % P.length], b = P[(k + 1) % P.length];
-      return Math.abs((q.x - a.x) * (b.y - a.y) - (q.y - a.y) * (b.x - a.x)) > 1e-6 * Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)); });
-    const 簡 = _簡(P);
-    if (簡.length < 3) continue;
-    const 穴 = 穴P.map(_簡).filter(Q => Q.length >= 3);
-    for (const H of f.穴) 島の成分.add(H.成);
-    採.push({ 輪: 簡, 穴, 元: P, 元穴: 穴P, 成: f.成, 線: [...new Set(入.map(q => q.i))] });
   }
   // 【島か、道路の輪郭か・2026-11-28】閉じた縁の線には「島」と「道路そのものを輪郭で描いたもの」がある（どちらも中に縁の線が無い）。
   //   見分け方: 島は外側をぐるっと道路が囲む／道路の輪郭は外側が街区。輪の外側 1m の点のうち、
@@ -1346,6 +1440,8 @@ const GSI_IMPORT_LAYERS = {
   //   上限は幅員区分の上限の半分＋余裕（隣の道路の縁を拾わないため）。旗 __GSI_ROAD_WIDTH_FROM_EDGE=false で従来（区分の幅）。
   road:       { ft: null, ft範囲: [2700, 2799], ft範囲の旗: '__GSI_ROAD_CENTERLINE_ONLY',
                 縁の範囲: [2200, 2299], 縁の旗: '__GSI_ROAD_WIDTH_FROM_EDGE', 区分の上限m: GSI_ROAD_WIDTH_MAX,
+                // 分離帯（道路構成線 2411）。道路の面の辺にだけ使う（幅の実測には使わない）。2026-11-29
+                分離帯の範囲: [2411, 2411],
                 型: 2, 名: '道路', 区分: GSI_ROAD_CTG, 幅の表: GSI_ROAD_WIDTH,
                 既定幅m: 2, 高さm: 0.12, 色: '#9CA3AF', 上限: 300,
                 // 段階フラグ（globalThis.__GSI_ROAD = false で道路を取らない＝陽性対照）
@@ -1858,6 +1954,7 @@ async function gsiLoadBuildings(bounds, opts) {
         //   （帯にはしない。gsiMeasureRoadHalfWidths が中心線から縁までの距離を測るのに使う）。
         //   余白（タイルの外）にある縁も入れる＝タイルの縁の近くの中心線も両側を測れる。
         const 縁線 = [];
+        const 分離帯 = [];   // 道路の面の辺にだけ使う（gsiRoadFacesInTile の opt.分離帯）
         const 道路の芯 = [];   // このタイルの中心線（タイル内座標）。交差点の角を取るのに使う
         const 帯の候補 = [];   // 道路の面を作るとき、面に入らなかった中心線だけ帯にする
         if (表.縁の範囲 && !(表.縁の旗 && typeof globalThis !== 'undefined' && globalThis[表.縁の旗] === false)) {
@@ -1866,6 +1963,12 @@ async function gsiLoadBuildings(bounds, opts) {
             const _c = Number(g.props && g.props.ftCode);
             if (!(_c >= 表.縁の範囲[0] && _c <= 表.縁の範囲[1])) continue;
             for (const 線 of gsiMvtRings(g.geom)) if (線.length >= 2) 縁線.push(線);
+          }
+          if (表.分離帯の範囲) for (const g of L.feats) {
+            if (g.gtype !== 2) continue;
+            const _c = Number(g.props && g.props.ftCode);
+            if (!(_c >= 表.分離帯の範囲[0] && _c <= 表.分離帯の範囲[1])) continue;
+            for (const 線 of gsiMvtRings(g.geom)) if (線.length >= 2) 分離帯.push(線);
           }
         }
         // 【道路の面を縁の線から作る・2026-11-27 ユーザー指摘「貼り合わせているのがバレてないか」】
@@ -2039,7 +2142,7 @@ async function gsiLoadBuildings(bounds, opts) {
         // 道路の面（縁の線で囲まれた領域）。面に入った中心線の帯と、面の中の交差点の角は出さない
         let _面ら = [], _島ら = [];
         if (_面にする && !上限超過) {
-          const F = gsiRoadFacesInTile(道路の芯, 縁線, ext, 単位m);
+          const F = gsiRoadFacesInTile(道路の芯, 縁線, ext, 単位m, { 分離帯 });
           for (const f of F.面) {
             const ll = f.輪.map(pt => ({ lat: gsiTileYToLat(ty + pt.y / ext, z), lng: gsiTileXToLng(tx + pt.x / ext, z) }));
             let n = -Infinity, s = Infinity, w = Infinity, e = -Infinity, la = 0, lo = 0;

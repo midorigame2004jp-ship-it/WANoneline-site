@@ -1210,8 +1210,11 @@ window.App = function App() {
    //   **新しい描き方は作らない**。既にある設定（陰影の強さ・段数・細かさ・等高線）を束ねるだけ。
    //   選んだ後で歯車から個別に変えられる（固定ではない）。
   const 地面の見た目 = {
-    // 図: 陰影を弱め、段をはっきりさせ、等高線で高さを読む。細かさを落とすので**軽い**
-    図: { terrainShade: 1, terrainBands: 7, terrainCellM: 20, terrainContour: 2 },
+    // 図: 陰影を弱め、段をはっきりさせる。細かさを落とすので**軽い**
+    //   等高線は出さない（2026-11-29 ユーザー指示「初めての時に等高線がないのだから2回目も等高線はデフォルトで非表示でよい」）。
+    //   出すときは歯車の「等高線の間隔」で選ぶ。旗 window.__TERRAIN_LOOK_CONTOUR === true で従来（図で等高線2＝1m間隔）。
+    図: { terrainShade: 1, terrainBands: 7, terrainCellM: 20,
+          terrainContour: (typeof window !== 'undefined' && window.__TERRAIN_LOOK_CONTOUR === true) ? 2 : 0 },
     // 実: 細部まで陰影で描く（従来の既定）
     実: { terrainShade: 4, terrainBands: 12, terrainCellM: 0, terrainContour: 0 },
   };
@@ -19791,7 +19794,7 @@ window.App = function App() {
             {!(typeof window !== 'undefined' && window.__TERRAIN_LOOK_BTN === false) && (
               <span data-terrain-look="1"
                 style={{ display: 'inline-flex', gap: 2, alignItems: 'center', marginLeft: 4 }}
-                title="地面の見た目（図＝陰影を弱く段をはっきり・等高線あり／実＝細部まで陰影）">
+                title="地面の見た目（図＝陰影を弱く段をはっきり／実＝細部まで陰影）。等高線は歯車の「等高線の間隔」で出す">
                 {['図', '実'].map(n => (
                   <button key={n} data-terrain-look-btn={n}
                     onClick={(e) => { e.stopPropagation(); _applyTerrainLook(n); }}
