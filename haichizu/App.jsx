@@ -828,8 +828,10 @@ function StoreScope({ store, useDerive, render }) {
 //   カメラの印だけ（検査で数えた。平面図の部品は約1万3,500個）。印を毎コマ動かすと、そのたびに平面図の塗り直しと合成が走る。
 //   印は「どこから見ているか」の目安なので、回している間は 200ms ごと（＋止まったら最後の位置）で足りる。
 //   最初の1回はすぐ、続けて変わる間は間隔をあけ、最後の値は必ず出す（取りこぼさない）。
-//   旗 window.__CAM_MARKER_THROTTLE_MS = 0 で毎コマ（従来）。数を入れればその間隔
-//   ★その印そのものを掴んで動かしている間は毎コマ（呼ぶ側が ms=0 を渡す。手で掴んだ物が遅れて付いてくると操作にならない）
+//   ★既定は毎コマに戻した（2026-11-29 利用者の自己診断: 間引いた既定が 7コマ／2秒・毎コマが 14コマ／2秒＝間引きは効かず、
+//     効いたのは「印を隠す」35コマ＝回数でなく1回の塗り直しの重さ。そちらは _camMarkerPart で印を描き直さず transform で動かすようにした）
+//   旗 window.__CAM_MARKER_THROTTLE_MS に数を入れるとその間隔で間引く（切り分け用）
+//   ★その印そのものを掴んで動かしている間は毎コマ（呼ぶ側が ms=0 を渡す。旗より優先）
 // 【3次元図の GPU 描画面の細かさ・2026-11-29 自己診断の切り分け用】
 //   旗 window.__CAB_GL_SCALE（0〜1）を立てると、地面と建物の GPU 描画面をその倍率の細かさで描く（0.5＝縦横半分＝画素は4分の1）。
 //   ユーザー要望「表示範囲によって画像を粗くする処理を同様にできないのか」の効き目を、利用者の GPU で測るため（製品の既定は 1＝変えない）
@@ -841,7 +843,7 @@ function StoreScopeSlow({ store, ms, render }) {
   const [v, setV] = React.useState(store.get);
   React.useEffect(() => {
     let last = 0, timer = null;
-    const 間 = () => (ms === 0 ? 0 : (typeof window !== 'undefined' && Number.isFinite(window.__CAM_MARKER_THROTTLE_MS)) ? window.__CAM_MARKER_THROTTLE_MS : ms);
+    const 間 = () => (ms === 0 ? 0 : (typeof window !== 'undefined' && Number.isFinite(window.__CAM_MARKER_THROTTLE_MS)) ? window.__CAM_MARKER_THROTTLE_MS : (ms || 0));
     const 出す = () => { timer = null; last = performance.now(); setV(store.get()); };
     const un = store.subscribe(() => {
       const w = 間();
@@ -1121,6 +1123,27 @@ function _contourPathEl(segs, proj, key) {
 //   旗 window.__CAM_MARKER_OWN_LAYER=false で従来（本体と同じ層）
 function _camMarkerLayerStyle() {
   return (typeof window !== 'undefined' && window.__CAM_MARKER_OWN_LAYER === false) ? {} : { willChange: 'transform' };
+}
+
+// ── カメラの印は描き直さず、CSS の transform で動かす・回す（2026-11-29 ユーザーの自己診断「カメラの印だけ隠す」7→35コマ／2秒）──
+//   自己診断（AMD Radeon 780M）で、印を隠すと（印の計算は続けたまま）速くなった＝重いのは「見えている印を毎コマ描き直すこと」。
+//   印は図面全体の大きさの SVG（平面図 TW×TH・断面図 約4200×490）で、カメラが動くたびに中身の座標を書き換えて塗り直していた。
+//   印を小さな部品（_camMarkerPart）に分け、中身は一度だけ描いて、置き場所（translate）と向き（rotate）だけを CSS の transform で変える。
+//   transform だけの変更は塗り直しが要らず、画面の重ね合わせ（合成）だけで済む。見た目・掴んで動かす操作は変わらない。
+//   旗 window.__CAM_MARKER_SMALL_LAYER=false で従来（図面全体の大きさの SVG に毎回描く）
+function _camMarkerSmallOn() { return !(typeof window !== 'undefined' && window.__CAM_MARKER_SMALL_LAYER === false); }
+function _camMarkerFull(name, fullW, fullH, child) {
+  return <svg data-cam-marker={name} style={{ position: "absolute", inset: 0, width: fullW, height: fullH, zIndex: 4, pointerEvents: "none", ..._camMarkerLayerStyle() }}>{child}</svg>;
+}
+// 部品1つ: 中心 (cx, cy)・半径 half の正方形。中身は中心を原点とする座標で描く。rotRad で中心まわりに回す
+function _camMarkerPart(key, cx, cy, half, rotRad, child) {
+  const w = 2 * half;
+  return <svg key={key} data-cam-marker-part={key} width={w} height={w} viewBox={`${-half} ${-half} ${w} ${w}`}
+    style={{ position: "absolute", left: 0, top: 0, width: w, height: w, overflow: "hidden", pointerEvents: "none", transformOrigin: "50% 50%",
+      transform: `translate(${cx - half}px, ${cy - half}px)` + (rotRad ? ` rotate(${rotRad}rad)` : ''), ..._camMarkerLayerStyle() }}>{child}</svg>;
+}
+function _camMarkerBox(name, opacity, parts) {
+  return <div data-cam-marker={name} style={{ position: "absolute", left: 0, top: 0, width: 0, height: 0, overflow: "visible", zIndex: 4, pointerEvents: "none", opacity }}>{parts}</div>;
 }
 
 // ── canvas の大きさは変わったときだけ設定する（2026-11-29 ユーザー報告「遅いんだけど。一時期めちゃくちゃ軽かったのに」）──
@@ -6717,7 +6740,8 @@ window.App = function App() {
       const 窓の = (id) => () => [...document.querySelectorAll('[data-floatwinid="' + id + '"]')].filter(w => !w.contains(cab));
       const 案 = [
         ['そのまま', () => []],
-        ['カメラの印を毎コマ動かす（以前の動き）', 旗('__CAM_MARKER_THROTTLE_MS', 0)],
+        ['カメラの印を図面全体の大きさの層で描く（以前の描き方）', 旗('__CAM_MARKER_SMALL_LAYER', false)],
+        ['カメラの印を0.2秒ごとに動かす', 旗('__CAM_MARKER_THROTTLE_MS', 200)],
         ['地面を GPU で描く仕事を止める', 旗('__PROBE_SKIP_TERRAIN_GL', true)],
         ['建物を GPU で描く仕事を止める', 旗('__PROBE_SKIP_SOLIDS_GL', true)],
         ['地面と建物を半分の細かさで描く（粗くする）', 旗('__CAB_GL_SCALE', 0.5)],
@@ -6745,11 +6769,12 @@ window.App = function App() {
           const 間 = await 回す();
           戻す();
           await 待つ(500);
-          const 並 = 間.slice().sort((a, b) => a - b), 中 = 並.length ? 並[Math.floor(並.length / 2)] : 0;
+          // 【平均で出す・2026-11-29】中央値だと、速いコマ（50ms）と遅いコマ（270ms）が半々の行で速く見えた（利用者の表で「毎コマ」が 20fps と出たが実際は2秒で14コマ）
+          const 中 = 間.length ? 間.reduce((a, b) => a + b, 0) / 間.length : 0;
           const fps = 中 > 0 ? Math.round(1000 / 中) : 0, 遅 = 間.filter(x => x > 50).length;
           const 内並 = _内.slice(2).sort((a, b) => a - b), 内中 = 内並.length ? 内並[Math.floor(内並.length / 2)] : 0;
           結果.push({ 名, fps, 中央ms: +中.toFixed(1), ページの中ms: +内中.toFixed(1), 遅いコマ: 遅, コマ: 間.length,
-            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ ' + 中.toFixed(0) + 'ms・ページの中 ' + 内中.toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
+            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・ページの中 ' + 内中.toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
         }
       } finally {
         setCamAnglesSafe(元のカメラ[0], 元のカメラ[1]); setCamZoomSafe(元のカメラ[2]); setCamPanSafe(元のカメラ[3], 元のカメラ[4]);
@@ -18630,9 +18655,8 @@ window.App = function App() {
             })()}
           </svg>
           {/* カメラ目線表示（ドラッグ可能・別レイヤー） */}
-          <svg data-cam-marker="plan" style={{ position: "absolute", inset: 0, width: TW, height: TH, zIndex: 4, pointerEvents: "none", ..._camMarkerLayerStyle() }}>
-            {/* カメラを読むのでここだけ購読する（平面図全体はカメラで作り直さない） */}
-            <StoreScopeSlow store={camStore} ms={(camDrag && camDrag.view === "plan") ? 0 : 200} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
+          {/* カメラを読むのでここだけ購読する（平面図全体はカメラで作り直さない）。印は描き直さず transform で動かす（_camMarkerPart） */}
+            <StoreScopeSlow store={camStore} ms={(camDrag && camDrag.view === "plan") ? 0 : null} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
               const _pz = planZoom || 1;
               // 旧: unproj(=unproject3D) は真横視点(sinE≈0)でNaNを返し、SVG座標が全滅していた
               const lookAt = cabScreenToGroundPoint(CAB_W / 2, CAB_H / 2, camAz, camEl, camZoom, camPanX, camPanY);
@@ -18645,7 +18669,28 @@ window.App = function App() {
               const lookAng = Math.atan2(ly - ey, lx - ex);
               const a1 = lookAng - fov, a2 = lookAng + fov;
               const isDragging = camDrag && camDrag.view === "plan";
-              return (
+              const _掴む = e => { e.preventDefault(); e.stopPropagation(); setCamDrag({ view: "plan", lookAt: { x: lx, y: ly } }); };
+              if (_camMarkerSmallOn()) {
+                // 見ている点の十字（動かすだけ）・視線と視野と掴む丸（見ている点を中心に向きで回す）・文字（動かすだけ）
+                //   視線の部品は向き 0 で「カメラが真下（+y）」の形に描き、camAz だけ回す＝もとの e = l + R(-sin az, cos az) と同じ位置
+                const _a1 = -Math.PI / 2 - fov, _a2 = -Math.PI / 2 + fov;
+                return _camMarkerBox('plan', isDragging ? 0.9 : 0.55, [
+                  _camMarkerPart('cross', lx, ly, 8 / _pz, 0, <>
+                    <circle cx={0} cy={0} r={3 / _pz} fill="none" stroke="#6366F1" strokeWidth={1 / _pz} strokeDasharray={`${2/_pz},${2/_pz}`} />
+                    <line x1={-6/_pz} y1={0} x2={6/_pz} y2={0} stroke="#6366F1" strokeWidth={0.8 / _pz} />
+                    <line x1={0} y1={-6/_pz} x2={0} y2={6/_pz} stroke="#6366F1" strokeWidth={0.8 / _pz} /></>),
+                  _camMarkerPart('look', lx, ly, 70 / _pz, camAz, <>
+                    <line x1={0} y1={0} x2={0} y2={R} stroke="#6366F1" strokeWidth={1 / _pz} strokeDasharray={`${3/_pz},${3/_pz}`} opacity={0.4} />
+                    <path d={`M0,${R} L${Math.cos(_a1) * coneR},${R + Math.sin(_a1) * coneR} A${coneR},${coneR} 0 0,1 ${Math.cos(_a2) * coneR},${R + Math.sin(_a2) * coneR} Z`}
+                      fill="rgba(99,102,241,0.15)" stroke="rgba(99,102,241,0.4)" strokeWidth={1 / _pz} />
+                    <circle cx={0} cy={R} r={14 / _pz} fill="transparent" style={{ cursor: "grab", pointerEvents: "auto" }} onMouseDown={_掴む} onTouchStart={_掴む} />
+                    <circle cx={0} cy={R} r={6 / _pz} fill={isDragging ? "#4F46E5" : "#6366F1"} stroke="#FFF" strokeWidth={1.5 / _pz} pointerEvents="none" />
+                    <circle cx={0} cy={R} r={2.5 / _pz} fill="#FFF" pointerEvents="none" /></>),
+                  _camMarkerPart('label', ex + (edx > 0 ? 10/_pz : -10/_pz), ey + (edy > 0 ? -8/_pz : 12/_pz), 30 / _pz, 0,
+                    <text x={0} y={0} textAnchor={edx > 0 ? "start" : "end"} fontSize={7 / _pz} fontWeight={600} fill="#6366F1" pointerEvents="none">CAM</text>),
+                ]);
+              }
+              return _camMarkerFull('plan', TW, TH,
                 <g opacity={isDragging ? 0.9 : 0.55}>
                   <circle cx={lx} cy={ly} r={3 / _pz} fill="none" stroke="#6366F1" strokeWidth={1 / _pz} strokeDasharray={`${2/_pz},${2/_pz}`} />
                   <line x1={lx - 6/_pz} y1={ly} x2={lx + 6/_pz} y2={ly} stroke="#6366F1" strokeWidth={0.8 / _pz} />
@@ -18663,7 +18708,6 @@ window.App = function App() {
                 </g>
               );
             }} />
-          </svg>
           <svg style={{ position: "absolute", inset: 0, width: TW, height: TH, zIndex: 5, pointerEvents: secMode ? "none" : "none" }}>
             {/* PN/X軸スナップライン（wpDrag or mapDrag 平面図ドラッグ中） */}
             {(wpDrag?.view === "plan" || mapDrag?.view === "plan") && (() => {
@@ -19310,7 +19354,7 @@ window.App = function App() {
           })()}
           {/* カメラ仰角表示（ドラッグ可能） */}
           {/* カメラを読むのでここだけ購読する（断面図全体はカメラで作り直さない） */}
-          <StoreScopeSlow store={camStore} ms={(camDrag && camDrag.view === "elev") ? 0 : 200} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
+          <StoreScopeSlow store={camStore} ms={(camDrag && camDrag.view === "elev") ? 0 : null} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
             const _ez = elevZoom || 1;
             // 旧: unproject3D は真横視点(sinE≈0)でNaNを返し、SVG座標が全滅していた
             const lookAtE = cabScreenToGroundPoint(CAB_W / 2, CAB_H / 2, camAz, camEl, camZoom, camPanX, camPanY);
@@ -19320,8 +19364,21 @@ window.App = function App() {
             const cRad2 = 22 / _ez, fov4 = 0.3;
             const ca12 = lookA2 - fov4, ca22 = lookA2 + fov4;
             const isDragging = camDrag && camDrag.view === "elev";
-            return (
-              <svg data-cam-marker="elev" style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, zIndex: 4, pointerEvents: "none", ..._camMarkerLayerStyle() }}>
+            const _掴むE = e => { e.preventDefault(); e.stopPropagation(); setCamDrag({ view: "elev" }); };
+            if (_camMarkerSmallOn()) {
+              // 視野（カメラを中心に仰角で回す）・カメラの丸と文字（動かすだけ）
+              return _camMarkerBox('elev', isDragging ? 0.9 : 0.55, [
+                _camMarkerPart('cone', camEX, camEY, cRad2 + 4 / _ez, lookA2,
+                  <path d={`M0,0 L${Math.cos(-fov4) * cRad2},${Math.sin(-fov4) * cRad2} A${cRad2},${cRad2} 0 0,1 ${Math.cos(fov4) * cRad2},${Math.sin(fov4) * cRad2} Z`}
+                    fill="rgba(99,102,241,0.15)" stroke="rgba(99,102,241,0.4)" strokeWidth={1 / _ez} />),
+                _camMarkerPart('cam', camEX, camEY, 30 / _ez, 0, <>
+                  <circle cx={0} cy={0} r={14 / _ez} fill="transparent" style={{ cursor: "grab", pointerEvents: "auto" }} onMouseDown={_掴むE} onTouchStart={_掴むE} />
+                  <circle cx={0} cy={0} r={5 / _ez} fill={isDragging ? "#4F46E5" : "#6366F1"} stroke="#FFF" strokeWidth={1.5 / _ez} pointerEvents="none" />
+                  <circle cx={0} cy={0} r={2 / _ez} fill="#FFF" pointerEvents="none" />
+                  <text x={0} y={-8 / _ez} textAnchor="middle" fontSize={6 / _ez} fontWeight={600} fill="#6366F1" pointerEvents="none">CAM</text></>),
+              ]);
+            }
+            return _camMarkerFull('elev', ELEV_W + 30, ELEV_H,
                 <g opacity={isDragging ? 0.9 : 0.55}>
                   <path d={`M${camEX},${camEY} L${camEX + Math.cos(ca12) * cRad2},${camEY + Math.sin(ca12) * cRad2} A${cRad2},${cRad2} 0 0,1 ${camEX + Math.cos(ca22) * cRad2},${camEY + Math.sin(ca22) * cRad2} Z`}
                     fill="rgba(99,102,241,0.15)" stroke="rgba(99,102,241,0.4)" strokeWidth={1 / _ez} />
@@ -19332,7 +19389,6 @@ window.App = function App() {
                   <circle cx={camEX} cy={camEY} r={2 / _ez} fill="#FFF" pointerEvents="none" />
                   <text x={camEX} y={camEY - 8 / _ez} textAnchor="middle" fontSize={6 / _ez} fontWeight={600} fill="#6366F1" pointerEvents="none">CAM</text>
                 </g>
-              </svg>
             );
           }} />
           <svg style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, zIndex: 5, pointerEvents: "none" }}>
