@@ -128,8 +128,39 @@ function terrainGLDraw(G, mat, cw, ch, dpr) {
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol);
   gl.enableVertexAttribArray(G.aCol);
   gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+  // 等高線を地面の上に描くので、地面をほんの少しだけ奥へずらす（同じ深さで線がちらつかないように）
+  const _線 = G.線数 > 0;
+  if (_線) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 2); }
   gl.drawArrays(gl.TRIANGLES, 0, G.数);
+  if (_線) {
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    // 【等高線は奥行きの判定つき・2026-11-29 ユーザー報告「スクロール中に建屋を後ろにある等高線が透過するのは違うだろ」】
+    //   山の裏側の線は山に隠れる。半透明なので重ね塗り（色はあらかじめ不透明度を掛けた値）・奥行きは書かない
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufLinePos);
+    gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufLineCol);
+    gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.drawArrays(gl.LINES, 0, G.線数);
+    gl.depthMask(true); gl.disable(gl.BLEND);
+  }
   return G.数;
+}
+
+// 等高線（線分の列）を送る。pos は Float32Array（線分ごとに x,y,z ×2）、col は Uint8Array（r,g,b,a ×2・不透明度を掛けた値）
+// 版が同じなら送り直さない。線分が無ければ空にする（描かない）
+function terrainGLUploadLines(G, pos, col, 版) {
+  if (!G || !G.gl) return false;
+  if (版 != null && G.線版 === 版) return true;
+  const gl = G.gl;
+  if (!G.bufLinePos) { G.bufLinePos = gl.createBuffer(); G.bufLineCol = gl.createBuffer(); }
+  if (pos && pos.length) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufLinePos); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufLineCol); gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
+    G.線数 = (pos.length / 3) | 0;
+  } else G.線数 = 0;
+  G.線版 = 版;
+  return true;
 }
 
 function terrainGLClear(G) {

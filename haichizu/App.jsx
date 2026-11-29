@@ -1054,6 +1054,21 @@ function _skirtPathEl(側, proj, key) {
     fill: cull ? 'rgb(140,130,115)' : 'rgba(140,130,115,0.85)', stroke: 'rgba(90,84,74,0.9)', strokeWidth: 0.6 });
 }
 
+// ── 等高線（2026-11-29 ユーザー報告「山間部で等高線を描くように設定したらすこぶる重くなった」「スクロール中に建屋を後ろにある等高線が透過するのは違うだろ」）──
+//   等高線は地面と同じ WebGL の中で奥行きの判定つきで描く（山の裏側の線は山に隠れ、建物は地面の上に重なるので建物越しに見えない）。
+//   線分は地形・設定が変わったときだけ作る（App の terrainContours）。WebGL が使えないときだけ SVG に描く（_contourPathEl）。
+//   旗 window.__CONTOUR_GL=false で従来（SVG に描く＝奥行きの判定なし）
+function _contourGLOn() { return !(typeof window !== 'undefined' && window.__CONTOUR_GL === false); }
+function _contourPathEl(segs, proj, key) {
+  let d = '';
+  for (const [a, b] of segs) {
+    const p1 = proj(a.x, a.y, a.z), p2 = proj(b.x, b.y, b.z);
+    d += `M${p1.x},${p1.y}L${p2.x},${p2.y}`;
+  }
+  if (!d) return null;
+  return React.createElement('path', { key, 'data-terrain-contour': '1', d, fill: 'none', stroke: 'rgba(60,50,40,0.55)', strokeWidth: 0.8 });
+}
+
 // ── カメラの印は独立した層に描く（2026-11-29 ユーザー報告「建物を描くと重くなる」「平面図を閉じたら一瞬で軽くなった」）──
 //   自己診断で「ほかの窓をすべて隠す」と 7→60fps（GPU は AMD Radeon 780M＝本物）。3次元図を動かしている間、平面図と断面図にある
 //   カメラの位置の印（CAM の丸・視野の線・文字）が毎コマ動く。印の SVG は本体と別の要素だが、画面の重ね合わせの層は本体と同じなので、
@@ -1178,6 +1193,10 @@ window.App = function App() {
   const terrainGLCanvasRef = useRef(null);
   const groundDrapeRef = useRef(null);      // 起伏に乗せた塗る面（道路・水面）の控え。地面・塗る面・細かさが変わったときだけ作り直す
   const terrainGLRef = useRef(null);        // { gl, prog, ... } or null（使えない）
+  // 等高線を地面の WebGL で描くか（WebGL が使えて、作るのに失敗していない）。使えなければ SVG に描く（_contourPathEl）
+  const _contourInGL = () => _contourGLOn() && !(typeof window !== 'undefined' && window.__TERRAIN_WEBGL === false)
+    && typeof terrainGLCreate === 'function' && typeof makeProjMatrix === 'function'
+    && !(terrainGLRef.current && !terrainGLRef.current.gl);
   const terrainGLVerRef = useRef(null);     // 頂点を送り直す判断に使う版
   // 表示の設定（メニューバー右端の歯車）。標高の強調はここに統合した
   //（旧 terrainExag state は UI も setter の呼び出しも無く死んでいた）
@@ -8454,6 +8473,22 @@ window.App = function App() {
     }
     return _m;
   }, [terrain, terrainExag, _mToPx今, uiSettings.terrainDatum, uiSettings.terrainCellM, uiSettings.terrainLift]);
+  // ── 等高線は地形・設定が変わったときだけ作る（2026-11-29 ユーザー報告「山間部で等高線を描くように設定したらすこぶる重くなった」）──
+  //   以前はカメラが1コマ動くたびに地形全体から作り直していた（山あいで 0.5m 間隔だと1コマ約4,500万回の判定）。
+  //   高さは地面の面と同じ terrainDraw（海抜基準・地面の上下を反映した物）から出す＝地面とずれない。範囲が四角でなければ形の中だけ。
+  //   描くのは地面と同じ WebGL（奥行きの判定つき）。WebGL が使えないときは SVG に描く（そのときもこの線分を使い回す）
+  const _contourVer = useRef(0);
+  const terrainContours = useMemo(() => {
+    const 間隔 = [0, 0.5, 1, 2, 5, 10][uiSettingValue(uiSettings, 'terrainContour')] || 0;
+    if (!(間隔 > 0) || !terrainDraw || typeof terrainContourSegs !== 'function') return null;
+    const t0 = performance.now();
+    let segs = terrainContourSegs(terrainDraw, TW, TH, 間隔, terrainExag, _terrainMToPx(), _terrainDiv());
+    const _形 = _fieldPolyClip();
+    if (_形) segs = segs.filter(([a, b]) => _ptInPolyXY(_形, (a.x + b.x) / 2, (a.y + b.y) / 2));
+    _contourVer.current++;
+    if (typeof window !== 'undefined') window.__terrainContourInfo = { 線分: segs.length, 間隔, ms: Math.round(performance.now() - t0), 版: _contourVer.current };
+    return { segs, 間隔, 版: _contourVer.current };
+  }, [terrain, terrainExag, _mToPx今, uiSettings.terrainDatum, uiSettings.terrainCellM, uiSettings.terrainLift, uiSettings.terrainContour]);
 
 
   // ウィンドウ状態
@@ -10230,7 +10265,26 @@ window.App = function App() {
           // 観測（製品は読まない）: 検査が「WebGL の地面と canvas 2D の地面が同じ所に写るか」を確かめる
           if (typeof window !== 'undefined') window.__terrainGLProj = { M: Array.from(_M), zMul: _zMul,
             cw: b.cw, ch: b.ch, cam: _c5g.slice(0, 5), mpp: _mpp };
+          // 等高線（地形・設定が変わったときだけ送る。カメラが動いただけなら送らない）
+          if (typeof terrainGLUploadLines === 'function') {
+            const tc = _contourGLOn() ? terrainContours : null;
+            const 線版 = tc ? tc.版 : 0;
+            if (G.線版 !== 線版) {
+              const S = tc ? tc.segs : [];
+              const pos = new Float32Array(S.length * 6), col = new Uint8Array(S.length * 8);
+              // 地面より少しだけ上（三角形に割った地面の中で線がもぐらないように）。色は不透明度 0.55 を掛けた値
+              const 持 = 0.15 * terrainExag * (_terrainMToPx() || 1);
+              const cr = Math.round(60 * 0.55), cg = Math.round(50 * 0.55), cb = Math.round(40 * 0.55), ca = Math.round(255 * 0.55);
+              for (let i = 0; i < S.length; i++) {
+                const [a, b2] = S[i], o = i * 6, k = i * 8;
+                pos[o] = a.x; pos[o + 1] = a.y; pos[o + 2] = a.z + 持; pos[o + 3] = b2.x; pos[o + 4] = b2.y; pos[o + 5] = b2.z + 持;
+                col[k] = cr; col[k + 1] = cg; col[k + 2] = cb; col[k + 3] = ca; col[k + 4] = cr; col[k + 5] = cg; col[k + 6] = cb; col[k + 7] = ca;
+              }
+              terrainGLUploadLines(G, pos, col, 線版);
+            }
+          }
           _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, b.dpr || 1);
+          if (typeof window !== 'undefined') window.__terrainGLLines = G.線数 || 0;   // 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
         }
       } catch (e) { terrainGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) }; }
     }
@@ -10407,7 +10461,7 @@ window.App = function App() {
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
     }
-  }, [terrainMesh, terrainDraw, groundAreas, uiSettings, proj, _cabCanvasBegin, cabSvgScale]);
+  }, [terrainMesh, terrainDraw, groundAreas, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours]);
 
   // ── 描き直しの予約（配電盤 canvas の _usePanelCanvasEffect と同じ形）──
   // 【カメラの購読箱の中で呼ぶ・2026-11-23 ユーザー報告「3次元図でスクロールしてもサイズが変わらない」】
@@ -20264,22 +20318,9 @@ window.App = function App() {
                   if (_崖) out.push(_崖);
                 }
                 // ── 等高線。線と線の間が決まった高さ差なので、細かい段差を数で読める ──
-                {
-                  const 選 = uiSettingValue(uiSettings, 'terrainContour');
-                  const 間隔 = [0, 0.5, 1, 2, 5, 10][選] || 0;
-                  if (間隔 > 0 && terrain) {
-                    const 海抜 = uiSettingValue(uiSettings, 'terrainDatum') === 1;
-                    const t3 = 海抜 ? { ...terrain, baseElev: 0 } : terrain;
-                    const segs = terrainContourSegs(t3, TW, TH, 間隔, terrainExag, _terrainMToPx(),
-                      _terrainDiv());
-                    let d = '';
-                    for (const [a, b] of segs) {
-                      const p1 = proj(a.x, a.y, a.z), p2 = proj(b.x, b.y, b.z);
-                      d += `M${p1.x},${p1.y}L${p2.x},${p2.y}`;
-                    }
-                    if (d) out.push(<path key="terrain-contour" data-terrain-contour="1" d={d}
-                      fill="none" stroke="rgba(60,50,40,0.55)" strokeWidth={0.8} />);
-                  }
+                if (terrainContours) {
+                  const _線 = _contourPathEl(terrainContours.segs, proj, 'terrain-contour');
+                  if (_線) out.push(_線);
                 }
                 out.push(<polygon key="gnd-outline" points={fieldPts.map(p => `${p.x},${p.y}`).join(" ")} fill="none" stroke="#94A3B8" strokeWidth={1} />);
                 return out;
@@ -20432,17 +20473,11 @@ window.App = function App() {
                 const _崖 = _skirtPathEl(側, proj, 'terrain-skirt');
                 if (_崖) out.push(_崖);
               }
-              const 選 = uiSettingValue(uiSettings, 'terrainContour');
-              const 間隔 = [0, 0.5, 1, 2, 5, 10][選] || 0;
-              if (間隔 > 0) {
-                const segs = terrainContourSegs(t3, TW, TH, 間隔, terrainExag, _terrainMToPx(), _div2);
-                let d = '';
-                for (const [a, b2] of segs) {
-                  const p1 = proj(a.x, a.y, a.z), p2 = proj(b2.x, b2.y, b2.z);
-                  d += `M${p1.x},${p1.y}L${p2.x},${p2.y}`;
-                }
-                if (d) out.push(<path key="terrain-contour" data-terrain-contour="1" d={d}
-                  fill="none" stroke="rgba(60,50,40,0.55)" strokeWidth={0.8} />);
+              // 等高線: WebGL で地面と一緒に描くときはここでは描かない（奥行きの判定つき・_drawTerrainCanvas）。
+              //   WebGL が使えないときだけ SVG に描く（線分は terrainContours を使い回す＝毎コマ作り直さない）
+              if (terrainContours && !_contourInGL()) {
+                const _線 = _contourPathEl(terrainContours.segs, proj, 'terrain-contour');
+                if (_線) out.push(_線);
               }
               out.push(<polygon key="gnd-outline2" points={fieldPts.map(p => `${p.x},${p.y}`).join(" ")}
                 fill="none" stroke="#94A3B8" strokeWidth={1} />);

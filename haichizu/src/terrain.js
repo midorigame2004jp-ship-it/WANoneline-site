@@ -257,18 +257,27 @@ function terrainContourSegs(terrain, worldW, worldH, interval, exaggeration = 1,
   const cellW = worldW / (cols - 1), cellH = worldH / (rows - 1);
   const segs = [];
   const 上限 = 400; // 本数が増えすぎないように（間隔が細かすぎるとき）
-  let 本 = 0;
-  for (let v = Math.ceil(minElevation / interval) * interval; v <= maxElevation; v += interval) {
-    if (++本 > 上限) break;
-    const z = (v - baseElev) * zScale;
-    for (let r = 0; r + STEP < rows; r += STEP) {
-      for (let c = 0; c + STEP < cols; c += STEP) {
-        const r2 = Math.min(r + STEP, rows - 1), c2 = Math.min(c + STEP, cols - 1);
-        const P = [
-          { x: c * cellW, y: r * cellH }, { x: c2 * cellW, y: r * cellH },
-          { x: c2 * cellW, y: r2 * cellH }, { x: c * cellW, y: r2 * cellH },
-        ];
-        const H = [elevations[r][c], elevations[r][c2], elevations[r2][c2], elevations[r2][c]];
+  // 【マスごとに、そのマスを通る段だけ調べる・2026-11-29 ユーザー報告「山間部で等高線を描くように設定したらすこぶる重くなった」】
+  //   以前は「段ごとに全部のマスを調べる」形で、山あいで 0.5m 間隔だと約280段 × 16万マス＝約4,500万回の判定になっていた。
+  //   マスの4隅の高さの最低・最高の間にある段だけを調べる（結果の線分は同じ・並び順だけ違う）。
+  const 段0 = Math.ceil(minElevation / interval);
+  const 段数 = Math.min(上限, Math.floor(maxElevation / interval) - 段0 + 1);
+  if (!(段数 > 0)) return segs;
+  for (let r = 0; r + STEP < rows; r += STEP) {
+    for (let c = 0; c + STEP < cols; c += STEP) {
+      const r2 = Math.min(r + STEP, rows - 1), c2 = Math.min(c + STEP, cols - 1);
+      const H = [elevations[r][c], elevations[r][c2], elevations[r2][c2], elevations[r2][c]];
+      const lo = Math.min(H[0], H[1], H[2], H[3]), hi = Math.max(H[0], H[1], H[2], H[3]);
+      if (!(hi > lo)) continue;   // 平ら・高さが無い（NaN）マスは線が通らない
+      let k0 = Math.max(0, Math.ceil(lo / interval) - 段0), k1 = Math.min(段数 - 1, Math.floor(hi / interval) - 段0);
+      if (k0 > k1) continue;
+      const P = [
+        { x: c * cellW, y: r * cellH }, { x: c2 * cellW, y: r * cellH },
+        { x: c2 * cellW, y: r2 * cellH }, { x: c * cellW, y: r2 * cellH },
+      ];
+      for (let k = k0; k <= k1; k++) {
+        const v = (段0 + k) * interval;
+        const z = (v - baseElev) * zScale;
         const 交 = [];
         for (let i = 0; i < 4; i++) {
           const j = (i + 1) % 4;
