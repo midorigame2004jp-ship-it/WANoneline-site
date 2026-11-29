@@ -5156,7 +5156,7 @@ window.PakuribatText ??= (()=>{
   async function compressedPdfObject(file,entries,reference,entry,stack){
     if(reference.gen!==0)fail('圧縮PDFオブジェクトの世代番号が不正です。');const streamEntry=entries.get(entry.objectStream);if(!streamEntry||streamEntry.state!=='n')fail('圧縮オブジェクトの格納先を取得できません。');
     let cache=objectStreamCaches.get(entries);if(!cache){cache=new Map();objectStreamCaches.set(entries,cache);}const key=entry.objectStream+':'+streamEntry.offset;
-    if(!cache.has(key)){if(cache.size>=4)cache.delete(cache.keys().next().value);const object=await directObject(file,streamEntry.offset,{num:entry.objectStream,gen:streamEntry.gen});if(object.values?.get('Type')!=='/ObjStm')fail('圧縮オブジェクトの格納形式が不正です。');
+    if(!cache.has(key)){if(cache.size>=32)cache.delete(cache.keys().next().value);const object=await directObject(file,streamEntry.offset,{num:entry.objectStream,gen:streamEntry.gen});if(object.values?.get('Type')!=='/ObjStm')fail('圧縮オブジェクトの格納形式が不正です。');
       const count=pdfInteger(object.values.get('N'),'ObjStm N',1,MAX_XREF_ENTRIES),first=pdfInteger(object.values.get('First'),'ObjStm First',0,MAX_PDF_STREAM_BYTES),bytes=await decodePdfStream(file,object,entries,stack);if(first>bytes.length)fail('圧縮オブジェクトの先頭位置が不正です。');const header=pdfBinaryString(bytes.subarray(0,first)).trim().split(/\s+/);if(header.length!==count*2||header.some(x=>!/^\d+$/.test(x)))fail('圧縮オブジェクトのヘッダが不正です。');const records=[],seen=new Set();let previous=-1;for(let i=0;i<count;i++){const num=Number(header[i*2]),offset=Number(header[i*2+1]);if(!Number.isSafeInteger(num)||num<=0||seen.has(num)||!Number.isSafeInteger(offset)||offset<0||offset<=previous||first+offset>=bytes.length)fail('圧縮オブジェクトの位置が不正です。');seen.add(num);records.push({num,offset});previous=offset;}cache.set(key,{bytes,first,records});
     }
     const stored=cache.get(key),record=stored.records[entry.index];if(!record||record.num!==reference.num)fail('圧縮オブジェクト番号と参照表が一致しません。');const end=stored.records[entry.index+1]?.offset??stored.bytes.length-stored.first,body=pdfBinaryString(stored.bytes.subarray(stored.first+record.offset,stored.first+end)).trim();if(skipPdfSpace(body,pdfValueEnd(body,0))!==body.length)fail('圧縮PDFオブジェクトの終端が不正です。');return{num:reference.num,gen:0,body};
@@ -6099,24 +6099,40 @@ window.PakuribatText ??= (()=>{
   // An incremental save keeps every superseded version (an edited drawing page rewrites its whole content), so the
   // file only grows. Rewrite the document with the objects reachable from the catalog and Info, each copied byte for
   // byte, then check every copied object and the page count against the source.
-  async function buildCompactPdf(sourceFile,signal){
+  // Serve a PDF from memory. Structure checks read many small ranges, and every Blob read is a separate asynchronous request,
+  // so checking a file that many edits have grown would otherwise take seconds.
+  function memoryPdfFile(bytes,name){const make=(start,end)=>({size:end-start,slice(a=0,b=end-start){const n=end-start,from=Math.max(0,Math.min(n,a<0?n+a:a)),to=Math.max(from,Math.min(n,b<0?n+b:b));return make(start+from,start+to);},async arrayBuffer(){return bytes.slice(start,end).buffer;}});return Object.assign(make(0,bytes.length),{name:name||'document.pdf',type:'application/pdf',inMemory:bytes});}
+  async function deflatePdfBytes(bytes){return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());}
+  // Copy only the objects reachable from the catalog and Info, byte for byte. For PDF 1.5 and later, dictionaries and other
+  // non-stream objects are packed into compressed object streams with a cross-reference stream, as most PDF writers do.
+  async function buildCompactPdf(input,signal){
     const check=()=>{if(signal?.aborted)throw new DOMException('保存を中止しました。','AbortError');};
+    const sourceFile=input.inMemory?input:memoryPdfFile(new Uint8Array(await input.arrayBuffer()),input.name);check();
     const structure=await inspectPdfStructure(sourceFile),entries=structure.entries,read=ref=>readPdfObject(sourceFile,entries,ref),kept=new Map(),queue=[structure.root];if(structure.info)queue.push(structure.info);
     while(queue.length){const ref=queue.pop();if(kept.has(ref.num))continue;const entry=entries.get(ref.num);if(!entry||entry.state==='f'||entry.gen!==ref.gen)continue;const object=await read(ref);kept.set(ref.num,{ref,object});for(const match of object.body.matchAll(/(\d+)\s+(\d+)\s+R(?![A-Za-z0-9_])/g)){const num=Number(match[1]),gen=Number(match[2]);if(Number.isSafeInteger(num)&&num>0&&num<structure.size&&!kept.has(num))queue.push({num,gen});}if(kept.size%256===0)check();}
     const lengthOf=async object=>{const raw=object.values.get('Length'),ref=parsedReference(raw);return pdfInteger(String(ref?(await read(ref)).body:raw||'').trim(),'Length',0,MAX_PDF_STREAM_BYTES);};
-    const head=pdfBinaryString(new Uint8Array(await sourceFile.slice(0,Math.min(16,sourceFile.size)).arrayBuffer())),version=(/^%PDF-\d\.\d/.exec(head)||['%PDF-1.7'])[0];
-    const parts=[encodePdfBytes(version+'\n%âãÏÓ\n')],xref=[],numbers=[...kept.keys()].sort((a,b)=>a-b),plain=new Map();let offset=parts[0].length;
-    for(const num of numbers){check();const {ref,object}=kept.get(num);let bytes;
-      if(object.streamOffset===undefined)bytes=encodePdfBytes(objectText(num,ref.gen,object.body));
-      else{const length=await lengthOf(object),data=new Uint8Array(await sourceFile.slice(object.streamOffset,object.streamOffset+length).arrayBuffer());if(data.length!==length)fail('ストリームの長さが不正です。');const dict=parsedReference(object.values.get('Length'))?object.body.replace(/\/Length\s+\d+\s+\d+\s+R/,'/Length '+length):object.body,start=encodePdfBytes(num+' '+ref.gen+' obj\n'+dict+'\nstream\n'),end=encodePdfBytes('\nendstream\nendobj\n');bytes=new Uint8Array(start.length+data.length+end.length);bytes.set(start,0);bytes.set(data,start.length);bytes.set(end,start.length+data.length);plain.set(num,{dict,length});}
-      xref.push({num,gen:ref.gen,offset});parts.push(bytes);offset+=bytes.length;}
-    const lines=['xref','0 1','0000000000 65535 f '];for(let i=0;i<xref.length;){let j=i;while(j+1<xref.length&&xref[j+1].num===xref[j].num+1)j++;lines.push(xref[i].num+' '+(j-i+1));for(let k=i;k<=j;k++)lines.push(String(xref[k].offset).padStart(10,'0')+' '+String(xref[k].gen).padStart(5,'0')+' n ');i=j+1;}
-    lines.push('trailer','<<','/Size '+(numbers.at(-1)+1),'/Root '+refText(structure.root));if(structure.info&&kept.has(structure.info.num))lines.push('/Info '+refText(structure.info));if(structure.id)lines.push('/ID '+(structure.id.raw||'[<'+structure.id.first+'> <'+structure.id.second+'>]'));lines.push('>>','startxref',String(offset),'%%EOF','');
-    parts.push(encodePdfBytes(lines.join('\n')));const file=new File(parts,sourceFile.name||'compact.pdf',{type:'application/pdf'});
-    const copied=await inspectPdfStructure(file);if(refText(copied.root)!==refText(structure.root))fail('古いデータを除いた保存の検証に失敗しました。');
-    for(const num of numbers){check();const {ref,object}=kept.get(num),again=await readPdfObject(file,copied.entries,ref);if(object.streamOffset===undefined){if(again.body!==object.body||again.streamOffset!==undefined)fail('古いデータを除いた保存の検証に失敗しました。');continue;}const info=plain.get(num);if(again.body!==info.dict||again.streamOffset===undefined)fail('古いデータを除いた保存の検証に失敗しました。');const a=new Uint8Array(await sourceFile.slice(object.streamOffset,object.streamOffset+info.length).arrayBuffer()),b=new Uint8Array(await file.slice(again.streamOffset,again.streamOffset+info.length).arrayBuffer());if(a.length!==b.length||a.some((v,i)=>v!==b[i]))fail('古いデータを除いた保存の検証に失敗しました。');}
-    if((await pageImportDocument(file,signal)).pages.length!==(await pageImportDocument(sourceFile,signal)).pages.length)fail('古いデータを除いた保存のページ数が一致しません。');
-    return{file,objects:numbers.length};
+    const head=pdfBinaryString(new Uint8Array(await sourceFile.slice(0,Math.min(16,sourceFile.size)).arrayBuffer())),version=(/^%PDF-\d\.\d/.exec(head)||['%PDF-1.7'])[0],packing=Number(version.slice(5))>=1.5;
+    const parts=[encodePdfBytes(version+'\n%\u00e2\u00e3\u00cf\u00d3\n')],xref=new Map(),numbers=[...kept.keys()].sort((a,b)=>a-b),plain=new Map(),packed=[];let offset=parts[0].length;
+    const put=bytes=>{parts.push(bytes);offset+=bytes.length;};
+    for(const num of numbers){check();const {ref,object}=kept.get(num);
+      if(object.streamOffset===undefined){if(packing&&ref.gen===0){packed.push(num);continue;}xref.set(num,{type:1,offset,gen:ref.gen});put(encodePdfBytes(objectText(num,ref.gen,object.body)));continue;}
+      const length=await lengthOf(object),data=new Uint8Array(await sourceFile.slice(object.streamOffset,object.streamOffset+length).arrayBuffer());if(data.length!==length)fail('ストリームの長さが不正です。');const dict=parsedReference(object.values.get('Length'))?object.body.replace(/\/Length\s+\d+\s+\d+\s+R/,'/Length '+length):object.body,start=encodePdfBytes(num+' '+ref.gen+' obj\n'+dict+'\nstream\n'),end=encodePdfBytes('\nendstream\nendobj\n'),bytes=new Uint8Array(start.length+data.length+end.length);bytes.set(start,0);bytes.set(data,start.length);bytes.set(end,start.length+data.length);plain.set(num,{dict,length});xref.set(num,{type:1,offset,gen:ref.gen});put(bytes);}
+    let next=Math.max(structure.size,(numbers.at(-1)||0)+1);
+    for(let i=0;i<packed.length;){check();const group=[];let size=0;while(i<packed.length&&group.length<100&&size<65536){const num=packed[i++];group.push(num);size+=kept.get(num).object.body.length+1;}
+      const stream=next++,offsets=[];let body='';group.forEach((num,k)=>{offsets.push(num+' '+body.length);xref.set(num,{type:2,stream,index:k});body+=kept.get(num).object.body+'\n';});
+      const header=offsets.join(' ')+'\n',data=await deflatePdfBytes(encodePdfBytes(header+body)),start=encodePdfBytes(stream+' 0 obj\n<< /Type /ObjStm /N '+group.length+' /First '+header.length+' /Filter /FlateDecode /Length '+data.length+' >>\nstream\n'),end=encodePdfBytes('\nendstream\nendobj\n'),bytes=new Uint8Array(start.length+data.length+end.length);bytes.set(start,0);bytes.set(data,start.length);bytes.set(end,start.length+data.length);xref.set(stream,{type:1,offset,gen:0});put(bytes);}
+    const trailer=['/Root '+refText(structure.root)];if(structure.info&&kept.has(structure.info.num))trailer.push('/Info '+refText(structure.info));if(structure.id)trailer.push('/ID '+(structure.id.raw||'[<'+structure.id.first+'> <'+structure.id.second+'>]'));
+    if(packing){const self=next++,size=self+1,startxref=offset;xref.set(self,{type:1,offset:startxref,gen:0});const width=Math.max(1,Math.ceil(Math.log2(Math.max(startxref,size)+1)/8)),table=new Uint8Array(size*(3+width));
+      for(let num=0;num<size;num++){const row=num*(3+width),e=xref.get(num),type=e?e.type:0,field=e?(e.type===2?e.stream:e.offset):0,third=e?(e.type===2?e.index:e.gen):num===0?65535:0;table[row]=type;for(let b=0;b<width;b++)table[row+1+b]=Math.floor(field/2**(8*(width-1-b)))&255;table[row+1+width]=third>>8&255;table[row+2+width]=third&255;}
+      const data=await deflatePdfBytes(table),start=encodePdfBytes(self+' 0 obj\n<< /Type /XRef /Size '+size+' /W [1 '+width+' 2] '+trailer.join(' ')+' /Filter /FlateDecode /Length '+data.length+' >>\nstream\n'),end=encodePdfBytes('\nendstream\nendobj\nstartxref\n'+startxref+'\n%%EOF\n'),bytes=new Uint8Array(start.length+data.length+end.length);bytes.set(start,0);bytes.set(data,start.length);bytes.set(end,start.length+data.length);put(bytes);}
+    else{const rows=[...xref.entries()].sort((a,b)=>a[0]-b[0]),lines=['xref','0 1','0000000000 65535 f '];for(let i=0;i<rows.length;){let j=i;while(j+1<rows.length&&rows[j+1][0]===rows[j][0]+1)j++;lines.push(rows[i][0]+' '+(j-i+1));for(let k=i;k<=j;k++)lines.push(String(rows[k][1].offset).padStart(10,'0')+' '+String(rows[k][1].gen).padStart(5,'0')+' n ');i=j+1;}
+      lines.push('trailer','<<','/Size '+(numbers.at(-1)+1),...trailer,'>>','startxref',String(offset),'%%EOF','');put(encodePdfBytes(lines.join('\n')));}
+    const output=new Uint8Array(offset);{let at=0;for(const part of parts){output.set(part,at);at+=part.length;}}const copy=memoryPdfFile(output,sourceFile.name);
+    // Verify: every kept object reads back with the same text, every stream with the same bytes, and the page count is equal.
+    const copied=await inspectPdfStructure(copy);if(refText(copied.root)!==refText(structure.root))fail('古いデータを除いた保存の検証に失敗しました。');
+    for(const num of numbers){check();const {ref,object}=kept.get(num),again=await readPdfObject(copy,copied.entries,ref);if(object.streamOffset===undefined){if(again.body!==object.body||again.streamOffset!==undefined)fail('古いデータを除いた保存の検証に失敗しました。');continue;}const info=plain.get(num);if(again.body!==info.dict||again.streamOffset===undefined)fail('古いデータを除いた保存の検証に失敗しました。');const a=output.subarray(again.streamOffset,again.streamOffset+info.length),b=sourceFile.inMemory.subarray(object.streamOffset,object.streamOffset+info.length);if(a.length!==b.length)fail('古いデータを除いた保存の検証に失敗しました。');for(let k=0;k<a.length;k++)if(a[k]!==b[k])fail('古いデータを除いた保存の検証に失敗しました。');}
+    if((await pageImportDocument(copy,signal)).pages.length!==(await pageImportDocument(sourceFile,signal)).pages.length)fail('古いデータを除いた保存のページ数が一致しません。');
+    return{file:new File([output],input.name||'compact.pdf',{type:'application/pdf'}),objects:numbers.length,objectStreams:packing};
   }
   async function pageImportDocument(file,signal){
     const check=()=>{if(signal?.aborted)throw new DOMException('PDFの取り込みを中止しました。','AbortError');};check();
@@ -7273,7 +7289,12 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     hasPakuribatOcrLayer,
     selectLayerImageRegion, buildLayerRegionUpdate, inheritLayerImageFile, imageLayers, readLayerImage, buildLayerImageUpdate,
     prepareImageEdit(sourceFile,page){return preserveBodyTextSpacing(sourceFile,null,{page,prepareOnly:true});},
-    async inspectBodyTextSource(sourceFile){const doc=await pageImportDocument(sourceFile);return{pageCount:doc.pages.length,tagged:doc.tagged,hasForms:doc.hasForms,pages:doc.pages.map(p=>({reference:p.reference,rotation:p.rotation}))};},
+    // fontClash: PDFium rewrites a page's text with one font per BaseFont and font type, so two different fonts with the same
+    // name on the page would be merged and one of them would lose its characters.
+    async inspectBodyTextSource(sourceFile,pageNumber){const doc=await pageImportDocument(sourceFile);let fontClash=null;const page=Number.isInteger(pageNumber)?doc.pages[pageNumber-1]:null;
+      if(page?.effective.Resources){const resources=dictionaryValues(await doc.resolve(page.effective.Resources)),fonts=resources.has('Font')?dictionaryValues(await doc.resolve(resources.get('Font'))):new Map(),seen=new Map();
+        for(const raw of fonts.values()){const ref=parsedReference(raw),body=ref?(await doc.read(ref)).body:raw;if(!body?.startsWith('<<'))continue;const values=dictionaryValues(body),name=String(await doc.resolve(values.get('BaseFont')||'')),key=name+'|'+String(values.get('Subtype')||''),id=ref?refText(ref):body;if(seen.has(key)&&seen.get(key)!==id){fontClash=name.replace(/^\//,'')||'名前なし';break;}seen.set(key,id);}}
+      return{pageCount:doc.pages.length,tagged:doc.tagged,hasForms:doc.hasForms,fontClash,pages:doc.pages.map(p=>({reference:p.reference,rotation:p.rotation}))};},
     readLinkLabels,
     inspectPageImportSource,
     inspectPageEditPermissions,
@@ -8559,12 +8580,12 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
   }
 
   const renderTimingSamples=[];
-  window.PakuribatRenderStats=Object.freeze({get:()=>renderTimingSamples.map(v=>({...v}))});
+  window.PakuribatRenderStats=Object.freeze({get:()=>renderTimingSamples.map(v=>({...v})),renderer:()=>{const pool=smallRasterPool,doc=activeDocument();return{engine:pool?pool.failed?'failed':pool.engine:'none',ready:pool?.slots.filter(s=>s.ready).length||0,sameDocument:!!doc&&pool?.doc===doc,sameFile:!!doc&&pool?.file===doc.file,skipped:[...(doc?.nativeViewSkip||[])],failure:doc?.smallRasterFailure||null};}});
   // Keep the same supersampling at 100% and above: small PDF pages still contain subpixel text.
   function pdfRasterOutputScale(scale){return Math.min(MAX_OUTPUT_SCALE,Math.max(2,window.devicePixelRatio||1));}
   function bitmapCacheKey(page,viewport,outputScale,annotations){return[page.pageNumber,viewport.rotation,viewport.scale.toFixed(6),outputScale,annotations.map(a=>a.id).sort().join(',')].join('|');}
   const rasterCacheLru=new Map(),retainedRasterCanvases=new WeakSet();let rasterCacheTotalBytes=0;
-  function evictPageBitmap(globalKey){const entry=rasterCacheLru.get(globalKey);if(!entry)return;rasterCacheLru.delete(globalKey);entry.doc.bitmapCache.delete(entry.key);rasterCacheTotalBytes-=entry.bytes;entry.doc.bitmapCacheBytes-=entry.bytes;retainedRasterCanvases.delete(entry.canvas);if(!entry.canvas.isConnected&&!entry.canvas.parentElement)entry.canvas.width=entry.canvas.height=1;}
+  function evictPageBitmap(globalKey){const entry=rasterCacheLru.get(globalKey);if(!entry)return;rasterCacheLru.delete(globalKey);entry.doc.bitmapCache.delete(entry.key);rasterCacheTotalBytes-=entry.bytes;entry.doc.bitmapCacheBytes-=entry.bytes;retainedRasterCanvases.delete(entry.canvas);if(typeof ImageBitmap==='function'&&entry.canvas instanceof ImageBitmap)entry.canvas.close();else if(!entry.canvas.isConnected&&!entry.canvas.parentElement)entry.canvas.width=entry.canvas.height=1;}
   function cachedPageBitmap(doc,key){const entry=doc.bitmapCache?.get(key);if(!entry)return null;rasterCacheLru.delete(entry.globalKey);rasterCacheLru.set(entry.globalKey,entry);return entry.canvas;}
   function rememberPageBitmap(doc,key,canvas){const bytes=canvas.width*canvas.height*4,budget=64*1024*1024;if(bytes>budget)return;doc.bitmapCache??=new Map();doc.bitmapCacheBytes??=0;const globalKey=doc.id+'|'+key;if(rasterCacheLru.has(globalKey))evictPageBitmap(globalKey);const entry={doc,key,globalKey,canvas,bytes};retainedRasterCanvases.add(canvas);doc.bitmapCache.set(key,entry);doc.bitmapCacheBytes+=bytes;rasterCacheLru.set(globalKey,entry);rasterCacheTotalBytes+=bytes;while(rasterCacheTotalBytes>budget)evictPageBitmap(rasterCacheLru.keys().next().value);}
   function releaseDisplayedBitmap(canvas){if(!retainedRasterCanvases.has(canvas))canvas.width=canvas.height=1;}
@@ -8675,7 +8696,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       const cssHeight = Math.ceil(viewport.height);
 
       const rasterKey=rasterRegion?regionRasterKey(page,viewport,outputScale,importedPage.annotations,rasterRegion):bitmapCacheKey(page,viewport,outputScale,importedPage.annotations),rasterStarted=performance.now(),cachedBitmap=rasterRegion?cachedPageBitmap(documentState,rasterKey):crispPageBitmap(documentState,page,viewport,outputScale,importedPage.annotations),rasterHit=!!cachedBitmap;
-      const stagingCanvas = cachedBitmap || document.createElement("canvas");
+      let stagingCanvas = cachedBitmap || document.createElement("canvas");
 
       if(!rasterHit)stagingCanvas.width = Math.max(
         1,
@@ -8686,10 +8707,6 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
         1,
         Math.floor((rasterRegion?rasterRegion.height:cssHeight) * outputScale)
       );
-
-      const stagingContext = stagingCanvas.getContext("2d", {
-        alpha: false
-      });
 
       if (!hadVisiblePage) {
         showOverlay(
@@ -8703,9 +8720,14 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
 
       const pdfjs = await ensurePdfJs();
       const annotationFilter = importedPage.annotations.length ? window.PDFAnnotationSave.createAnnotationRenderFilter(importedPage.annotations.map(a=>a.id.slice(4)),pdfjs.OPS) : null;
+      let nativeView=false;
       if(!rasterHit&&(!rasterRegion||rasterRegion.visible)){
+      const nativeBitmap=nativeViewEligible(documentState,page)?await renderNativeView(documentState,page,viewport,outputScale,rasterRegion,stagingCanvas,renderVersion,importedPage):false;
+      if(renderVersion!==state.renderVersion||!isActiveDocument(documentState)){nativeBitmap?.close?.();return;}
+      if(nativeBitmap){nativeView=true;stagingCanvas=nativeBitmap;}
+      if(!nativeView){
       const renderTask = page.render({
-        canvasContext: stagingContext,
+        canvasContext: stagingCanvas.getContext("2d",{alpha:false}),
         viewport,
 
         transform:
@@ -8719,8 +8741,11 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       state.renderTask = renderTask;
 
       await (documentState.rangeTransport?.waitFor(renderTask.promise)??renderTask.promise);
-      }
+      }}
       const rasterMs=performance.now()-rasterStarted;
+      // A page that took PDF.js long to draw (CAD drawings with tens of thousands of lines) is drawn by PDFium from now on.
+      // The first draw also parses the page, so it counts only when clearly slow.
+      if(!rasterHit&&!nativeView&&(!rasterRegion||rasterRegion.visible)){const renders=documentState.pageRasterCount??=new Map(),count=renders.get(targetPageNumber)||0;renders.set(targetPageNumber,count+1);if(rasterMs>=(count?60:200)){(documentState.heavyPages??=new Set()).add(targetPageNumber);setTimeout(()=>warmNativeView(documentState,targetPageNumber),0);}}
 
       if (
         renderVersion !== state.renderVersion ||
@@ -8756,7 +8781,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
 
       visibleContext.imageSmoothingEnabled=true;visibleContext.imageSmoothingQuality="high";
       visibleContext.drawImage(stagingCanvas, 0, 0);
-      if(!rasterHit)rememberPageBitmap(documentState,rasterKey,stagingCanvas);
+      if(!rasterHit){rememberPageBitmap(documentState,rasterKey,stagingCanvas);if(nativeView&&!retainedRasterCanvases.has(stagingCanvas))stagingCanvas.close();}
 
       el.pageSurface.style.width = cssWidth + "px";
       el.pageSurface.style.height = cssHeight + "px";
@@ -8801,7 +8826,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       window.dispatchEvent(new CustomEvent('pakuribat:page-painted'));
 
       documentState.lastPaintScale=viewport.scale;
-      const timing={page:targetPageNumber,scale:viewport.scale,rasterMs,textMs:0,totalMs:performance.now()-renderStarted,bitmapCacheHit:rasterHit,textLayerReused:false,textPending:true};renderTimingSamples.push(timing);if(renderTimingSamples.length>40)renderTimingSamples.shift();
+      const timing={page:targetPageNumber,scale:viewport.scale,rasterMs,engine:rasterHit?'cache':nativeView?'PDFium':'PDF.js',worker:nativeView?documentState.nativeViewTimes:null,size:[stagingCanvas.width,stagingCanvas.height],textMs:0,totalMs:performance.now()-renderStarted,bitmapCacheHit:rasterHit,textLayerReused:false,textPending:true};renderTimingSamples.push(timing);if(renderTimingSamples.length>40)renderTimingSamples.shift();
       renderTextSearchOverlay(documentState,viewport);
       restoreZoomAnchor(documentState);
       window.PDFAnnotator.importPageAnnotations(documentState.id,targetPageNumber,importedPage.annotations,{silent:true});
@@ -8831,7 +8856,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       updateToolbar(documentState);
       if(caughtUp)void window.PakuribatLinks?.paint?.(documentState.id,page,viewport);
       if(caughtUp&&rasterRegion)scheduleViewportRasterRefresh();
-      if(caughtUp&&(!rasterRegion||rasterRegion.visible)){scheduleTextPreparation(documentState,page,viewport,renderVersion,timing);if(documentState.lastNavigationKind==='zoom')scheduleSharpPrefetch(documentState,page,importedPage.annotations,viewport,outputScale);else schedulePageWarmup(documentState);}
+      if(caughtUp&&(!rasterRegion||rasterRegion.visible)){scheduleTextPreparation(documentState,page,viewport,renderVersion,timing);if(documentState.lastNavigationKind==='zoom'&&!nativeView)scheduleSharpPrefetch(documentState,page,importedPage.annotations,viewport,outputScale);else schedulePageWarmup(documentState);}
       return true;
     } catch (error) {
       if (
@@ -9971,7 +9996,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       if (compact) {
         setStatus(
           "別名保存が完了しました",
-          "保存先: " + savedFile.name + " / 使われなくなった古いデータを除いて保存（" + formatBytes(fullFile.size) + " → " + formatBytes(savedFile.size) + "）/ 内容を検証済み。"
+          "保存先: " + savedFile.name + (fullFile.size - savedFile.size >= 1024 ? " / 使われなくなった古いデータを除いて保存（" + formatBytes(fullFile.size) + " → " + formatBytes(savedFile.size) + "）" : " / " + formatBytes(savedFile.size)) + " / 内容を検証済み。"
         );
       } else
       setStatus(
@@ -10618,7 +10643,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
 
   // Render thumbnail pixels away from the window's input/layout thread.
   async function smallRasterWorkerMain(){
-    let pdf=null,parser=null,activeTask=null,config=null,fastLibrary=null,fastDocument=null;const recent=[];
+    let pdf=null,parser=null,activeTask=null,config=null,fastLibrary=null,fastDocument=null;const recent=[],viewPages=new Map(),viewForms=new Map();
     const cancelled=new Set();
     self.onmessage=async event=>{const message=event.data;try{
       if(message.type==='init'){
@@ -10633,6 +10658,20 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
         pdf=await loading.promise;self.postMessage({type:'ready'});return;
       }
       if(message.type==='cancel'){cancelled.add(message.id);activeTask?.cancel();return;}
+      if(message.type==='view'){
+        // Main view: render only the requested area with PDFium (objects outside it are skipped). Pages stay loaded for the next zoom step.
+        if(!fastDocument)throw Error('PAKURIBAT_NATIVE_UNSUPPORTED:engine');const m=fastLibrary.module,t0=performance.now();let page=viewPages.get(message.number);if(page)viewPages.delete(message.number);else page=fastDocument.getPage(message.number-1);viewPages.set(message.number,page);while(viewPages.size>3){const [number,old]=viewPages.entries().next().value;viewPages.delete(number);old.close();}
+        const P=page.pageIdx;if(!viewForms.has(message.number)){let form=false;const count=m._FPDFPage_GetAnnotCount(P);for(let i=0;i<count&&!form;i++){const annot=m._FPDFPage_GetAnnot(P,i);if(annot){form=m._FPDFAnnot_GetSubtype(annot)===20;m._FPDFPage_CloseAnnot(annot);}}viewForms.set(message.number,form);}
+        // Form fields need the form-fill renderer; PDF.js draws those pages.
+        if(viewForms.get(message.number))throw Error('PAKURIBAT_NATIVE_UNSUPPORTED:form');
+        const width=message.width,height=message.height,stride=width*4;let buffer=0,bitmap=0,args=0;try{
+          buffer=m.wasmExports.malloc(stride*height);if(!buffer)throw Error('PAKURIBAT_NATIVE_UNSUPPORTED:memory');bitmap=m._FPDFBitmap_CreateEx(width,height,4,buffer,stride);if(!bitmap)throw Error('PAKURIBAT_NATIVE_UNSUPPORTED:memory');m._FPDFBitmap_FillRect(bitmap,0,0,width,height,0xFFFFFFFF);
+          args=m.wasmExports.malloc(40);m.HEAPF32.set(message.matrix,args>>2);m.HEAPF32.set([0,0,width,height],(args>>2)+6);
+          const t1=performance.now();m._FPDF_RenderPageBitmapWithMatrix(bitmap,P,args,args+24,message.annotations?0x11:0x10);const t2=performance.now();if(cancelled.delete(message.id))throw Error('Cancelled');
+          // createImageBitmap copies the pixels straight out of PDFium's buffer; nothing else runs in this renderer meanwhile.
+          const result=await createImageBitmap(new ImageData(new Uint8ClampedArray(m.HEAPU8.buffer,buffer,stride*height),width,height));if(cancelled.delete(message.id)){result.close();throw Error('Cancelled');}self.postMessage({type:'pixels',id:message.id,bitmap:result,width,height,times:[Math.round(t1-t0),Math.round(t2-t1),Math.round(performance.now()-t2)]},[result]);
+        }finally{if(args)m.wasmExports.free(args);if(bitmap)m._FPDFBitmap_Destroy(bitmap);if(buffer)m.wasmExports.free(buffer);}return;
+      }
       if(message.type!=='render')return;
       if(fastDocument){const page=fastDocument.getPage(message.number-1);try{const base=page.getOriginalSize(),scale=Math.min((message.maxWidth||144)/base.originalWidth,(message.maxHeight||190)/base.originalHeight),width=base.originalWidth*scale,height=base.originalHeight*scale;const image=await page.render({scale:1,width:Math.max(1,Math.ceil(width*message.output)),height:Math.max(1,Math.ceil(height*message.output)),render:'bitmap',colorSpace:'RGBA',renderFormFields:true,transparent:false});if(cancelled.delete(message.id))throw Error('Cancelled');const canvas=new OffscreenCanvas(image.width,image.height);canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(image.data),image.width,image.height),0,0);const bitmap=canvas.transferToImageBitmap();self.postMessage({type:'pixels',id:message.id,bitmap,width,height,baseWidth:base.originalWidth,baseHeight:base.originalHeight},[bitmap]);}finally{page.close();}return;}
       const page=await pdf.getPage(message.number);if(cancelled.delete(message.id))throw Error('Cancelled');
@@ -10663,7 +10702,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     if(typeof Worker!=='function'||typeof OffscreenCanvas!=='function'||typeof state!=='object'||!state.pdfjsModuleUrl||doc.smallRasterWorkerFailed)return null;
     if(smallRasterPool?.doc===doc)return smallRasterPool;
     disposeSmallRasterPool();const nativeAssets=getSmallPdfiumAssets();const url=URL.createObjectURL(new Blob([nativeAssets?.workerSource||'', '\n;('+smallRasterWorkerMain.toString()+')()'],{type:'text/javascript'}));
-    const pool={doc,url,slots:[],jobs:new Map(),queue:[],failed:false,engine:nativeAssets?'PDFium':'PDF.js'};smallRasterPool=pool;
+    const pool={doc,file:doc.file,url,slots:[],jobs:new Map(),queue:[],failed:false,engine:nativeAssets?'PDFium':'PDF.js'};smallRasterPool=pool;
     const fail=error=>{if(pool.failed)return;pool.failed=true;doc.smallRasterWorkerFailed=true;doc.smallRasterFailure=String(error?.message||error);smallImageTraceEvent('worker-failed',{reason:doc.smallRasterFailure});console.warn('サムネイル専用描画を利用できないため、既存描画へ切り替えます。',doc.smallRasterFailure);for(const job of pool.jobs.values())job.reject(error);pool.jobs.clear();pool.queue=[];for(const slot of pool.slots){clearTimeout(slot.timer);slot.worker.terminate();}URL.revokeObjectURL(pool.url);};
     const count=Math.min(4,Math.max(2,Math.floor((globalThis.navigator?.hardwareConcurrency||4)/2)));
     try{for(let i=0;i<count;i++){
@@ -10672,18 +10711,63 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       worker.onerror=event=>fail(Error('Thumbnail worker unavailable: '+(event?.message||'no browser error detail')+(event?.lineno?' [line '+event.lineno+':'+(event.colno||0)+']':'')));
       worker.onmessage=event=>{const message=event.data;if(pool!==smallRasterPool||pool.failed){message.bitmap?.close?.();return;}
         if(message.type==='phase'){smallImageTraceEvent('worker-phase',{phase:message.phase});return;}
-        if(message.type==='ready'){clearTimeout(slot.timer);slot.ready=true;smallImageTraceEvent('worker-ready',{engine:message.engine||'PDF.js'});pumpSmallRasterPool(pool);return;}
+        if(message.type==='ready'){clearTimeout(slot.timer);slot.ready=true;smallImageTraceEvent('worker-ready',{engine:message.engine||'PDF.js'});pumpSmallRasterPool(pool);for(const number of pool.doc.heavyPages||[])warmNativeView(pool.doc,number);return;}
         if(message.type==='error'&&message.id===undefined){fail(Error(message.message));return;}
         const job=pool.jobs.get(message.id);pool.jobs.delete(message.id);slot.busy=null;
         if(job){if(message.type==='pixels')job.resolve(message);else job.reject(Error(message.message));}else message.bitmap?.close?.();pumpSmallRasterPool(pool);
+        // Renderers started before PDFium arrived switch to it as soon as they are idle.
+        if(pool.engine!=='PDFium'&&!pool.jobs.size&&getSmallPdfiumAssets())setTimeout(()=>{if(smallRasterPool===pool&&!pool.jobs.size&&isActiveDocument(pool.doc)){disposeSmallRasterPool();getSmallRasterPool(pool.doc);}},0);
       };
       if(nativeAssets)worker.postMessage({type:'init',pdfiumInline:true,wasmBinary:nativeAssets.binary,file:doc.file});else worker.postMessage({type:'init',moduleUrl:state.pdfjsModuleUrl,parserUrl:state.workerUrl,file:doc.file,decoderAssets:window.__PAKURIBAT_PDFJS_WASM_B64__||{}});
     }}catch(error){fail(error);}return pool.failed?null:pool;
   }
-  function pumpSmallRasterPool(pool){if(pool.failed)return;for(const slot of pool.slots){if(!slot.ready||slot.busy!==null)continue;const job=pool.queue.shift();if(!job)break;slot.busy=job.id;slot.worker.postMessage({type:'render',id:job.id,number:job.number,output:job.output,...job.size});}}
+  function pumpSmallRasterPool(pool){if(pool.failed)return;
+    // A view request goes first, preferably to the renderer that already holds its page.
+    const view=pool.queue[0]?.message?.type==='view'?pool.queue[0]:null;if(view){const free=pool.slots.filter(s=>s.ready&&s.busy===null),slot=free.find(s=>s.viewPages?.has(view.number))||free[0];if(slot){pool.queue.shift();slot.busy=view.id;slot.viewPages??=new Set();slot.viewPages.add(view.number);slot.worker.postMessage(view.message);}}
+    for(const slot of pool.slots){if(!slot.ready||slot.busy!==null)continue;const job=pool.queue.shift();if(!job)break;slot.busy=job.id;if(job.message){slot.viewPages??=new Set();slot.viewPages.add(job.number);}slot.worker.postMessage(job.message||{type:'render',id:job.id,number:job.number,output:job.output,...job.size});}}
   async function workerSmallImage(doc,number,output,signal,size=null){const pool=getSmallRasterPool(doc);if(!pool)return null;const id=++smallRasterJobId;let cancel;
     try{return await new Promise((resolve,reject)=>{const job={id,number,output,size,resolve,reject};pool.jobs.set(id,job);pool.queue.push(job);cancel=()=>{const slot=pool.slots.find(s=>s.busy===id);if(slot)slot.worker.postMessage({type:'cancel',id});else{pool.queue=pool.queue.filter(j=>j!==job);pool.jobs.delete(id);reject(new DOMException('Cancelled','AbortError'));}};signal?.addEventListener('abort',cancel,{once:true});pumpSmallRasterPool(pool);});}
     finally{signal?.removeEventListener('abort',cancel);}
+  }
+
+  // Main view through PDFium in a renderer worker: native speed, objects outside the visible area are skipped, and the
+  // page stays responsive while it renders. Annotations Pakuribat edits are drawn by its own layer, so PDFium leaves
+  // annotations out when every other annotation is invisible anyway; pages with form fields keep PDF.js.
+  function cancelledRender(){const error=new Error('Rendering cancelled');error.name='RenderingCancelledException';return error;}
+  function nativeViewPool(doc){
+    let pool=smallRasterPool;
+    if(pool?.doc===doc&&pool.engine!=='PDFium'&&!pool.jobs.size&&getSmallPdfiumAssets()){disposeSmallRasterPool();pool=null;}
+    if(!pool||pool.doc!==doc){if(doc.lastPaintScale&&getSmallPdfiumAssets())getSmallRasterPool(doc);return null;}
+    return !pool.failed&&pool.engine==='PDFium'&&pool.file===doc.file&&pool.slots.some(s=>s.ready)?pool:null;
+  }
+  // Light pages keep PDF.js: it is already fast there and the look stays exactly as before.
+  // On the public site PDFium arrives after the first page; renderers started before that use PDF.js. Restart them when idle.
+  window.addEventListener('pakuribat:asset-ready',event=>{if(event.detail!=='pdfium')return;const doc=activeDocument(),pool=smallRasterPool;if(!doc?.lastPaintScale||pool&&(pool.engine==='PDFium'||pool.jobs.size))return;if(pool)disposeSmallRasterPool();if(getSmallPdfiumAssets())getSmallRasterPool(doc);});
+  function nativeViewEligible(doc,page){return window.__PAKURIBAT_NATIVE_VIEW__!==false&&(window.__PAKURIBAT_NATIVE_VIEW__===true||doc.heavyPages?.has(page.pageNumber))&&typeof createImageBitmap==='function'&&!doc.nativeViewSkip?.has(page.pageNumber)&&(!page.userUnit||page.userUnit===1);}
+  // 'all': PDFium draws every annotation (none is edited here); 'none': leave annotations out; null: PDF.js must draw.
+  async function nativeAnnotationMode(page,imported){
+    const managed=new Set(imported.annotations.map(a=>a.id.slice(4)));let visible=false,silent=true;
+    for(const a of await page.getAnnotations({intent:'display'})){if(a.annotationType===20)return null;if(managed.has(a.id))continue;const shown=a.hasAppearance&&a.annotationType!==16&&!(a.annotationFlags&34);if(shown)visible=true;else if(a.annotationType!==16&&a.annotationType!==2&&!(a.annotationFlags&34))silent=false;}
+    return !visible?'none':!managed.size&&silent?'all':null;
+  }
+  // Let one renderer load a heavy page ahead of the first zoom step (loading a CAD page takes PDFium about as long as drawing it).
+  function warmNativeView(doc,number){
+    if(!nativeViewEligible(doc,{pageNumber:number}))return;const pool=nativeViewPool(doc);if(!pool||pool.slots.some(s=>s.viewPages?.has(number))||pool.queue.some(j=>j.number===number&&j.message))return;
+    const id=++smallRasterJobId,job={id,number,message:{type:'view',id,number,width:1,height:1,matrix:[1,0,0,1,0,0],annotations:false},resolve:message=>message.bitmap?.close?.(),reject:()=>{}};pool.jobs.set(id,job);pool.queue.push(job);pumpSmallRasterPool(pool);
+  }
+  async function renderNativeView(doc,page,viewport,output,region,canvas,version,imported){
+    const pool=nativeViewPool(doc);if(!pool)return false;
+    const mode=await nativeAnnotationMode(page,imported);if(version!==state.renderVersion||!isActiveDocument(doc))throw cancelledRender();if(!mode)return false;
+    const width=canvas.width,height=canvas.height,s=viewport.scale*output;if(width*height>24000000)return false;
+    // Only the newest view matters: drop older view requests that have not started.
+    pool.queue=pool.queue.filter(job=>{if(job.message?.type!=='view')return true;pool.jobs.delete(job.id);job.reject(cancelledRender());return false;});
+    const id=++smallRasterJobId;let job;const promise=new Promise((resolve,reject)=>{job={id,number:page.pageNumber,message:{type:'view',id,number:page.pageNumber,width,height,matrix:[s,0,0,s,-(region?.x||0)*output,-(region?.y||0)*output],annotations:mode==='all'},resolve,reject};});
+    pool.jobs.set(id,job);pool.queue.unshift(job);
+    state.renderTask={cancel(){if(!pool.jobs.has(id))return;const slot=pool.slots.find(s=>s.busy===id);if(slot){slot.worker.postMessage({type:'cancel',id});const reject=job.reject;job.resolve=message=>message.bitmap?.close?.();job.reject=()=>{};reject(cancelledRender());}else{pool.queue=pool.queue.filter(j=>j!==job);pool.jobs.delete(id);job.reject(cancelledRender());}}};
+    pumpSmallRasterPool(pool);
+    let result;try{result=await promise;}catch(error){if(isRenderCancelled(error))throw error;if(/PAKURIBAT_NATIVE_UNSUPPORTED/.test(error?.message||''))(doc.nativeViewSkip??=new Set()).add(page.pageNumber);else if(!/Cancelled/.test(error?.message||''))console.debug('PDFiumでの表示を見送り、PDF.jsで描画します。',error);return false;}
+    if(version!==state.renderVersion||!isActiveDocument(doc)){result.bitmap.close?.();throw cancelledRender();}
+    doc.nativeViewTimes=result.times;return result.bitmap;
   }
 
   // Native small-image cache shared by the sidebar and organizer, warmed after the first body paint.
@@ -11081,7 +11165,8 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     const valid=()=>!job.cancelled&&isActiveDocument(doc)&&!doc.closed&&version===state.renderVersion&&doc.currentPage===page.pageNumber;
     const run=async()=>{job.id=null;if(!valid())return;const started=performance.now();try{const layer=await prepareSelectableTextLayer(page,viewport,valid);if(!valid()){if(doc.pageCache&&!doc.pageCache.has(page.pageNumber))releasePageTextData(page);return;}if(!layer)return;if(layer.parentElement!==el.pageSurface)el.pageSurface.append(layer);timing.textMs=performance.now()-started;timing.textLayerReused=layer.dataset.reused==='true';timing.textPending=false;}catch(error){if(valid()){timing.textPending=false;console.warn('本文選択レイヤーを作成できませんでした。',error);}}finally{if(pendingTextPreparation===job)pendingTextPreparation=null;}};
     const arm=()=>{job.id=null;if(!valid())return;if(window.requestIdleCallback&&!el.pageStage.classList.contains('tool-select')){job.idle=true;job.id=window.requestIdleCallback(()=>void run(),{timeout:150});}else job.id=setTimeout(()=>void run(),0);};
-    job.id=setTimeout(arm,el.pageStage.classList.contains('tool-select')?0:180);
+    // After a zoom step wait until zooming pauses: the text layer is only needed for selecting text.
+    job.id=setTimeout(arm,el.pageStage.classList.contains('tool-select')?0:doc.lastNavigationKind==='zoom'?600:180);
   }
   function cancelPageWarmup(doc,keepPage=null){
     const job=doc?.pageWarmup;if(!job)return;
@@ -11842,6 +11927,9 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
         const preferred=['rotate','move'].includes(operation)&&!parameters.pages.includes(doc.currentPage)?Math.min(...parameters.pages):doc.currentPage;
         const oldIndex=plan.order.indexOf(preferred),pageNumber=operation==='insert'?plan.insertedPages[0]:operation==='blank'?plan.order.indexOf(0)+1:oldIndex<0?Math.min(doc.currentPage,plan.pageCount):oldIndex+1;
         snapshot={...before,file:new File([before.file,plan.bytes],doc.file.name,{type:'application/pdf'}),restoreFile:null,annotationState:null,pageMetrics:null,pageNumber};if(before.annotationState)before.annotationState.redoStack=[];nextUndo=[...undo,before].slice(-PAGE_EDIT_HISTORY_LIMIT);nextRedo=[];
+        // Text, image and region edits append the whole page again. Drop what they replaced right away, so the working
+        // file does not grow with every edit and saving stays quick. A large file whose edit added little is left for the save.
+        if(['bodyText','image','region'].includes(operation)&&(plan.bytes.length>=32768||snapshot.file.size<=4*1024*1024))snapshot.file=await compactWorkingFile(snapshot.file,doc,job);
       }
       const ready=await materializePageSnapshot(snapshot,doc,job);const next=await pageEditorInstall(doc,ready.snapshot,nextUndo,nextRedo,job,ready.plan||plan);
       showToast(operation==='undo'?'編集を元に戻しました。':operation==='redo'?'編集をやり直しました。':operation==='ocr'?'検索用の文字層を追加しました。「名前を付けて保存」で保存してください。':operation==='watermark'?'透かしを追加しました。「名前を付けて保存」で保存してください。':operation==='embedded'?'文書の添付を変更しました。「名前を付けて保存」で保存してください。':operation==='region'?'選択範囲を変更しました。「名前を付けて保存」で保存してください。':operation==='image'?'画像を変更しました。「名前を付けて保存」で保存してください。':operation==='bodyText'?'本文を変更しました。「名前を付けて保存」で保存してください。':operation==='link'?'リンクを反映しました。「名前を付けて保存」で保存してください。':operation==='bookmark'?'しおりを反映しました。「名前を付けて保存」で保存してください。':'ページ編集を反映しました。「名前を付けて保存」で保存してください。','success');
@@ -11893,6 +11981,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     pageHistoryRefresh();return pageDraftResult(doc,previous,selected);
   }
   function pageDraftSnapshot(base,entry){return{...base,restoreFile:null,annotationState:null,pageMetrics:null,pageNumber:entry.pageNumber,deferred:{base,items:entry.items,cache:null}};}
+  async function compactWorkingFile(file,doc,job){try{const compact=await window.PDFAnnotationSave.buildCompactPdf(file,job.controller.signal);pageEditorCheck(doc,job);if(compact&&compact.file.size<file.size)return compact.file;}catch(error){if(error?.name==='AbortError')throw error;console.debug('古いデータを除けなかったため、そのまま続けます。',error);}return file;}
   async function materializePageSnapshot(snapshot,doc,job){
     if(!snapshot.deferred)return{snapshot,plan:null};const deferred=snapshot.deferred;
     if(deferred.cache)return deferred.cache;
@@ -11979,14 +12068,34 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       function glyph(cp){if(format12){let low=0,high=u32(format12+12)-1;while(low<=high){const mid=(low+high)>>>1,p=format12+16+mid*12,start=u32(p),end=u32(p+4);if(cp<start)high=mid-1;else if(cp>end)low=mid+1;else return u32(p+8)+cp-start;}}if(format4&&cp<=0xffff){const n=u16(format4+6)/2,endBase=format4+14,startBase=endBase+2*n+2,deltaBase=startBase+2*n,rangeBase=deltaBase+2*n;for(let i=0;i<n;i++){if(cp>u16(endBase+i*2))continue;if(cp<u16(startBase+i*2))return 0;const range=u16(rangeBase+i*2),delta=source.getInt16(deltaBase+i*2);if(!range)return(cp+delta)&65535;const p=rangeBase+i*2+range+(cp-u16(startBase+i*2))*2;if(p+2>bytes.length)return 0;const value=u16(p);return value?(value+delta)&65535:0;}}return 0;}
       const points=[...new Set(Array.from(text+' ').map(c=>c.codePointAt(0)).filter(cp=>cp>=32&&cp!==127))].sort((a,b)=>a-b),mapping=points.map(cp=>[cp,glyph(cp)]).filter(([,g])=>g>0&&g<glyphs),keep=new Set([0]);
       function include(g,depth=0){if(keep.has(g))return;if(g<0||g>=glyphs||depth>64)throw Error('編集フォントの合成字形が不正です。');keep.add(g);const begin=offsets[g],end=offsets[g+1];if(end-begin<10||source.getInt16(glyf.offset+begin)>=0)return;let p=glyf.offset+begin+10,more=true;while(more){if(p+4>glyf.offset+end)throw Error('編集フォントの合成字形を読めません。');const flags=u16(p),child=u16(p+2);include(child,depth+1);p+=4+(flags&1?4:2)+(flags&8?2:flags&64?4:flags&128?8:0);more=!!(flags&32);}}
-      for(const[,g]of mapping)include(g);const packedOffsets=new Uint32Array(glyphs+1);let length=0;for(let g=0;g<glyphs;g++){packedOffsets[g]=length;if(keep.has(g))length+=(offsets[g+1]-offsets[g]+3)&~3;}packedOffsets[glyphs]=length;const outlines=new Uint8Array(length),locations=new Uint8Array((glyphs+1)*4),locationView=new DataView(locations.buffer);for(let g=0;g<=glyphs;g++){locationView.setUint32(g*4,packedOffsets[g]);if(g<glyphs&&keep.has(g))outlines.set(bytes.subarray(glyf.offset+offsets[g],glyf.offset+offsets[g+1]),packedOffsets[g]);}
-      const cmapBytes=new Uint8Array(28+mapping.length*12),cm=new DataView(cmapBytes.buffer);cm.setUint16(2,1);cm.setUint16(4,3);cm.setUint16(6,10);cm.setUint32(8,12);cm.setUint16(12,12);cm.setUint32(16,cmapBytes.length-12);cm.setUint32(24,mapping.length);for(let i=0;i<mapping.length;i++){const[cp,g]=mapping[i],p=28+i*12;cm.setUint32(p,cp);cm.setUint32(p+4,cp);cm.setUint32(p+8,g);}
-      const chosen=new Map();for(const tag of ['head','hhea','maxp','hmtx','name','OS/2','cvt ','fpgm','prep','gasp'])if(tables.has(tag)){const t=tables.get(tag);chosen.set(tag,copy(t.offset,t.offset+t.length));}const headView=new DataView(chosen.get('head').buffer);headView.setUint32(8,0);headView.setInt16(50,1);chosen.set('glyf',outlines);chosen.set('loca',locations);chosen.set('cmap',cmapBytes);if(tables.has('post')){const t=tables.get('post'),post=copy(t.offset,t.offset+32);new DataView(post.buffer).setUint32(0,0x30000);chosen.set('post',post);}
+      // Number the kept glyphs 0..n-1: loca and hmtx then hold n entries instead of one per glyph of the whole font
+      // (about 20KB per edit for the Japanese fonts). Composite glyphs are pointed at their renumbered parts.
+      for(const[,g]of mapping)include(g);const order=[...keep].sort((a,b)=>a-b),renumber=new Map(order.map((g,i)=>[g,i])),glyphCount=order.length;
+      const packedOffsets=new Uint32Array(glyphCount+1);let length=0;order.forEach((g,i)=>{packedOffsets[i]=length;length+=(offsets[g+1]-offsets[g]+3)&~3;});packedOffsets[glyphCount]=length;const outlines=new Uint8Array(length),locations=new Uint8Array((glyphCount+1)*4),locationView=new DataView(locations.buffer);
+      order.forEach((g,i)=>{const begin=offsets[g],end=offsets[g+1];outlines.set(bytes.subarray(glyf.offset+begin,glyf.offset+end),packedOffsets[i]);if(end-begin<10||source.getInt16(glyf.offset+begin)>=0)return;const out=new DataView(outlines.buffer,packedOffsets[i],end-begin);let p=10,more=true;while(more){const flags=out.getUint16(p),child=renumber.get(out.getUint16(p+2));if(child===undefined)throw Error('編集フォントの合成字形を読めません。');out.setUint16(p+2,child);p+=4+(flags&1?4:2)+(flags&8?2:flags&64?4:flags&128?8:0);more=!!(flags&32);}});
+      for(let i=0;i<=glyphCount;i++)locationView.setUint32(i*4,packedOffsets[i]);
+      const hhea=tables.get('hhea'),hmtx=tables.get('hmtx'),longMetrics=u16(hhea.offset+34);if(!longMetrics||longMetrics*4>hmtx.length)return bytes;const metrics=new Uint8Array(glyphCount*4),metricView=new DataView(metrics.buffer);
+      for(let i=0;i<glyphCount;i++){const g=order[i],at=g<longMetrics?hmtx.offset+g*4+2:hmtx.offset+longMetrics*4+(g-longMetrics)*2;if(at+2>hmtx.offset+hmtx.length)return bytes;metricView.setUint16(i*4,u16(hmtx.offset+Math.min(g,longMetrics-1)*4));metricView.setInt16(i*4+2,source.getInt16(at));}
+      const cmapBytes=new Uint8Array(28+mapping.length*12),cm=new DataView(cmapBytes.buffer);cm.setUint16(2,1);cm.setUint16(4,3);cm.setUint16(6,10);cm.setUint32(8,12);cm.setUint16(12,12);cm.setUint32(16,cmapBytes.length-12);cm.setUint32(24,mapping.length);for(let i=0;i<mapping.length;i++){const[cp,g]=mapping[i],p=28+i*12;cm.setUint32(p,cp);cm.setUint32(p+4,cp);cm.setUint32(p+8,renumber.get(g));}
+      const chosen=new Map();for(const tag of ['head','hhea','maxp','hmtx','name','OS/2','cvt ','fpgm','prep','gasp'])if(tables.has(tag)){const t=tables.get(tag);chosen.set(tag,copy(t.offset,t.offset+t.length));}
+      // Every edit embeds its own subset. PDFium treats fonts with the same name as one font when it rewrites a page, so an
+      // earlier edit would be drawn with a later subset and lose characters. Give each character set its own subset tag
+      // (ABCDEF+Name, as PDF prescribes for subsets); equal tags mean equal glyphs.
+      chosen.set('name',subsetFontNames(tables.get('name')?copy(tables.get('name').offset,tables.get('name').offset+tables.get('name').length):null,points,bytes.length));const headView=new DataView(chosen.get('head').buffer);headView.setUint32(8,0);headView.setInt16(50,1);new DataView(chosen.get('hhea').buffer).setUint16(34,glyphCount);new DataView(chosen.get('maxp').buffer).setUint16(4,glyphCount);chosen.set('hmtx',metrics);chosen.set('glyf',outlines);chosen.set('loca',locations);chosen.set('cmap',cmapBytes);if(tables.has('post')){const t=tables.get('post'),post=copy(t.offset,t.offset+32);new DataView(post.buffer).setUint32(0,0x30000);chosen.set('post',post);}
       const sorted=[...chosen].sort(([a],[b])=>a<b?-1:1),tableCount=sorted.length,power=2**Math.floor(Math.log2(tableCount));let size=12+tableCount*16;for(const[,data]of sorted)size+=(data.length+3)&~3;const output=new Uint8Array(size),v=new DataView(output.buffer);v.setUint32(0,0x10000);v.setUint16(4,tableCount);v.setUint16(6,power*16);v.setUint16(8,Math.log2(power));v.setUint16(10,tableCount*16-power*16);
       function checksum(data){const d=new DataView(data.buffer,data.byteOffset,data.byteLength);let sum=0;for(let i=0;i<data.length;i+=4){let value=0;for(let b=0;b<4;b++)value=(value*256+(i+b<data.length?data[i+b]:0))>>>0;sum=(sum+value)>>>0;}return sum;}
       let at=12+tableCount*16,headAt=0;for(let i=0;i<sorted.length;i++){const[tag,data]=sorted[i],p=12+i*16;for(let n=0;n<4;n++)output[p+n]=tag.charCodeAt(n);v.setUint32(p+4,checksum(data));v.setUint32(p+8,at);v.setUint32(p+12,data.length);output.set(data,at);if(tag==='head')headAt=at;at+=(data.length+3)&~3;}v.setUint32(headAt+8,(0xb1b0afba-checksum(output))>>>0);return output;
     }
 
+    function subsetFontNames(original,points,salt){
+      let base='PakuribatEdit';if(original&&original.length>=6){const d=new DataView(original.buffer,original.byteOffset,original.byteLength),count=d.getUint16(2),strings=d.getUint16(4);for(let i=0;i<count&&6+i*12+12<=original.length;i++){const r=6+i*12,platform=d.getUint16(r),id=d.getUint16(r+6),length=d.getUint16(r+8),at=strings+d.getUint16(r+10);if(id!==6||at+length>original.length)continue;let text='';if(platform===3||platform===0){for(let k=0;k+1<length;k+=2)text+=String.fromCharCode(d.getUint16(at+k));}else for(let k=0;k<length;k++)text+=String.fromCharCode(original[at+k]);text=text.replace(/^[A-Z]{6}\+/,'').replace(/[^\x21-\x7e]|[\[\](){}<>\/%]/g,'');if(text){base=text.slice(0,56);break;}}}
+      let hash=0x811c9dc5;for(const n of [salt,...points])for(let k=0;k<4;k++){hash^=(n>>>(k*8))&255;hash=Math.imul(hash,16777619)>>>0;}let tag='';for(let k=0;k<6;k++){tag+=String.fromCharCode(65+hash%26);hash=(Math.floor(hash/26)^Math.imul(hash,31))>>>0;}
+      const name=tag+'+'+base,records=[[1,0,0,1,name],[1,0,0,2,'Regular'],[1,0,0,4,name],[1,0,0,6,name],[3,1,0x409,1,name],[3,1,0x409,2,'Regular'],[3,1,0x409,4,name],[3,1,0x409,6,name]];
+      const encoded=records.map(([platform,,,,text])=>platform===3?Uint8Array.from(Array.from(text).flatMap(c=>[c.charCodeAt(0)>>8,c.charCodeAt(0)&255])):Uint8Array.from(Array.from(text),c=>c.charCodeAt(0)));
+      const start=6+records.length*12,out=new Uint8Array(start+encoded.reduce((n,e)=>n+e.length,0)),v=new DataView(out.buffer);v.setUint16(2,records.length);v.setUint16(4,start);let at=0;
+      records.forEach(([platform,encoding,language,id],i)=>{const r=6+i*12;v.setUint16(r,platform);v.setUint16(r+2,encoding);v.setUint16(r+4,language);v.setUint16(r+6,id);v.setUint16(r+8,encoded[i].length);v.setUint16(r+10,at);out.set(encoded[i],start+at);at+=encoded[i].length;});
+      return out;
+    }
     const editFontCache=new Map();function cachedEditFont(bytes,text){const key=(bytes===serifBytes?'serif:':'sans:')+[...new Set(Array.from(text+' ').map(c=>c.codePointAt(0)).filter(cp=>cp>=32&&cp!==127))].sort((a,b)=>a-b).join(',');if(editFontCache.has(key)){const cached=editFontCache.get(key);editFontCache.delete(key);editFontCache.set(key,cached);return cached;}const subset=subsetEditFont(bytes,text);editFontCache.set(key,subset);if(editFontCache.size>4)editFontCache.delete(editFontCache.keys().next().value);return subset;}
     function pageTextRecords(page){const out=[];for(let index=0;index<page.getObjectCount();index++){if(m._FPDFPageObj_GetType(m._FPDFPage_GetObject(page.pageIdx,index))!==1)continue;const object=page.getObject(index);const text=object.getText().trimEnd();if(text.trim())out.push({index,text});}return out;}
     // CAD drawings fake bold text by drawing a label several times with tiny offsets; a copy may also be split into
@@ -12211,7 +12320,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
           transform: [...item.transform], width: item.width, height: item.height
         }] : [])};
     }
-    const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file);check();if(structure.tagged)throw Error('タグ付きPDFの本文編集にはまだ対応していません。');
+    const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file,options.page);check();if(structure.tagged)throw Error('タグ付きPDFの本文編集にはまだ対応していません。');if(structure.fontClash)throw Error('このページには「'+structure.fontClash+'」という同じ名前の別々のフォントがあり、編集すると文字が欠けるため、このページの文字や画像は編集できません。');
     const source=await contentsMergedSource(file,options.page,signal);check();
     const result=await bodyTextNative(source.file,source.prefix?doc.id+'-merged-'+options.page:doc.id,{type:'edit',options},signal);check();const generated=new File([source.file,result.bytes],file.name,{type:'application/pdf'}),spacing=await window.PDFAnnotationSave.preserveBodyTextSpacing(file,generated,{page:options.page,index:options.index,textObjectIndices:result.textObjectIndices,replacementCount:result.replacementCount,removedIndices:result.removedIndices,textStateMap:result.textStateMap},signal);check();
     return{...result,bytes:spacing.bytes,pageCount:structure.pageCount,pages:structure.pages,order:structure.pages.map((_,i)=>i+1),bodyText:{page:options.page,objects:result.expectedTextObjects}};
@@ -12274,8 +12383,8 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     const native=await bodyTextNative(updated,doc.id+'-ordered-image-'+bodyTextSequence,{type:'imageList',page:options.page},signal),content=await(await getCachedPage(doc,options.page)).getTextContent({disableNormalization:true});pageEditorCheck(doc,pageEditJob);return{...plan,imageLayerSource:file,imageListing:{...native,items:[...native.items,...layers],layerImagesIncluded:true},bodyText:{page:options.page,objects:[]},bodyPreviewLayout:content.items.filter(i=>typeof i.str==='string').map(i=>({text:i.str,transform:[...i.transform],width:i.width,height:i.height}))};
   }
 
-  async function buildImageUpdate(file,doc,options,signal){if(options.operation==='add'||options.index<0)return buildOrderedImageUpdate(file,doc,options,signal);const direct=await buildDirectImageUpdate(file,doc,options,signal);if(direct)return direct;const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file);pageEditorCheck(doc,pageEditJob);if(structure.tagged)throw Error('タグ付きPDFの画像編集にはまだ対応していません。');const source=await contentsMergedSource(file,options.page,signal);pageEditorCheck(doc,pageEditJob);const result=await bodyTextNative(source.file,source.prefix?doc.id+'-merged-'+options.page:doc.id,{type:'imageEdit',options},signal),generated=new File([source.file,result.bytes],file.name,{type:'application/pdf'}),patch=await window.PDFAnnotationSave.preserveBodyTextSpacing(file,generated,{page:options.page,textObjectIndices:result.textObjectIndices,preserveAllText:true},signal),updated=new File([file,patch.bytes],file.name,{type:'application/pdf'}),after=await bodyTextNative(updated,doc.id+'-image-check-'+bodyTextSequence,{type:'imageList',page:options.page},signal);if(after.items.length!==result.expectedImages.length||after.items.some((item,i)=>{const wanted=result.expectedImages[i];return item.index!==wanted.index||item.pixelWidth!==wanted.pixelWidth||item.pixelHeight!==wanted.pixelHeight||item.matrix.some((n,j)=>Math.abs(n-wanted.matrix[j])>.001);}))throw Error('保存後の画像の位置・向きを確認できません。');return verifiableBodyText({...result,imageListing:after,bytes:patch.bytes,pageCount:structure.pageCount,pages:structure.pages,order:structure.pages.map((_,i)=>i+1),bodyText:{page:options.page,objects:result.expectedTextObjects}},doc,options.page,'');}
-  async function buildRegionUpdate(file,doc,options,signal){const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file);pageEditorCheck(doc,pageEditJob);if(structure.tagged)throw Error('タグ付きPDFの範囲編集にはまだ対応していません。');const baseline=await(await getCachedPage(doc,options.page)).getTextContent({disableNormalization:true}),baselineText=baseline.items.map(n=>n.str||'').join('').replace(/\s+/g,'');const source=await contentsMergedSource(file,options.page,signal);pageEditorCheck(doc,pageEditJob);const result=await bodyTextNative(source.file,source.prefix?doc.id+'-merged-'+options.page:doc.id,{type:'regionEdit',options},signal),generated=new File([source.file,result.bytes],file.name,{type:'application/pdf'}),patch=await window.PDFAnnotationSave.preserveBodyTextSpacing(file,generated,{page:options.page,index:options.selection.indices[0],textObjectIndices:result.textObjectIndices,preserveAllText:true,preserveTextOperands:true,preservePathPaint:true,pathObjectIndices:result.pathObjectIndices,pathStateMap:result.pathStateMap,textStateMap:result.textStateMap},signal),updated=new File([file,patch.bytes],file.name,{type:'application/pdf'}),checked=await bodyTextNative(updated,doc.id+'-region-check-'+bodyTextSequence,{type:'regionCheck',page:options.page,indices:result.region?.indices||[]},signal);if(checked.records.length!==result.expectedTextObjects.length||checked.records.some((record,i)=>record.index!==result.expectedTextObjects[i].index||record.text!==result.expectedTextObjects[i].text))throw Error('保存後の範囲内外の文字を確認できません。');if(result.region&&(!checked.region||checked.region.count!==result.region.count||checked.region.rect.some((n,i)=>Math.abs(n-result.region.rect[i])>.003)))throw Error('保存後の選択範囲の位置を確認できません。');return{...result,region:checked.region,bytes:patch.bytes,pageCount:structure.pageCount,pages:structure.pages,order:structure.pages.map((_,i)=>i+1),bodyText:{page:options.page,objects:result.expectedTextObjects.filter(n=>baselineText.includes(n.text.replace(/\s+/g,'')))}};}
+  async function buildImageUpdate(file,doc,options,signal){if(options.operation==='add'||options.index<0)return buildOrderedImageUpdate(file,doc,options,signal);const direct=await buildDirectImageUpdate(file,doc,options,signal);if(direct)return direct;const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file,options.page);pageEditorCheck(doc,pageEditJob);if(structure.tagged)throw Error('タグ付きPDFの画像編集にはまだ対応していません。');if(structure.fontClash)throw Error('このページには「'+structure.fontClash+'」という同じ名前の別々のフォントがあり、編集すると文字が欠けるため、このページの文字や画像は編集できません。');const source=await contentsMergedSource(file,options.page,signal);pageEditorCheck(doc,pageEditJob);const result=await bodyTextNative(source.file,source.prefix?doc.id+'-merged-'+options.page:doc.id,{type:'imageEdit',options},signal),generated=new File([source.file,result.bytes],file.name,{type:'application/pdf'}),patch=await window.PDFAnnotationSave.preserveBodyTextSpacing(file,generated,{page:options.page,textObjectIndices:result.textObjectIndices,preserveAllText:true},signal),updated=new File([file,patch.bytes],file.name,{type:'application/pdf'}),after=await bodyTextNative(updated,doc.id+'-image-check-'+bodyTextSequence,{type:'imageList',page:options.page},signal);if(after.items.length!==result.expectedImages.length||after.items.some((item,i)=>{const wanted=result.expectedImages[i];return item.index!==wanted.index||item.pixelWidth!==wanted.pixelWidth||item.pixelHeight!==wanted.pixelHeight||item.matrix.some((n,j)=>Math.abs(n-wanted.matrix[j])>.001);}))throw Error('保存後の画像の位置・向きを確認できません。');return verifiableBodyText({...result,imageListing:after,bytes:patch.bytes,pageCount:structure.pageCount,pages:structure.pages,order:structure.pages.map((_,i)=>i+1),bodyText:{page:options.page,objects:result.expectedTextObjects}},doc,options.page,'');}
+  async function buildRegionUpdate(file,doc,options,signal){const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file,options.page);pageEditorCheck(doc,pageEditJob);if(structure.tagged)throw Error('タグ付きPDFの範囲編集にはまだ対応していません。');if(structure.fontClash)throw Error('このページには「'+structure.fontClash+'」という同じ名前の別々のフォントがあり、編集すると文字が欠けるため、このページの文字や画像は編集できません。');const baseline=await(await getCachedPage(doc,options.page)).getTextContent({disableNormalization:true}),baselineText=baseline.items.map(n=>n.str||'').join('').replace(/\s+/g,'');const source=await contentsMergedSource(file,options.page,signal);pageEditorCheck(doc,pageEditJob);const result=await bodyTextNative(source.file,source.prefix?doc.id+'-merged-'+options.page:doc.id,{type:'regionEdit',options},signal),generated=new File([source.file,result.bytes],file.name,{type:'application/pdf'}),patch=await window.PDFAnnotationSave.preserveBodyTextSpacing(file,generated,{page:options.page,index:options.selection.indices[0],textObjectIndices:result.textObjectIndices,preserveAllText:true,preserveTextOperands:true,preservePathPaint:true,pathObjectIndices:result.pathObjectIndices,pathStateMap:result.pathStateMap,textStateMap:result.textStateMap},signal),updated=new File([file,patch.bytes],file.name,{type:'application/pdf'}),checked=await bodyTextNative(updated,doc.id+'-region-check-'+bodyTextSequence,{type:'regionCheck',page:options.page,indices:result.region?.indices||[]},signal);if(checked.records.length!==result.expectedTextObjects.length||checked.records.some((record,i)=>record.index!==result.expectedTextObjects[i].index||record.text!==result.expectedTextObjects[i].text))throw Error('保存後の範囲内外の文字を確認できません。');if(result.region&&(!checked.region||checked.region.count!==result.region.count||checked.region.rect.some((n,i)=>Math.abs(n-result.region.rect[i])>.003)))throw Error('保存後の選択範囲の位置を確認できません。');return{...result,region:checked.region,bytes:patch.bytes,pageCount:structure.pageCount,pages:structure.pages,order:structure.pages.map((_,i)=>i+1),bodyText:{page:options.page,objects:result.expectedTextObjects.filter(n=>baselineText.includes(n.text.replace(/\s+/g,'')))}};}
 
   window.PakuribatRegionEditor=Object.freeze({async select(documentId,rect){const doc=activeDocument();if(doc?.id!==documentId||doc.closed||pageEditorContext()?.busy)throw Error('表示中のページを確認してください。');const number=doc.currentPage,result=await window.PDFAnnotationSave.selectLayerImageRegion(doc.file,number,rect)||await bodyTextNative(doc.file,doc.id,{type:'regionList',page:number,rect});if(!isActiveDocument(doc)||number!==doc.currentPage)throw Error('PDFまたはページが変わりました。範囲を選び直してください。');return result;},async edit(documentId,options){const doc=activeDocument();if(doc?.id!==documentId||doc.closed||pageEditorContext()?.busy||doc.pageDraft)throw Error('別の編集を終了してから範囲を選び直してください。');if(options.selection?.layerImage)return runPageEdit(documentId,'image',{...options,index:options.selection.layerImage.index,expectedMatrix:options.selection.layerImage.expectedMatrix,layerSelection:options.selection.layerImage});return runPageEdit(documentId,'region',options);}});
   async function imageAtClientPoint(documentId,pageNumber,clientX,clientY){
@@ -12884,7 +12993,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261129-compact-save-173';mb.title='UI版 20261129-compact-save-173';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261129-light-zoom-174';mb.title='UI版 20261129-light-zoom-174';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
@@ -13192,7 +13301,8 @@ popupAnchors.set(view,vb);popupAnchors.set(menu,mb);popupAnchors.set(moreMenu,mo
 function fitPopupToViewport(node,button){
  if(button)popupAnchors.set(node,button);
  for(let owner=node.closest?.('details');owner;owner=owner.parentElement?.closest?.('details'))if(!owner.open)return;
- if(!node.getClientRects().length||getComputedStyle(node).visibility==='hidden')return;
+ // Check display first: it needs only styles, while getClientRects lays out the whole page (the PDF text layer included).
+ if(node.closest('[hidden]'))return;const style=getComputedStyle(node);if(style.display==='none'||style.visibility==='hidden'||!node.getClientRects().length)return;
  const cascade=node.matches('.pk-cascade'),toolMenu=node.matches('.annotation-menu-items'),anchor=popupAnchors.get(node)||((cascade||toolMenu)?node.parentElement.querySelector(':scope > summary'):null),v=window.visualViewport,viewport={x:v?.offsetLeft||0,y:v?.offsetTop||0,width:v?.width||innerWidth,height:v?.height||innerHeight};
  // Release constraints from a smaller window before measuring the current menu size.
  const constraints={margin:'0px',transition:'none',animation:'none',maxWidth:Math.max(1,viewport.width-12)+'px',maxHeight:Math.max(1,viewport.height-12)+'px',boxSizing:'border-box',overflowY:'auto',overflowX:'hidden'};
@@ -13203,7 +13313,9 @@ function fitPopupToViewport(node,button){
 }
 let popupLayoutPending=false;
 function schedulePopupLayout(){if(popupLayoutPending)return;popupLayoutPending=true;requestAnimationFrame(()=>{popupLayoutPending=false;document.querySelectorAll(popupSelector).forEach(node=>fitPopupToViewport(node));});}
-new MutationObserver(schedulePopupLayout).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open','hidden','class','style','data-context-visible']});
+const pageStageNode=document.getElementById('pageStage');
+// Changes inside the PDF view (canvas, text layer, zoom preview) never move a menu.
+new MutationObserver(records=>{if(records.some(r=>!pageStageNode?.contains(r.target)))schedulePopupLayout();}).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['open','hidden','class','style','data-context-visible']});
 document.addEventListener('toggle',schedulePopupLayout,true);document.addEventListener('click',schedulePopupLayout,true);document.addEventListener('scroll',schedulePopupLayout,true);window.addEventListener('resize',schedulePopupLayout);document.addEventListener('fullscreenchange',schedulePopupLayout);window.visualViewport?.addEventListener('resize',schedulePopupLayout);window.visualViewport?.addEventListener('scroll',schedulePopupLayout);
 window.PakuribatPopupLayout=Object.freeze({fit:fitPopupToViewport,refresh:schedulePopupLayout});schedulePopupLayout();
 
