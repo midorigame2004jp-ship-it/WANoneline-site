@@ -823,6 +823,38 @@ function StoreScope({ store, useDerive, render }) {
   const d = useDerive ? useDerive(cam) : null;
   return render(cam, d);
 }
+// 【カメラの印は間引いて動かす・2026-11-29 ユーザー報告「範囲を広くするとさすがに重くなった」】
+//   自己診断（利用者の GPU）で「平面図だけ隠す」が 4→20fps。3次元図を回している間、平面図・断面図で毎コマ変わるのは
+//   カメラの印だけ（検査で数えた。平面図の部品は約1万3,500個）。印を毎コマ動かすと、そのたびに平面図の塗り直しと合成が走る。
+//   印は「どこから見ているか」の目安なので、回している間は 200ms ごと（＋止まったら最後の位置）で足りる。
+//   最初の1回はすぐ、続けて変わる間は間隔をあけ、最後の値は必ず出す（取りこぼさない）。
+//   旗 window.__CAM_MARKER_THROTTLE_MS = 0 で毎コマ（従来）。数を入れればその間隔
+//   ★その印そのものを掴んで動かしている間は毎コマ（呼ぶ側が ms=0 を渡す。手で掴んだ物が遅れて付いてくると操作にならない）
+// 【3次元図の GPU 描画面の細かさ・2026-11-29 自己診断の切り分け用】
+//   旗 window.__CAB_GL_SCALE（0〜1）を立てると、地面と建物の GPU 描画面をその倍率の細かさで描く（0.5＝縦横半分＝画素は4分の1）。
+//   ユーザー要望「表示範囲によって画像を粗くする処理を同様にできないのか」の効き目を、利用者の GPU で測るため（製品の既定は 1＝変えない）
+function _cabGLScale() {
+  const v = (typeof window !== 'undefined') ? window.__CAB_GL_SCALE : null;
+  return (Number.isFinite(v) && v > 0 && v <= 1) ? v : 1;
+}
+function StoreScopeSlow({ store, ms, render }) {
+  const [v, setV] = React.useState(store.get);
+  React.useEffect(() => {
+    let last = 0, timer = null;
+    const 間 = () => (ms === 0 ? 0 : (typeof window !== 'undefined' && Number.isFinite(window.__CAM_MARKER_THROTTLE_MS)) ? window.__CAM_MARKER_THROTTLE_MS : ms);
+    const 出す = () => { timer = null; last = performance.now(); setV(store.get()); };
+    const un = store.subscribe(() => {
+      const w = 間();
+      if (!(w > 0)) { 出す(); return; }
+      if (timer) return;                                   // 予約済み（最後の値はそのとき読む）
+      const rest = w - (performance.now() - last);
+      if (rest <= 0) 出す(); else timer = setTimeout(出す, rest);
+    });
+    setV(store.get());
+    return () => { un(); if (timer) clearTimeout(timer); };
+  }, [store, ms]);
+  return render(v);
+}
 
 // ── ドラッグ中 midpoint circle を全ビューで更新する共通ヘルパー ──
 // plan/elev/side は getElementById、cab は querySelectorAll（重複ID対策）
@@ -939,7 +971,10 @@ const SETTING_DEFS = [
     note: '0＝陰影なし。上げるほど傾きの明暗がはっきりする（すぐ効く）' },
   // 等高線（2026-11-23 ユーザー要望）。色や陰影は相対的で絶対値が読めないが、
   //   等高線なら「線と線の間が 50cm」と数で分かる。0＝描かない。
-  { id: 'terrainContour', label: '等高線の間隔', 既定: 0, min: 0, max: 5, step: 1,
+  // 【開くたびに「描かない」から始める・2026-11-29 ユーザー指示「初めて地面を作るにした時に等高線が現れてしまう。こちらもデフォルトは等高線なしにしろ」】
+  //   ブラウザに保存しない（保存しない: true）。旧版の「図」ボタンが入れた「1m」が保存に残り、開き直して地面を作った瞬間に等高線が出ていた。
+  //   旗 window.__CONTOUR_SAVE = true で従来（保存して次に開いたときも使う）。
+  { id: 'terrainContour', label: '等高線の間隔', 既定: 0, min: 0, max: 5, step: 1, 保存しない: true,
     選: [{ v: 0, label: '描かない' }, { v: 1, label: '0.5 m' }, { v: 2, label: '1 m' },
          { v: 3, label: '2 m' }, { v: 4, label: '5 m' }, { v: 5, label: '10 m' }],
     note: '細かい段差（盛土など）を数で読むための線（すぐ効く）' },
@@ -991,19 +1026,22 @@ function uiSettingValue(settings, id) {
   return Math.max(d.min, Math.min(d.max, v));
 }
 function 設定が使えるか() { return !(typeof window !== 'undefined' && window.__UI_SETTINGS === false); }
+// 保存しない項目（開くたびに既定から始める）。旗 window.__CONTOUR_SAVE = true で従来（全部保存する）
+const _保存する項目か = (d) => !(d.保存しない && !(typeof window !== 'undefined' && window.__CONTOUR_SAVE === true));
 // 覚えているのは「変えた項目」だけ（既定は書かない）
 function 設定を読む() {
   if (!設定が使えるか()) return {};
   const o = {};
   try {
     const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-    for (const d of SETTING_DEFS) { const v = Number(s[d.id]); if (Number.isFinite(v)) o[d.id] = v; }
+    for (const d of SETTING_DEFS) { if (!_保存する項目か(d)) continue; const v = Number(s[d.id]); if (Number.isFinite(v)) o[d.id] = v; }
   } catch (_) {}
   return o;
 }
 function 設定を保存(settings) {
   const o = {};
   for (const d of SETTING_DEFS) {
+    if (!_保存する項目か(d)) continue;
     const v = Number(settings && settings[d.id]);
     if (Number.isFinite(v) && v !== uiSettingDefault(d)) o[d.id] = v;
   }
@@ -1031,12 +1069,18 @@ function _skirtSide(q) {
 }
 function _skirtFacesCamera(q, proj) {
   const 辺 = _skirtSide(q);
-  const nx = 辺 === '左' ? -1 : 辺 === '右' ? 1 : 0, ny = 辺 === '上' ? -1 : 辺 === '下' ? 1 : 0;
-  if (!辺) return true;   // 外周の辺でない壁（今は無い）は従来どおり描く
+  // 範囲の形に沿った壁は自分の外向きを持つ（terrainWallsAlongPoly）。無ければ外周の辺から決める
+  const nx = Number.isFinite(q.nx) ? q.nx : (辺 === '左' ? -1 : 辺 === '右' ? 1 : 0);
+  const ny = Number.isFinite(q.ny) ? q.ny : (辺 === '上' ? -1 : 辺 === '下' ? 1 : 0);
+  if (!nx && !ny) return true;   // 向きが分からない壁は従来どおり描く
   const mx = (q.x0 + q.x1) / 2, my = (q.y0 + q.y1) / 2, mz = ((q.z0 || 0) + (q.z1 || 0)) / 2;
   const k = 10;
   return proj(mx + nx * k, my + ny * k, mz).depth < proj(mx - nx * k, my - ny * k, mz).depth;
 }
+// 地面を範囲の形の線ぴったりに切り、崖を形の辺に沿わせる（2026-11-29）。false で従来（中心で選ぶ・崖は外側の四角）
+function _terrainFollowPoly() { return !(typeof window !== 'undefined' && window.__TERRAIN_FOLLOW_POLY === false); }
+// 崖を地面と同じ WebGL の中で描く（奥行きの判定つき＝へこんだ形でも奥の崖が手前の地面の上に出ない）。false で SVG に描く
+function _skirtGLOn() { return !(typeof window !== 'undefined' && window.__SKIRT_GL === false) && _terrainFollowPoly(); }
 function _skirtPathEl(側, proj, key) {
   const cull = !(typeof window !== 'undefined' && window.__TERRAIN_SKIRT_CULL === false);
   let d = '';
@@ -1194,9 +1238,12 @@ window.App = function App() {
   const groundDrapeRef = useRef(null);      // 起伏に乗せた塗る面（道路・水面）の控え。地面・塗る面・細かさが変わったときだけ作り直す
   const terrainGLRef = useRef(null);        // { gl, prog, ... } or null（使えない）
   // 等高線を地面の WebGL で描くか（WebGL が使えて、作るのに失敗していない）。使えなければ SVG に描く（_contourPathEl）
-  const _contourInGL = () => _contourGLOn() && !(typeof window !== 'undefined' && window.__TERRAIN_WEBGL === false)
+  const _terrainGLUsable = () => !(typeof window !== 'undefined' && window.__TERRAIN_WEBGL === false)
     && typeof terrainGLCreate === 'function' && typeof makeProjMatrix === 'function'
     && !(terrainGLRef.current && !terrainGLRef.current.gl);
+  const _contourInGL = () => _contourGLOn() && _terrainGLUsable();
+  // 崖を地面の WebGL で描くか（使えなければ SVG に描く）
+  const _skirtInGL = () => _skirtGLOn() && _terrainGLUsable();
   const terrainGLVerRef = useRef(null);     // 頂点を送り直す判断に使う版
   // 表示の設定（メニューバー右端の歯車）。標高の強調はここに統合した
   //（旧 terrainExag state は UI も setter の呼び出しも無く死んでいた）
@@ -6645,11 +6692,17 @@ window.App = function App() {
       札.textContent = '自己診断中…（約30秒・マウスを動かさないでください）';
       document.body.appendChild(札);
       const 待つ = (ms) => new Promise(ok => setTimeout(ok, ms));
+      // ページの中の時間: コマの初め（rAF）に知らせを1つ投げ、届くまでの時間＝そのコマでページ（主スレッド）が忙しかった時間
+      //   （マウスの処理・作り直し・配置と塗り）。コマの間隔からこれを引いた残りは、ページの外（合成・GPU）の時間
+      const _ch = new MessageChannel(); let _投 = 0; const _内 = [];
+      _ch.port1.onmessage = () => { if (_投) { _内.push(performance.now() - _投); _投 = 0; } };
       const 回す = () => new Promise(ok => {
         cab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, buttons: 4, clientX: cx, clientY: cy }));
         const 間 = []; let t = performance.now(), i = 0; const 終 = t + 秒 * 1000;
+        _内.length = 0;
         const f = (n) => {
           間.push(n - t); t = n; i++;
+          _投 = performance.now(); _ch.port2.postMessage(0);
           window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, button: 1, buttons: 4, clientX: cx + 140 * Math.sin(i / 12), clientY: cy + 25 * Math.sin(i / 17) }));
           if (n < 終) requestAnimationFrame(f);
           else { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1, clientX: cx, clientY: cy })); ok(間.slice(2)); }
@@ -6664,7 +6717,10 @@ window.App = function App() {
       const 窓の = (id) => () => [...document.querySelectorAll('[data-floatwinid="' + id + '"]')].filter(w => !w.contains(cab));
       const 案 = [
         ['そのまま', () => []],
-        ['カメラの印を本体と同じ層に（以前の描き方）', 旗('__CAM_MARKER_OWN_LAYER', false)],
+        ['カメラの印を毎コマ動かす（以前の動き）', 旗('__CAM_MARKER_THROTTLE_MS', 0)],
+        ['地面を GPU で描く仕事を止める', 旗('__PROBE_SKIP_TERRAIN_GL', true)],
+        ['建物を GPU で描く仕事を止める', 旗('__PROBE_SKIP_SOLIDS_GL', true)],
+        ['地面と建物を半分の細かさで描く（粗くする）', 旗('__CAB_GL_SCALE', 0.5)],
         ['カメラの印だけ隠す（平面図・断面図）', () => [...document.querySelectorAll('[data-cam-marker]')]],
         ['平面図だけ隠す', 窓の('plan')],
         ['断面図だけ隠す', 窓の('elev')],
@@ -6691,7 +6747,9 @@ window.App = function App() {
           await 待つ(500);
           const 並 = 間.slice().sort((a, b) => a - b), 中 = 並.length ? 並[Math.floor(並.length / 2)] : 0;
           const fps = 中 > 0 ? Math.round(1000 / 中) : 0, 遅 = 間.filter(x => x > 50).length;
-          結果.push({ 名, fps, 中央ms: +中.toFixed(1), 遅いコマ: 遅, コマ: 間.length, 表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ ' + 中.toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
+          const 内並 = _内.slice(2).sort((a, b) => a - b), 内中 = 内並.length ? 内並[Math.floor(内並.length / 2)] : 0;
+          結果.push({ 名, fps, 中央ms: +中.toFixed(1), ページの中ms: +内中.toFixed(1), 遅いコマ: 遅, コマ: 間.length,
+            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ ' + 中.toFixed(0) + 'ms・ページの中 ' + 内中.toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
         }
       } finally {
         setCamAnglesSafe(元のカメラ[0], 元のカメラ[1]); setCamZoomSafe(元のカメラ[2]); setCamPanSafe(元のカメラ[3], 元のカメラ[4]);
@@ -6712,7 +6770,7 @@ window.App = function App() {
         + '\n（この表の画面写真を送ってください。クリックで閉じる）';
       札.onclick = () => 札.remove();
       window.__perfProbeResult = 結果; window.__perfProbeGPU = GPU名;
-      console.table(結果.map(({ 名, fps, 中央ms, 遅いコマ, コマ }) => ({ 名, fps, 中央ms, 遅いコマ, コマ })));
+      console.table(結果.map(({ 名, fps, 中央ms, ページの中ms, 遅いコマ, コマ }) => ({ 名, fps, 中央ms, ページの中ms, 遅いコマ, コマ })));
       return 結果;
     };
     window.__PerfProbe = window.__perfProbe;
@@ -8448,11 +8506,24 @@ window.App = function App() {
     const _div = _terrainDiv();
     const _m = terrainToMesh(t2, TW, TH, terrainExag, _terrainMToPx(), _div);
     // 【地面も範囲の形の中だけ・2026-11-28】範囲が四角でないときは、中心が形の外にある面を描かない
+    // 【形の線ぴったりに切る・2026-11-29 ユーザー指示「沿わせる案にしろ。地面がないのに壁だけ立っているのはおかしい」】
+    //   中心で選ぶとふちが階段状になり、崖を形の線に沿わせても地面のふちと合わない。形の線をまたぐ面だけを線で切る（terrain.js）。
+    //   崖（terrainWalls）は切る前の網目（_m.網）から形の辺に沿って作る＝地面のふちと同じ点・同じ高さ。
+    //   旗 window.__TERRAIN_FOLLOW_POLY = false で従来（中心で選ぶ・崖は外側の四角）
     const _形 = _fieldPolyClip();
+    if (_m && Array.isArray(_m.quads)) {
+      _m.網 = _m.quads;
+      _m.形 = _形 || [{ x: 0, y: 0 }, { x: TW, y: 0 }, { x: TW, y: TH }, { x: 0, y: TH }];
+    }
     if (_形 && _m && Array.isArray(_m.quads)) {
       const 前 = _m.quads.length;
-      _m.quads = _m.quads.filter(q => _ptInPolyXY(_形, (q.x0 + q.x2) / 2, (q.y0 + q.y2) / 2));
-      _m.形の外で落とした = 前 - _m.quads.length;
+      if (_terrainFollowPoly() && typeof terrainClipQuadsToPoly === 'function') {
+        const R = terrainClipQuadsToPoly(_m.quads, _形);
+        _m.quads = R.quads; _m.形の外で落とした = R.落とした; _m.形の線で切った = R.切った;
+      } else {
+        _m.quads = _m.quads.filter(q => _ptInPolyXY(_形, (q.x0 + q.x2) / 2, (q.y0 + q.y2) / 2));
+        _m.形の外で落とした = 前 - _m.quads.length;
+      }
     }
     // 高さの範囲（WebGL の奥行きの範囲に毎コマ使う。毎コマ全部の面をなめないよう、ここで1回だけ）
     if (_m && Array.isArray(_m.quads)) { let lo = Infinity, hi = -Infinity; for (const q of _m.quads) { const z = q.z0; if (z < lo) lo = z; if (z > hi) hi = z; } if (Number.isFinite(lo)) _m.z範囲 = [lo, hi]; }
@@ -8471,11 +8542,27 @@ window.App = function App() {
         高低差px: 差 * _m.zScale,
         図面px: [TW, TH], 図面の実寸m: [TW * mpp, TH * mpp],
         高低差の割合: (差 / (TW * mpp)),
-        面: _m.quads.length, 形の外で落とした: _m.形の外で落とした || 0,
+        面: _m.quads.length, 形の外で落とした: _m.形の外で落とした || 0, 形の線で切った: _m.形の線で切った || 0,
+        // 地面の面積（図面px²）。範囲の形どおりに切れているかを検査が範囲の形の面積と比べる
+        地面の面積: _m.quads.reduce((a, q) => a + Math.abs(((q.x0 * q.y1 - q.x1 * q.y0) + (q.x1 * q.y2 - q.x2 * q.y1) + (q.x2 * q.y3 - q.x3 * q.y2) + (q.x3 * q.y0 - q.x0 * q.y3)) / 2), 0),
       };
     }
     return _m;
   }, [terrain, terrainExag, _mToPx今, uiSettings.terrainDatum, uiSettings.terrainCellM, uiSettings.terrainLift]);
+  // ── 崖（地形の外周の側面）の壁。範囲の形の辺に沿って、地面の網目から作る（2026-11-29）──
+  //   壁の上端＝地面のふち（同じ網目の面の中で補間）。下端＝元の地形のいちばん低い所（地面の上下を反映）か、それより低い地面。
+  //   崖を出さない設定・地形が無いときは null。旗 __TERRAIN_FOLLOW_POLY=false のときは従来の外側の四角の崖（描く所で作る）
+  const terrainWalls = useMemo(() => {
+    if (!terrainMesh || !terrainMesh.網 || uiSettingValue(uiSettings, 'terrainSkirt') !== 1) return null;
+    if (!_terrainFollowPoly() || typeof terrainWallsAlongPoly !== 'function') return null;
+    let 最低 = Infinity; for (const q of terrainMesh.網) { const z = Math.min(q.z0, q.z1, q.z2, q.z3); if (z < 最低) 最低 = z; }
+    const 上げ = (uiSettingValue(uiSettings, 'terrainLift') || 0) * (terrainMesh.zScale || 0);
+    const 底 = Math.min(上げ, Number.isFinite(最低) ? 最低 : 0);
+    const 壁 = terrainWallsAlongPoly(terrainMesh.網, terrainMesh.形, 底);
+    // 観測（製品は読まない）: 検査が壁の位置（形の辺の上か）を確かめる
+    if (typeof window !== 'undefined') window.__terrainWalls = { 面: 壁.length, 形の点: terrainMesh.形.length, 底, 形: terrainMesh.形, 壁 };
+    return { 壁, 底, 版: terrainMesh.網.length + ':' + 壁.length + ':' + 底 };
+  }, [terrainMesh, uiSettings.terrainSkirt, uiSettings.terrainLift]);
   // ── 等高線は地形・設定が変わったときだけ作る（2026-11-29 ユーザー報告「山間部で等高線を描くように設定したらすこぶる重くなった」）──
   //   以前はカメラが1コマ動くたびに地形全体から作り直していた（山あいで 0.5m 間隔だと1コマ約4,500万回の判定）。
   //   高さは地面の面と同じ terrainDraw（海抜基準・地面の上下を反映した物）から出す＝地面とずれない。範囲が四角でなければ形の中だけ。
@@ -10193,7 +10280,9 @@ window.App = function App() {
         const G = terrainGLRef.current;
         if (G && G.gl) {
           // 頂点は地形・配色・陰影が変わったときだけ送り直す（カメラは行列だけ）
-          const _版 = [terrainMesh.quads.length, 段, (typeof window !== 'undefined' && window.__TERRAIN_SMOOTH === false) ? 'A' : 'B', (typeof window !== 'undefined' && window.__TERRAIN_CLIFF) || 0.25, _pal.名 || uiSettingValue(uiSettings, 'terrainPalette'), 強, 陰].join('|');
+          // 崖の壁も地面と同じ頂点に入れる（奥行きの判定つき＝へこんだ範囲でも奥の崖が手前の地面の上に出ない）
+          const _壁 = (terrainWalls && _skirtGLOn()) ? terrainWalls.壁 : null;
+          const _版 = [terrainMesh.quads.length, 段, (typeof window !== 'undefined' && window.__TERRAIN_SMOOTH === false) ? 'A' : 'B', (typeof window !== 'undefined' && window.__TERRAIN_CLIFF) || 0.25, _pal.名 || uiSettingValue(uiSettings, 'terrainPalette'), 強, 陰, _壁 ? terrainWalls.版 : 0].join('|');
           if (terrainGLVerRef.current !== _版) {
             const _色 = (q) => {
               const kc = _pal.単色 ? 0 : Math.max(0, Math.min(段 - 1, Math.floor((q.t || 0) * 段)));
@@ -10224,7 +10313,8 @@ window.App = function App() {
               // ★**面の t（正しい値）を基準に、隅の高さの差で足し引きする**。
               //   t を z から直に出すと、基準（elevRange・海抜基準・地面の上下）の取り違えで
               //   一気に 0 か 1 に振り切れる（2026-11-24 に実際に踏んで地面が灰色一色になった）。
-              const _zc = (q.z0 + q.z1 + q.z2 + q.z3) / 4;
+              // 形の線で切った面は、切る前の面の真ん中の高さ（zc）を基準にする（隣の面と色がそろう）
+              const _zc = Number.isFinite(q.zc) ? q.zc : (q.z0 + q.z1 + q.z2 + q.z3) / 4;
               const _幅 = (_zs || 1) * (_er || 1);
               const t = Math.max(0, Math.min(1, (q.t || 0) + (_幅 > 1e-9 ? (z - _zc) / _幅 : 0)));
               const kc = _pal.単色 ? 0 : Math.max(0, Math.min(段 - 1, Math.floor(t * 段)));
@@ -10233,7 +10323,9 @@ window.App = function App() {
               const g = /rgb\(([0-9]+),\s*([0-9]+),\s*([0-9]+)\)/.exec(css);
               return g ? [+g[1], +g[2], +g[3]] : [128, 128, 128];
             };
-            const _B = terrainGLBuild(terrainMesh.quads, _滑 ? _色隅 : ((q) => _色(q)));
+            const _B = terrainGLBuild(_壁 ? terrainMesh.quads.concat(_壁) : terrainMesh.quads,
+              (q, 隅) => (q.壁 && typeof terrainWallColor === 'function') ? terrainWallColor(q) : (_滑 ? _色隅(q, 隅) : _色(q)));
+            if (typeof window !== 'undefined') window.__terrainGLWalls = _壁 ? _壁.length : 0;   // 観測（製品は読まない）
             // 観測（製品は読まない）: 代表の色・明るさ・t がどう出たか
             if (typeof window !== 'undefined') { const _q = terrainMesh.quads[Math.floor(terrainMesh.quads.length/2)];
               window.__terrainGLColor = { 滑: _滑, 面のt: _q && _q.t, 明るさ: _q && _q.明るさ, 陰, 強, 単色: _pal.単色,
@@ -10252,6 +10344,7 @@ window.App = function App() {
           else for (const q of terrainMesh.quads) { const z = q.z0;
             if (z < _zlo) _zlo = z; if (z > _zhi) _zhi = z; }
           if (!Number.isFinite(_zlo)) { _zlo = 0; _zhi = 0; }
+          if (_壁 && Number.isFinite(terrainWalls.底)) _zlo = Math.min(_zlo, terrainWalls.底);   // 崖の下端も奥行きの範囲に入れる
           for (const X of [0, TW]) for (const Y of [0, TH]) for (const Z of [_zlo, _zhi]) {
             const d = _Pd(X, Y, Z * _mpp).depth;
             if (d < zN) zN = d; if (d > zF) zF = d; }
@@ -10286,7 +10379,9 @@ window.App = function App() {
               terrainGLUploadLines(G, pos, col, 線版);
             }
           }
-          _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, b.dpr || 1);
+          // 自己診断の切り分け用（製品は立てない）: 地面を GPU で描く仕事そのものを止める
+          if (typeof window !== 'undefined' && window.__PROBE_SKIP_TERRAIN_GL === true) { if (typeof terrainGLClear === 'function') terrainGLClear(G); _gl描いた = true; }
+          else _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale());
           if (typeof window !== 'undefined') window.__terrainGLLines = G.線数 || 0;   // 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
         }
       } catch (e) { terrainGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) }; }
@@ -10464,7 +10559,7 @@ window.App = function App() {
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
     }
-  }, [terrainMesh, terrainDraw, groundAreas, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours]);
+  }, [terrainMesh, terrainDraw, groundAreas, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls]);
 
   // ── 描き直しの予約（配電盤 canvas の _usePanelCanvasEffect と同じ形）──
   // 【カメラの購読箱の中で呼ぶ・2026-11-23 ユーザー報告「3次元図でスクロールしてもサイズが変わらない」】
@@ -15752,7 +15847,8 @@ window.App = function App() {
     const _M = makeProjMatrix(c5[0], c5[1], c5[2], c5[3], c5[4], { cw, ch, zMul: _zk * (_mpp || 1) });
     const sc = Math.min(cw / CAB_W, ch / CAB_H);
     const dpr = window.devicePixelRatio || 1;
-    const 三角 = solidsGLDraw(G, _M, cw, ch, dpr, sc);
+    // 自己診断の切り分け用（製品は立てない）: 建物を GPU で描く仕事そのものを止める
+    const 三角 = (typeof window !== 'undefined' && window.__PROBE_SKIP_SOLIDS_GL === true) ? 0 : solidsGLDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc);
     cv._描いた = true;
     _sglInfo({ 失敗: null, 面: D.面, 描く面: D.描く面, 頂点: D.頂点, 番号: 三角, 送った: !!G.送った, 並べた, 内訳: D.内訳,
       並べ直し: ((window.__cabSolidsGLInfo || {}).並べ直し || 0) + (並べた ? 1 : 0), ms: +(performance.now() - t0).toFixed(1) });
@@ -18536,7 +18632,7 @@ window.App = function App() {
           {/* カメラ目線表示（ドラッグ可能・別レイヤー） */}
           <svg data-cam-marker="plan" style={{ position: "absolute", inset: 0, width: TW, height: TH, zIndex: 4, pointerEvents: "none", ..._camMarkerLayerStyle() }}>
             {/* カメラを読むのでここだけ購読する（平面図全体はカメラで作り直さない） */}
-            <StoreScope store={camStore} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
+            <StoreScopeSlow store={camStore} ms={(camDrag && camDrag.view === "plan") ? 0 : 200} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
               const _pz = planZoom || 1;
               // 旧: unproj(=unproject3D) は真横視点(sinE≈0)でNaNを返し、SVG座標が全滅していた
               const lookAt = cabScreenToGroundPoint(CAB_W / 2, CAB_H / 2, camAz, camEl, camZoom, camPanX, camPanY);
@@ -19214,7 +19310,7 @@ window.App = function App() {
           })()}
           {/* カメラ仰角表示（ドラッグ可能） */}
           {/* カメラを読むのでここだけ購読する（断面図全体はカメラで作り直さない） */}
-          <StoreScope store={camStore} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
+          <StoreScopeSlow store={camStore} ms={(camDrag && camDrag.view === "elev") ? 0 : 200} render={({ camAz, camEl, camZoom, camPanX, camPanY }) => {
             const _ez = elevZoom || 1;
             // 旧: unproject3D は真横視点(sinE≈0)でNaNを返し、SVG座標が全滅していた
             const lookAtE = cabScreenToGroundPoint(CAB_W / 2, CAB_H / 2, camAz, camEl, camZoom, camPanX, camPanY);
@@ -20315,7 +20411,8 @@ window.App = function App() {
                 if (uiSettingValue(uiSettings, 'terrainSkirt') === 1 && terrain) {
                   const 海抜 = uiSettingValue(uiSettings, 'terrainDatum') === 1;
                   const t3 = 海抜 ? { ...terrain, baseElev: 0 } : terrain;
-                  const 側 = terrainSkirtQuads(t3, TW, TH, terrainExag, _terrainMToPx(),
+                  // 範囲の形の辺に沿った崖（地面の網目から作った物）。旗 __TERRAIN_FOLLOW_POLY=false で従来の外側の四角
+                  const 側 = terrainWalls ? terrainWalls.壁 : terrainSkirtQuads(t3, TW, TH, terrainExag, _terrainMToPx(),
                     _terrainDiv());
                   const _崖 = _skirtPathEl(側, proj, 'terrain-skirt');
                   if (_崖) out.push(_崖);
@@ -20471,8 +20568,9 @@ window.App = function App() {
               const 海抜 = uiSettingValue(uiSettings, 'terrainDatum') === 1;
               const t3 = 海抜 ? { ...terrain, baseElev: 0 } : terrain;
               const _div2 = _terrainDiv();
-              if (uiSettingValue(uiSettings, 'terrainSkirt') === 1) {
-                const 側 = terrainSkirtQuads(t3, TW, TH, terrainExag, _terrainMToPx(), _div2);
+              // 崖: WebGL で地面と一緒に描くときはここでは描かない（奥行きの判定つき・_drawTerrainCanvas）
+              if (uiSettingValue(uiSettings, 'terrainSkirt') === 1 && !(terrainWalls && _skirtInGL())) {
+                const 側 = terrainWalls ? terrainWalls.壁 : terrainSkirtQuads(t3, TW, TH, terrainExag, _terrainMToPx(), _div2);
                 const _崖 = _skirtPathEl(側, proj, 'terrain-skirt');
                 if (_崖) out.push(_崖);
               }

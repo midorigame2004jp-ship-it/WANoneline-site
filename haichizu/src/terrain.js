@@ -324,6 +324,143 @@ function terrainSkirtQuads(terrain, worldW, worldH, exaggeration = 1, mToPx = 1,
   return out;
 }
 
+// ══ 範囲の形に沿った地面と崖・2026-11-29 ユーザー指示「沿わせる案にしろ。地面がないのに壁だけ立っているのはおかしい」══
+//   点をつないで決めた範囲（四角でない形）では、地面は網目の面を「中心が形の中か」で選んでいたのでふちが階段状になり、
+//   崖は外側の四角の辺に立っていた（地面の無い所に壁だけが立つ）。
+//   ①地面: 形の線をまたぐ面だけを形の線ぴったりに切る（切った多角形を三角形に割り、三角形1つを「4隅目を3隅目と重ねた面」にする）。
+//   ②崖: 形の辺に沿って立てる。辺を網目の線との交点で区切り、各点の高さは**その点を含む面の中で補間**する
+//      ＝①で切った地面のふちと同じ点・同じ高さ（壁の上端と地面のふちがぴったり合う）。
+//   どちらも網目の面（terrainToMesh の quads）から作る。四角い範囲なら①は何もせず、②は外周の4辺に沿う（従来と同じ形）。
+// 網目の面の並び（x の区切り・y の区切り・(列,行)→面）と、点の高さ（面の中で双一次補間）
+function _terrainGrid(quads) {
+  const xs = new Set(), ys = new Set(), 面 = new Map();
+  for (const q of quads) { xs.add(q.x0); xs.add(q.x1); ys.add(q.y0); ys.add(q.y3); }
+  const X = [...xs].sort((a, b) => a - b), Y = [...ys].sort((a, b) => a - b);
+  const xi = new Map(X.map((v, i) => [v, i])), yi = new Map(Y.map((v, i) => [v, i]));
+  for (const q of quads) 面.set(xi.get(q.x0) + ',' + yi.get(q.y0), q);
+  const 探す = (A, v) => { let lo = 0, hi = A.length - 2; if (hi < 0) return 0;
+    if (v <= A[0]) return 0; if (v >= A[A.length - 1]) return hi;
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (A[m] <= v) lo = m; else hi = m - 1; } return lo; };
+  const 面at = (x, y) => 面.get(探す(X, x) + ',' + 探す(Y, y)) || null;
+  return { X, Y, 面at };
+}
+function _terrainBilinear(q, x, y, k0, k1, k2, k3) {
+  const w = (q.x1 - q.x0) || 1, h = (q.y3 - q.y0) || 1;
+  const u = Math.max(0, Math.min(1, (x - q.x0) / w)), v = Math.max(0, Math.min(1, (y - q.y0) / h));
+  return q[k0] * (1 - u) * (1 - v) + q[k1] * u * (1 - v) + q[k2] * u * v + q[k3] * (1 - u) * v;
+}
+function _terrainPtInPoly(P, x, y) { let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j];
+    if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; }
+// 辺 A→B を網目の線（X・Y の区切り）との交点で区切った点の列（t の昇順・両端を含む）
+function _terrainCutEdge(A, B, X, Y) {
+  const ts = [0, 1], dx = B.x - A.x, dy = B.y - A.y;
+  if (Math.abs(dx) > 1e-9) for (const x of X) { const t = (x - A.x) / dx; if (t > 1e-9 && t < 1 - 1e-9) ts.push(t); }
+  if (Math.abs(dy) > 1e-9) for (const y of Y) { const t = (y - A.y) / dy; if (t > 1e-9 && t < 1 - 1e-9) ts.push(t); }
+  ts.sort((a, b) => a - b);
+  const out = [];
+  for (const t of ts) if (!out.length || t - out[out.length - 1] > 1e-9) out.push(t);
+  return out.map(t => ({ x: A.x + dx * t, y: A.y + dy * t }));
+}
+// 小さな多角形を三角形に割る（耳を切る。割れなければ扇形）
+function _terrainTriangulate(P) {
+  const n = P.length; if (n < 3) return [];
+  let a2 = 0; for (let i = 0; i < n; i++) { const p = P[i], q = P[(i + 1) % n]; a2 += p.x * q.y - q.x * p.y; }
+  const 向 = a2 >= 0 ? 1 : -1, idx = P.map((_, i) => i), tri = [];
+  const 外積 = (a, b, c) => ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) * 向;
+  const 中 = (p, a, b, c) => 外積(a, b, p) > 1e-9 && 外積(b, c, p) > 1e-9 && 外積(c, a, p) > 1e-9;
+  let 歩 = 0;
+  while (idx.length > 3 && 歩++ < 200) {
+    let 切った = false;
+    for (let k = 0; k < idx.length; k++) {
+      const ia = idx[(k - 1 + idx.length) % idx.length], ib = idx[k], ic = idx[(k + 1) % idx.length];
+      const a = P[ia], b = P[ib], c = P[ic];
+      const cr = 外積(a, b, c);
+      if (cr < -1e-9) continue;                       // へこんだ角は耳でない
+      if (cr <= 1e-9) { idx.splice(k, 1); 切った = true; break; }   // 一直線（面積0）は点を落とすだけ
+      if (idx.some(j => j !== ia && j !== ib && j !== ic && 中(P[j], a, b, c))) continue;
+      tri.push([a, b, c]); idx.splice(k, 1); 切った = true; break;
+    }
+    if (!切った) break;
+  }
+  if (idx.length === 3) tri.push([P[idx[0]], P[idx[1]], P[idx[2]]]);
+  else if (idx.length > 3) for (let k = 1; k + 1 < idx.length; k++) tri.push([P[idx[0]], P[idx[k]], P[idx[k + 1]]]);
+  return tri;
+}
+// ① 網目の面を範囲の形で切る。戻り: { quads, 切った（形の線ぴったりに切った面の数）, 落とした（形の外の面の数）}
+function terrainClipQuadsToPoly(quads, poly) {
+  if (!Array.isArray(quads) || !Array.isArray(poly) || poly.length < 3) return { quads, 切った: 0, 落とした: 0 };
+  const { X, Y, 面at } = _terrainGrid(quads);
+  // 形の辺が通る面（境目の面）を集める
+  const 境 = new Set();
+  for (let i = 0; i < poly.length; i++) {
+    const A = poly[i], B = poly[(i + 1) % poly.length];
+    const 点 = _terrainCutEdge(A, B, X, Y);
+    for (let k = 1; k < 点.length; k++) { const q = 面at((点[k - 1].x + 点[k].x) / 2, (点[k - 1].y + 点[k].y) / 2); if (q) 境.add(q); }
+  }
+  const out = []; let 切った = 0, 落とした = 0;
+  for (const q of quads) {
+    if (!境.has(q)) {   // 形の辺が通らない面は、まるごと中かまるごと外
+      if (_terrainPtInPoly(poly, (q.x0 + q.x1) / 2, (q.y0 + q.y3) / 2)) out.push(q); else 落とした++;
+      continue;
+    }
+    // 形（多角形）を面の四角で切る（Sutherland–Hodgman。切る側は四角＝凸なので形がへこんでいても面積は正しい）
+    let R = poly.map(p => ({ x: p.x, y: p.y }));
+    const 切る = (内, 交) => { const o = []; for (let i = 0; i < R.length; i++) { const a = R[i], b = R[(i + 1) % R.length];
+      const ai = 内(a), bi = 内(b); if (ai) o.push(a); if (ai !== bi) o.push(交(a, b)); } R = o; };
+    const 交x = (x) => (a, b) => ({ x, y: a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) });
+    const 交y = (y) => (a, b) => ({ x: a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y), y });
+    切る(p => p.x >= q.x0, 交x(q.x0)); if (R.length) 切る(p => p.x <= q.x1, 交x(q.x1));
+    if (R.length) 切る(p => p.y >= q.y0, 交y(q.y0)); if (R.length) 切る(p => p.y <= q.y3, 交y(q.y3));
+    if (R.length < 3) { 落とした++; continue; }
+    const zc = (q.z0 + q.z1 + q.z2 + q.z3) / 4;
+    const 点 = (p) => ({ x: p.x, y: p.y, z: _terrainBilinear(q, p.x, p.y, 'z0', 'z1', 'z2', 'z3'),
+      明: (q.明0 != null) ? _terrainBilinear(q, p.x, p.y, '明0', '明1', '明2', '明3') : q.明るさ });
+    let n = 0;
+    for (let [a, b, c] of _terrainTriangulate(R)) {
+      // 回り方は元の面（左上→右上→右下→左下）と同じにそろえる
+      if ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) < 0) { const t = b; b = c; c = t; }
+      const A = 点(a), B = 点(b), C = 点(c);
+      out.push({ x0: A.x, y0: A.y, z0: A.z, x1: B.x, y1: B.y, z1: B.z, x2: C.x, y2: C.y, z2: C.z, x3: C.x, y3: C.y, z3: C.z,
+        t: q.t, 明るさ: q.明るさ, 明0: A.明, 明1: B.明, 明2: C.明, 明3: C.明, zc, 切った面: true });
+      n++;
+    }
+    if (n) 切った++; else 落とした++;
+  }
+  return { quads: out, 切った, 落とした };
+}
+// ② 範囲の形の辺に沿った崖の壁（形は図面座標の点の列。四角い範囲なら外周の4隅を渡す）。
+//   quads は切る前の網目の面。底＝壁の下端の高さ（グリッドpx）。戻り: 壁の面 [{ x0..z3, nx, ny, 壁: true }]（nx,ny＝外向き）
+function terrainWallsAlongPoly(quads, poly, 底 = 0) {
+  if (!Array.isArray(quads) || !quads.length || !Array.isArray(poly) || poly.length < 3) return [];
+  const { X, Y, 面at } = _terrainGrid(quads);
+  const out = [];
+  for (let i = 0; i < poly.length; i++) {
+    const A = poly[i], B = poly[(i + 1) % poly.length];
+    const dx = B.x - A.x, dy = B.y - A.y, len = Math.hypot(dx, dy); if (len < 1e-9) continue;
+    // 外向き: 辺の右手か左手のうち、少し出た点が形の外になる方
+    let nx = dy / len, ny = -dx / len;
+    const mx = (A.x + B.x) / 2, my = (A.y + B.y) / 2, e = Math.max(1e-3, len * 1e-4);
+    if (_terrainPtInPoly(poly, mx + nx * e, my + ny * e)) { nx = -nx; ny = -ny; }
+    const 点 = _terrainCutEdge(A, B, X, Y);
+    for (let k = 1; k < 点.length; k++) {
+      const p = 点[k - 1], r = 点[k];
+      const q = 面at((p.x + r.x) / 2, (p.y + r.y) / 2); if (!q) continue;
+      const zp = _terrainBilinear(q, p.x, p.y, 'z0', 'z1', 'z2', 'z3'), zr = _terrainBilinear(q, r.x, r.y, 'z0', 'z1', 'z2', 'z3');
+      out.push({ x0: p.x, y0: p.y, z0: zp, x1: r.x, y1: r.y, z1: zr, x2: r.x, y2: r.y, z2: Math.min(底, zr), x3: p.x, y3: p.y, z3: Math.min(底, zp),
+        nx, ny, 壁: true });
+    }
+  }
+  return out;
+}
+// 壁の色（外向きが光の方を向くほど明るい）。WebGL と SVG が同じこれを使う
+function terrainWallColor(q) {
+  const lx = LIGHT[0], ly = LIGHT[1], l = Math.hypot(lx, ly) || 1;
+  const d = Math.max(0, ((q.nx || 0) * lx + (q.ny || 0) * ly) / l);
+  const f = 0.68 + 0.32 * d;
+  return [Math.round(140 * f), Math.round(130 * f), Math.round(115 * f)];
+}
+
 function terrainColor(t) {
   if (t < 0.33) {
     const s = t / 0.33;

@@ -1024,7 +1024,15 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
     if (!入.length) { if (分離帯I.length) _候補.push({ f, P, 穴P, 箱 }); continue; }
     const 線ら = [...new Set(入.map(q => q.i))];
     const r = 漏れの判定(f, P, 穴P, 箱, _自分の線で ? new Set(線ら) : null);
-    if (!r.ok) { 数(r.理由); if (o.記録) o.記録.push({ 理由: r.理由, 輪: P, 遠: r.遠, 全: r.全, 遠点: r.遠点, 線: 線ら }); continue; }
+    if (!r.ok) {
+      // 【隙間と判定された面でも、分離帯に接していれば分離帯の向こう側の中心線でも測り直す・2026-11-29 ユーザー指摘「上の縦に走っている幹線道路が無いよな」】
+      //   分離帯で本線の面が左右に分かれると、中心線の無い側の車線の面に、そこを横切る別の道路（本線の下をくぐるトンネル）の中心線だけが入る。
+      //   その線から測ると車線の大半が「遠い」ので隙間と判定されて抜けていた。道路は和（どれかの判定が道路なら道路）で塗る。
+      //   旗 globalThis.__GSI_ROAD_MEDIAN_RETRY = false で測り直さない（その車線が抜ける）＝陽性対照。
+      if (r.理由 === '道路と道路の隙間' && 分離帯I.length
+        && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_MEDIAN_RETRY === false)) { _候補.push({ f, P, 穴P, 箱, 線ら }); continue; }
+      数(r.理由); if (o.記録) o.記録.push({ 理由: r.理由, 輪: P, 遠: r.遠, 全: r.全, 遠点: r.遠点, 線: 線ら }); continue;
+    }
     _採る(f, P, 穴P, 線ら);
   }
   // 【分離帯の向こう側の車線・2026-11-29】地理院の中心線は分離帯のある道路でも1本で、分離帯の片側を通ることがある。
@@ -1034,13 +1042,17 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
     const 接する = (P) => { const ks = new Set(); 分離帯I.forEach((I, k) => { if (P.some(q => 島の上1(I, q))) ks.add(k); }); return ks; };
     const 採の接 = 採.map(a => 接する(a.元));
     for (const c of _候補) {
-      const ks = 接する(c.P); if (!ks.size) continue;
-      const 線ら = new Set();
-      採.forEach((a, j) => { for (const k of ks) if (採の接[j].has(k)) { for (const i of a.線) 線ら.add(i); break; } });
-      if (!線ら.size) continue;
+      const 自分 = c.線ら || [];   // 隙間と判定された面は自分の中心線を持つ（無ければ中心線の無い車線）
+      const 落とす = (理由, r) => { 数(理由); if (o.記録) o.記録.push({ 理由, 輪: c.P, 遠: r && r.遠, 全: r && r.全, 線: 自分 }); };
+      const ks = 接する(c.P); if (!ks.size) { if (自分.length) 落とす('道路と道路の隙間'); continue; }
+      const 線ら = new Set(自分);
+      let 向こう = 0;
+      採.forEach((a, j) => { for (const k of ks) if (採の接[j].has(k)) { for (const i of a.線) { if (!線ら.has(i)) 向こう++; 線ら.add(i); } break; } });
+      if (!向こう && !自分.length) continue;
+      if (!向こう) { 落とす('道路と道路の隙間'); continue; }
       const r = 漏れの判定(c.f, c.P, c.穴P, c.箱, 線ら);
-      if (!r.ok) { 数('分離帯の向こう側（' + r.理由 + '）'); if (o.記録) o.記録.push({ 理由: '分離帯の向こう側（' + r.理由 + '）', 輪: c.P, 遠: r.遠, 全: r.全 }); continue; }
-      if (_採る(c.f, c.P, c.穴P, [])) 数('分離帯の向こう側の車線');
+      if (!r.ok) { 落とす(自分.length ? r.理由 : '分離帯の向こう側（' + r.理由 + '）', r); continue; }
+      if (_採る(c.f, c.P, c.穴P, 自分)) 数('分離帯の向こう側の車線');
     }
   }
   // 【島か、道路の輪郭か・2026-11-28】閉じた縁の線には「島」と「道路そのものを輪郭で描いたもの」がある（どちらも中に縁の線が無い）。
