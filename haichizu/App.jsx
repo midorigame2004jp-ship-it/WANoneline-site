@@ -16407,9 +16407,21 @@ window.App = function App() {
     const _M = makeProjMatrix(c5[0], c5[1], c5[2], c5[3], c5[4], { cw, ch, zMul: _zk * (_mpp || 1) });
     const sc = Math.min(cw / CAB_W, ch / CAB_H);
     const dpr = window.devicePixelRatio || 1;
+    // 【何も変わっていなければ描き直さない・2026-11-30 ユーザー指示「もっと高速化できるなら高速化しろ」】
+    //   窓を押す・動かすたびに App が作り直され、そのたびに3次元図の建物（約2万面）を同じカメラ・同じ形のまま描き直していた
+    //   （窓を1回押すと2〜4回。検査環境では1回押すだけで主スレッド約0.5秒・利用者の GPU でも毎回 全部の面を塗り直す）。
+    //   カメラ・形の版・並び・画面の大きさが前に描いたときと同じなら描かない（WebGL は描かなければ前の絵がそのまま出ている）。
+    //   旗 window.__CAB_GL_SKIP_SAME = false で従来（毎回描く）
+    const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ].join('|');
+    if (!並べた && cv._描いた && G.最後の鍵 === _鍵 && !(typeof window !== 'undefined' && window.__CAB_GL_SKIP_SAME === false)) {
+      if (typeof window !== 'undefined') window.__cabGLSkipped = (window.__cabGLSkipped || 0) + 1;
+      return true;
+    }
     // 自己診断の切り分け用（製品は立てない）: 建物を GPU で描く仕事そのものを止める
     const 三角 = (typeof window !== 'undefined' && window.__PROBE_SKIP_SOLIDS_GL === true) ? 0 : solidsGLDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc);
+    G.最後の鍵 = _鍵;
     cv._描いた = true;
+    if (typeof window !== 'undefined') window.__cabGLDrawn = (window.__cabGLDrawn || 0) + 1;
     _sglInfo({ 失敗: null, 面: D.面, 描く面: D.描く面, 頂点: D.頂点, 番号: 三角, 送った: !!G.送った, 並べた, 内訳: D.内訳,
       並べ直し: ((window.__cabSolidsGLInfo || {}).並べ直し || 0) + (並べた ? 1 : 0), ms: +(performance.now() - t0).toFixed(1) });
     return true;
@@ -16434,6 +16446,19 @@ window.App = function App() {
     }
     if (gcv && gcv._描いた) { solidsGLClear(solidsGLRef.current); gcv._描いた = false; }
     const t0 = performance.now();
+    // 【何も変わっていなければ描き直さない・2026-11-30】（WebGL と同じ。旗 __CAB_GL_SKIP_SAME = false で従来）
+    {
+      const cab0 = cabRef.current, r0 = cab0 && cab0.getBoundingClientRect(), c50 = _camNow();
+      const 鍵 = r0 ? [c50.join(','), r0.width, r0.height, window.devicePixelRatio || 1, _cabLookSig()].join('|') : null;
+      const 立体ら0 = [solids, csgSolids, sketchSolids, previewSolids];
+      if (鍵 && cv._描いた && cv._鍵 === 鍵 && cv._立体ら && cv._立体ら.every((a, k) => a === 立体ら0[k])
+          && !(typeof window !== 'undefined' && window.__CAB_GL_SKIP_SAME === false)) {
+        if (typeof window !== 'undefined') window.__cabGLSkipped = (window.__cabGLSkipped || 0) + 1;
+        return;
+      }
+      cv._鍵 = 鍵; cv._立体ら = 立体ら0;
+      if (typeof window !== 'undefined') window.__cabGLDrawn = (window.__cabGLDrawn || 0) + 1;
+    }
     const b = _cabCanvasBegin(cv); if (!b) return;
     const ctx = b.ctx;
     const c5 = _camNow();

@@ -238,12 +238,87 @@ function _cesiumStartOwnLoop(viewer, el, mode) {
   // (a) の例外も外へ出す。出さないと renderError だけ発火して受け口（catch）に来ない
   try { viewer.scene.rethrowRenderErrors = true; } catch (_) {}
   viewer._ownLoop = true; viewer._ownLoopPaused = false;
-  let 連続 = 0, 休み = 0;
+  let 連続 = 0, 休みまで = 0;   // 続けて落ちたときに描かずに待つ（時刻で持つ。寝ている間もコマ数で数えると待ちが延びる）
+  // 【窓が見えていない間は回さない・2026-11-30 ユーザー指示「もっと高速化できるなら高速化しろ」】
+  //   この繰り返しは毎コマ 大きさの確認と描画（何も変わっていなくても時計を進め、entity を見直す）を呼ぶので、
+  //   窓を最小化していても・タブが裏に回っていても、毎秒60回 動いていた（実測）。
+  //   窓が画面に出ていない（交わる面積が0）・タブが隠れている間は何もしない。見えたら描き直しを頼む。
+  //   旗 window.__CESIUM_PAUSE_HIDDEN = false で従来（いつも回す）
+  let 見える = true, 隠れていた = false;
+  const _隠れたら休む = !(typeof window !== 'undefined' && window.__CESIUM_PAUSE_HIDDEN === false);
+  if (_隠れたら休む && el && typeof IntersectionObserver === 'function') {
+    try {
+      const io = new IntersectionObserver((es) => { for (const e of es) {
+        const 前 = 見える; 見える = !!(e.isIntersecting && e.intersectionRect.width > 0 && e.intersectionRect.height > 0);
+        if (!前 && 見える) { try { if (!viewer.isDestroyed()) viewer.scene.requestRender(); } catch (_) {} if (viewer._ownLoopWake) viewer._ownLoopWake(); } } });
+      io.observe(el); viewer._ownLoopIO = io;
+    } catch (_) {}
+  }
+  // 【何も起きていない間は間引く・2026-11-30】描かないコマでも viewer.render() は時計を進め、地図上の印（entity）を全部見直す
+  //   （建物約2,500件の図で1回約5ms・毎秒60回＝何もしていないのに主スレッドの約3割。実測）。
+  //   毎コマ回すのは: 窓の上で触っている間（押している・動かして1.5秒以内）／描き直しを頼まれた（requestRender）／
+  //   地図の読み込み中／カメラの移動（flyTo 等）の途中。それ以外は 0.25 秒に1回だけ回す（取りこぼしても遅れて追いつく）。
+  //   旗 window.__CESIUM_IDLE_SKIP = false で従来（毎コマ回す）
+  //   さらに、直前のコマで本当に描いた（カメラの惰性・entity の更新・印の点滅など、何かが変わっていた）なら 0.3 秒は毎コマ回す
+  //   （描くものがある間は毎コマ・描くものが無くなったら間引く＝触っていない間に始まった変化も止まらずに最後まで描く）。
+  let 触った = 0, 押している = false, 前に回した = 0, 最後に描いた = 0;
+  // 【回さない間はコマを頼まずに寝る・2026-11-30】間引いても毎コマ「次のコマ」を頼んでいると、ブラウザは
+  //   何も変わっていなくても毎秒60回 画面の合成（BeginMainFrame→Commit）を回す（実測: 何もしない5秒で主スレッド約1.5秒）。
+  //   間引く間・隠れている間はタイマーで寝て、触った・描き直しを頼まれた・見えた・タブが戻った瞬間に起きる。
+  //   旗 window.__CESIUM_IDLE_SLEEP = false で従来（毎コマ頼む）
+  const _寝てよい = !(typeof window !== 'undefined' && window.__CESIUM_IDLE_SLEEP === false);
+  let 寝かせ = null;
+  const _次 = () => { viewer._ownLoopRaf = requestAnimationFrame(tick); };
+  const _寝る = (ms) => {
+    if (typeof window !== 'undefined') { const st = window.__cesiumLoopStat || (window.__cesiumLoopStat = {}); const m = st[mode || '?'] || (st[mode || '?'] = { 回: 0, ms: 0, 描: 0 }); m.寝 = (m.寝 || 0) + 1; }
+    寝かせ = setTimeout(() => { 寝かせ = null; if (viewer && !viewer.isDestroyed() && viewer._ownLoop) tick(); }, Math.max(16, ms));
+  };
+  const 起こす = () => { if (寝かせ == null || !viewer || viewer.isDestroyed() || !viewer._ownLoop) return; clearTimeout(寝かせ); 寝かせ = null; _次(); };
+  viewer._ownLoopWake = 起こす;
+  if (_寝てよい) {
+    try { const sc = viewer.scene, 元 = sc.requestRender;
+      sc.requestRender = function () { const r = 元.apply(this, arguments); 起こす(); return r; }; } catch (_) {}
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden) 起こす(); });
+  }
+  if (el) {
+    const 触る = () => { 触った = performance.now(); 起こす(); };
+    el.addEventListener('pointerdown', (e) => { 押している = true; 触る(); }, true);
+    el.addEventListener('pointermove', 触る, { passive: true, capture: true });
+    el.addEventListener('wheel', 触る, { passive: true, capture: true });
+    if (typeof window !== 'undefined') window.addEventListener('pointerup', () => { if (押している) { 押している = false; 触る(); } }, true);
+  }
+  const _忙しい = () => {
+    const sc = viewer.scene; if (!sc) return true;
+    if (押している || performance.now() - 触った < 1500) return true;
+    if (sc._renderRequested) return true;
+    if (sc.globe && sc.globe.show && sc.globe.tilesLoaded === false) return true;
+    if (sc._tweens && sc._tweens.length) return true;
+    if (performance.now() - 最後に描いた < 300) return true;
+    return false;
+  };
   const tick = () => {
-    if (!viewer || viewer.isDestroyed()) return;
-    viewer._ownLoopRaf = requestAnimationFrame(tick);
-    if (viewer._ownLoopPaused || viewer._unavailable3d) return;
-    if (休み > 0) { 休み--; return; }
+    if (!viewer || viewer.isDestroyed()) { if (viewer && viewer._ownLoopIO) { try { viewer._ownLoopIO.disconnect(); } catch (_) {} viewer._ownLoopIO = null; } if (寝かせ != null) { clearTimeout(寝かせ); 寝かせ = null; } return; }
+    if (!viewer._ownLoop) return;
+    if (viewer._ownLoopPaused || viewer._unavailable3d) { _次(); return; }
+    // 窓を最小化すると地図の大きさが 0 になるだけで、画面との交わりの知らせ（IntersectionObserver）は来ない
+    //   （大きさ 0 の物は「交わっている」のまま変わらない・実測）。大きさ 0 も隠れている扱いにする。
+    //   大きさは viewer.resize() が毎コマ読んでいる値と同じ（読む手間は増えない）。
+    const _大きさ0 = !!el && (el.clientWidth === 0 || el.clientHeight === 0);
+    if (_隠れたら休む && (!見える || _大きさ0 || (typeof document !== 'undefined' && document.hidden))) {
+      if (typeof window !== 'undefined') { const st = window.__cesiumLoopStat || (window.__cesiumLoopStat = {}); const m = st[mode || '?'] || (st[mode || '?'] = { 回: 0, ms: 0, 描: 0 }); m.休 = (m.休 || 0) + 1; }
+      隠れていた = true;
+      if (_寝てよい) _寝る(250); else _次();
+      return;
+    }
+    if (隠れていた) { 隠れていた = false; try { viewer.scene.requestRender(); } catch (_) {} }
+    if (!(typeof window !== 'undefined' && window.__CESIUM_IDLE_SKIP === false) && !_忙しい() && performance.now() - 前に回した < 250) {
+      if (typeof window !== 'undefined') { const st = window.__cesiumLoopStat || (window.__cesiumLoopStat = {}); const m = st[mode || '?'] || (st[mode || '?'] = { 回: 0, ms: 0, 描: 0 }); m.間引き = (m.間引き || 0) + 1; }
+      if (_寝てよい) _寝る(250 - (performance.now() - 前に回した)); else _次();
+      return;
+    }
+    前に回した = performance.now();
+    _次();
+    if (performance.now() < 休みまで) return;
     try {
       // 観測（速度表示 __perfHud() の「Cesium」の行・2026-11-28）: 1コマに使った時間と、本当に描いた回数
       const _t0 = performance.now();
@@ -252,13 +327,14 @@ function _cesiumStartOwnLoop(viewer, el, mode) {
       if (typeof window !== 'undefined') { const st = window.__cesiumLoopStat || (window.__cesiumLoopStat = {});
         const m = st[mode || '?'] || (st[mode || '?'] = { 回: 0, ms: 0, 描: 0 });
         m.回++; m.ms += performance.now() - _t0; if (_fs && _fs.frameNumber !== _fn0) m.描++; }
+      if (_fs && _fs.frameNumber !== _fn0) 最後に描いた = performance.now();
       if (連続) { 連続 = 0; _cesiumHideNote(el); }
     } catch (e) {
       const 情報 = _cesiumNoteError(e, '描画', mode);
       連続++;
       // 【続けて落ちるなら間を空ける】毎フレーム投げ続けると操作まで重くなる。
       //   ただし長すぎると「地図が戻らない」に見えるので最大3秒（直ればすぐ元の速さに戻る）
-      休み = Math.min(180, 20 * 連続);
+      休みまで = performance.now() + Math.min(3000, 333 * 連続);   // 従来の「20コマ×回数・最大180コマ」と同じ長さ
       viewer._ownLoopErrCount = 連続;
       // 【2回目から知らせる】1回きりは初期化時の一時エラー（0×0キャンバス）で起きるので黙る。
       //   続くようなら黙っていても「地図が固まった」としか見えない
@@ -306,7 +382,7 @@ function _cesiumRemoveBldExtra(v, e) {
 function _cesiumStopOwnLoop(viewer) {
   if (!viewer || !viewer._ownLoop) return;
   try { cancelAnimationFrame(viewer._ownLoopRaf); } catch (_) {}
-  viewer._ownLoop = false;
+  viewer._ownLoop = false;   // 寝ているタイマーは、起きたときに _ownLoop を見て何もしない
 }
 
 // ===== CesiumMapコンポーネント =====
