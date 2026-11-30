@@ -10404,6 +10404,31 @@ window.App = function App() {
     }
     return 決;
   }, []);
+  // ══ 向きで結果が変わる面だけを決め直す・2026-11-30 ユーザー報告「回転は回している間も少し重い」══
+  // 【発生源（実測・建物約2,500件・WebGL）】回している間は1コマごとに約2万面すべてに _cabSolidsPlan を呼び、
+  //   面ごとに明るさ（向きだけで決まる＝カメラに関係ない）を計算して新しい入れ物を作っていた（決め 約14ms＋使い捨ての後片付け）。
+  // 【直し方】_cabSolidsPlan が「飛ばす・円柱に束ねる」をカメラで決めるのは、CSG の立体・円柱の側面・（裏面を落とす旗のときの）なめらかな立体だけ。
+  //   それ以外の面はいつも「描く・明るさは面の向きだけ」なので決め直さない。向きで変わる面だけを同じ順で _cabSolidsPlan に渡す
+  //   （円柱の束ね方は同じ立体の側面だけを見る・CSG の裏面は frontSign だけを見る＝渡す順が同じなら結果は同じ）。
+  //   旗 window.__CAB_PLAN_FAST = false で従来（全部の面を毎回決める）
+  const _cabSmoothMemo = useRef(new WeakMap()).current;
+  const _cabSmooth = (sd) => { let v = _cabSmoothMemo.get(sd); if (v === undefined) { v = !!(typeof bcIsSmoothSolid === 'function' && bcIsSmoothSolid(sd)); _cabSmoothMemo.set(sd, v); } return v; };
+  const _cabPlanFastOn = () => !(typeof window !== 'undefined' && window.__CAB_PLAN_FAST === false);
+  const _cabPlanVaries = (it, 束ねる, 裏落とし) => { const sd = it.solid;
+    if (sd._csg) return true;
+    if (束ねる && sd._circle && it.face.type !== 'top' && it.face.type !== 'bottom') return true;
+    if (裏落とし && !sd._preview && _cabSmooth(sd)) return true;
+    return false; };
+  // 返すのは _cabSolidsPlan と同じ「get(面) → 決め」（向きで変わらない面は呼ばれたときに作る）と、向きで変わるかの判定
+  const _cabSolidsPlanFast = (allFaces, frontSign, solidSign) => {
+    if (!_cabPlanFastOn()) { const M = _cabSolidsPlan(allFaces, frontSign, solidSign); return { get: (it) => M.get(it), 変わる: () => true }; }
+    const 束ねる = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
+    const 裏落とし = (typeof window !== 'undefined' && window.__CAB_BACKFACE_CULL === true);
+    const 変わる = (it) => _cabPlanVaries(it, 束ねる, 裏落とし);
+    const 可変 = []; for (const it of allFaces) if (変わる(it)) 可変.push(it);
+    const M = 可変.length ? _cabSolidsPlan(可変, frontSign, solidSign) : new Map();
+    return { get: (it) => M.get(it) || (変わる(it) ? undefined : { 面: _cabFaceBright(it.face.normal) }), 変わる, 決め: M };
+  };
   // ── 地形の面を canvas に描く（2026-11-23）──
   // 色ごとにまとめて塗る＝ fillStyle の変更回数を段の数に抑える。形・色・順序は SVG 版と同じ。
   // 半透明は canvas 要素の CSS opacity（ここでは globalAlpha を使わない）。
@@ -16114,21 +16139,27 @@ window.App = function App() {
     for (const L of [solids, csgSolids, sketchSolids, previewSolids]) for (const sd of (L || [])) if (sd && sd._csg && _bldPartHot({ kind: 'body', id: sd.id })) a.push(sd.id);
     return a.join(','); };
   // マウスの下の面を探す面の列（カメラ・立体・見た目の決めが同じ間は使い回す）
+  //   【2026-11-30 ユーザー報告「回転・ドラッグの始まりにほんの少し固まる」】格子の索引を作るのをやめ、手前から順に外接矩形→多角形で探す
+  //   （作る手間が建物約2,500件で約26ms → 0。探すのは手前から当たった所で止まるので1回1ms未満）。描く・束ねるの決めも向きで変わる面だけ
+  const _cabPickKey = () => [_cabCamKey(), _cabLookSig()];
+  const _cabPickListFresh = () => { const L0 = cabPickListRef.current; if (!L0) return false;
+    const [camKey, 印] = _cabPickKey(); const 立体ら = [solids, csgSolids, sketchSolids, previewSolids];
+    return L0.camKey === camKey && L0.lookSig === 印 && L0.立体ら.every((a, k) => a === 立体ら[k]); };
   const _cabPickList = () => {
-    const camKey = _cabCamKey();
+    if (_cabPickListFresh()) return cabPickListRef.current;
+    const [camKey, 印] = _cabPickKey();
     const 立体ら = [solids, csgSolids, sketchSolids, previewSolids];
-    const L0 = cabPickListRef.current;
-    const 印 = _cabLookSig();
-    if (L0 && L0.camKey === camKey && L0.lookSig === 印 && L0.立体ら.every((a, k) => a === 立体ら[k])) return L0;
+    const t0 = performance.now();
     const 全 = [...(solids || []), ...((csgSolids && csgSolids.length) ? csgSolids : []), ...(sketchSolids || []), ...(previewSolids || [])];
     const { allFaces, frontSign, solidSign } = _cabFaceList(全);
-    const plan = _cabSolidsPlan(allFaces, frontSign, solidSign);
+    const plan = _cabSolidsPlanFast(allFaces, frontSign, solidSign);
     // 当たりの形: 描く面（円柱の側面は束ねた代表の面に、側面ぜんぶの形をつける）。後ろの番号ほど手前
     const 当 = [], byKey = new Map();
     allFaces.forEach((it, i) => {
-      const d = plan.get(it); if (!d || d.飛ばす) return;
+      let P;
+      if (plan.変わる(it)) { const d = plan.get(it); if (!d || d.飛ばす) return; P = d.円柱 ? d.円柱.flatMap(t => t.面ら.map(q => q.projected)) : [it.projected]; }
+      else P = [it.projected];
       byKey.set(it.solid.id + '|' + it.face.id, it);
-      const P = d.円柱 ? d.円柱.flatMap(t => t.面ら.map(q => q.projected)) : [it.projected];
       for (const p of P) {
         if (!p || p.length < 3) continue;
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -16136,11 +16167,9 @@ window.App = function App() {
         当.push({ i, it, p, x0, y0, x1, y1 });
       }
     });
-    const C = 40, 格子 = new Map();
-    for (const e of 当) for (let gx = Math.floor(e.x0 / C); gx <= Math.floor(e.x1 / C); gx++) for (let gy = Math.floor(e.y0 / C); gy <= Math.floor(e.y1 / C); gy++) {
-      const k = gx + ',' + gy; let a = 格子.get(k); if (!a) 格子.set(k, a = []); a.push(e); }
-    const L = { camKey, 立体ら, lookSig: 印, allFaces, frontSign, solidSign, plan, byKey, 格子, C };
+    const L = { camKey, 立体ら, lookSig: 印, allFaces, frontSign, solidSign, plan, byKey, 当 };
     cabPickListRef.current = L;
+    if (typeof window !== 'undefined') window.__cabPickListMs = +(performance.now() - t0).toFixed(1);
     return L;
   };
   // 画面の座標 → 3次元図の座標（viewBox 0 0 CAB_W CAB_H・xMidYMid meet。_drawSolidsGL の sc と同じ）
@@ -16151,19 +16180,22 @@ window.App = function App() {
     return { x: (cx - r.left - (r.width - CAB_W * sc) / 2) / sc, y: (cy - r.top - (r.height - CAB_H * sc) / 2) / sc };
   };
   // その点のいちばん手前の面（入力を受けない面は通り抜ける＝SVG の pointer-events:none と同じ）
-  const _cabPickAt = (clientX, clientY) => {
+  //   新しいときだけ探す（onlyFresh）: 面の列が古ければ作らずに null（押した瞬間・マウスを動かした瞬間に約0.05秒止めない）
+  //   旗 window.__CAB_PICK_LAZY = false で従来（押した瞬間・マウスを動かした瞬間にも面の列を作る）
+  const _cabPickLazyOn = () => !(typeof window !== 'undefined' && window.__CAB_PICK_LAZY === false);
+  const _cabPickAt = (clientX, clientY, onlyFresh) => {
     const q = _cabClientToCab(clientX, clientY); if (!q) return null;
+    if (onlyFresh && _cabPickLazyOn() && !_cabPickListFresh()) return null;
     const L = _cabPickList();
-    const a = L.格子.get(Math.floor(q.x / L.C) + ',' + Math.floor(q.y / L.C)); if (!a) return null;
-    let 勝 = null;
-    for (const e of a) {
+    const A = L.当;
+    for (let k = A.length - 1; k >= 0; k--) {   // 手前から
+      const e = A[k];
       if (q.x < e.x0 || q.x > e.x1 || q.y < e.y0 || q.y > e.y1) continue;
-      if (勝 && e.i <= 勝.i) continue;
       if (_面が入力を受けるか(e.it.solid) === 'none') continue;
       if (!_ptInPoly(e.p, q.x, q.y)) continue;
-      勝 = e;
+      return { key: e.it.solid.id + '|' + e.it.face.id, cam: L.camKey };
     }
-    return 勝 ? { key: 勝.it.solid.id + '|' + 勝.it.face.id, cam: L.camKey } : null;
+    return null;
   };
   const _cabSetPick = (v) => {
     const cur = cabPickStore.get();
@@ -16173,15 +16205,27 @@ window.App = function App() {
   };
   // 文書に付けた見張りは最初の1回しか作らないので、探す関数は毎回の最新を ref で渡す（古い立体の列で探さない）
   const _cabPickAtRef = useRef(null); _cabPickAtRef.current = _cabPickAt;
+  const _cabPickListFreshRef = useRef(null); _cabPickListFreshRef.current = _cabPickListFresh;
+  const _cabPickListRef2 = useRef(null); _cabPickListRef2.current = _cabPickList;
   useEffect(() => {
-    const _cabPickAt = (x, y) => _cabPickAtRef.current(x, y);
+    const _cabPickAt = (x, y, f) => _cabPickAtRef.current(x, y, f);
+    // 【面の列が古いときは、マウスが止まってから作る・2026-11-30】動かし始めの手の動きで作らない（約0.05秒止まっていた）
+    let 待ち = 0, 最後 = null;
+    const あとで作る = () => { clearTimeout(待ち); 待ち = setTimeout(() => {
+      if (!最後 || 最後.buttons || !_cabAlwaysGPU() || (typeof window !== 'undefined' && window.__cabMoving)) return;
+      _cabPickListRef2.current();
+      _cabSetPick(_cabPickAt(最後.x, 最後.y));
+    }, 150); };
     // 文書に付ける（3次元図の箱は後から作られることがあり、最初に付けると取りこぼす）。箱の中の操作だけを見る
     const 中 = (t) => { const el = cabRef.current; return !!(el && t && el.contains(t)); };
     const mv = (e) => {
       if (!中(e.target)) { if (cabPickStore.get().key) _cabSetPick(null); return; }
-      if (!_cabAlwaysGPU() || e.buttons) return;
+      最後 = { x: e.clientX, y: e.clientY, buttons: e.buttons };
+      if (!_cabAlwaysGPU() || e.buttons) { clearTimeout(待ち); return; }
       if (typeof window !== 'undefined' && window.__cabMoving) return;   // 動かしている間は探さない
-      _cabSetPick(_cabPickAt(e.clientX, e.clientY));
+      const pk = _cabPickAt(e.clientX, e.clientY, true);
+      if (pk || _cabPickListFreshRef.current() || (typeof window !== 'undefined' && window.__CAB_PICK_LAZY === false)) { _cabSetPick(pk); return; }
+      _cabSetPick(null); あとで作る();   // 面の列が古い: いまは探さず、止まってから
     };
     // マウスを動かさずに押した（ホイールの直後・タップ）: 面より下の物が受けたなら、面の部品を作って同じ操作を送り直す
     const 送り直す = (e) => {
@@ -16193,7 +16237,11 @@ window.App = function App() {
       const g = el.querySelector('g[data-cab-solids]'); if (!g) return;
       const 下 = t.contains(g) || !!(g.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_PRECEDING);
       if (!下) return;   // 面より上に描いた物（矢印・機器・寸法…）が受けた
-      const pk = _cabPickAt(e.clientX, e.clientY); if (!pk) return;
+      // 押した瞬間は、面の列が新しいときだけ探す（古いのを作り直すと押すたびに約0.05秒止まる）。
+      //   クリック・ダブルクリックは、押してから 5px 以上動いていたら（つかんで動かした）探さない（面の側も何もしないので）
+      if ((e.type === 'click' || e.type === 'dblclick') && !(typeof window !== 'undefined' && window.__CAB_PICK_LAZY === false)) { const d0 = cabRef._clickDown;
+        if (d0 && (Math.abs(e.clientX - d0.x) > 5 || Math.abs(e.clientY - d0.y) > 5)) return; }
+      const pk = _cabPickAt(e.clientX, e.clientY, e.type === 'mousedown'); if (!pk) return;
       _cabSetPick(pk);
       const h = document.elementFromPoint(e.clientX, e.clientY);
       const px = h && h.closest && h.closest('[data-cab-face-proxy]');
@@ -16205,12 +16253,25 @@ window.App = function App() {
     };
     document.addEventListener('mousemove', mv, { passive: true });
     for (const k of ['mousedown', 'click', 'dblclick', 'contextmenu']) document.addEventListener(k, 送り直す, true);
-    return () => { document.removeEventListener('mousemove', mv);
+    return () => { clearTimeout(待ち); document.removeEventListener('mousemove', mv);
       for (const k of ['mousedown', 'click', 'dblclick', 'contextmenu']) document.removeEventListener(k, 送り直す, true); };
   }, []);
   if (typeof window !== 'undefined') { window.__cabAlwaysGPU = () => _cabAlwaysGPU(); window.__cabPickAtClient = (x, y) => _cabPickAt(x, y);
     window.__cabPickNow = () => cabPickStore.get(); window.__cabRefEl = () => cabRef.current;
     // 検査用（製品は読まない）: いま選んでいる建物と、3次元図の矢印が指している面
+    // 検査用（製品は読まない）: いまの向きで、WebGL に渡す描く順を「速い決め方」と「従来の決め方」の両方で作って比べる
+    window.__cabGLOrderBothForCheck = () => { const D = solidsGLDataRef.current; if (!D || !D.列) return null;
+      const c5 = _camNow(); const cosA = Math.cos(c5[0]), sinA = Math.sin(c5[0]), cosE = Math.cos(c5[1]), sinE = Math.sin(c5[1]);
+      const z2 = (c5[2] || 1) * (c5[2] || 1), wx = -sinA * cosE, wy = cosA * cosE, wz = sinE;
+      for (const it of D.列) { it.depth = (it.cx * sinA + it.cy * cosA) * cosE - it.cz * sinE; it.area2 = z2 * (wx * it.Nx + wy * it.Ny + wz * it.Nz); }
+      const 作る = (速い) => { const 前 = window.__CAB_PLAN_FAST; window.__CAB_PLAN_FAST = 速い ? undefined : false;
+        const A = (速い && D.前順 ? D.前順.slice() : D.列.slice()).sort(速い ? ((a, b) => (b.depth - a.depth) || (a.i - b.i)) : ((a, b) => b.depth - a.depth));
+        const { frontSign, solidSign } = _cabFaceSigns(A); const 決 = _cabSolidsPlanFast(A, frontSign, solidSign); const o = [];
+        for (const it of A) { if (!決.変わる(it)) { o.push(it.piece); continue; } const d = 決.get(it); if (!d || d.飛ばす) continue;
+          if (d.円柱) { for (const t of d.円柱) for (const q of t.面ら) o.push(q.piece); continue; } o.push(it.piece); }
+        window.__CAB_PLAN_FAST = 前; return o; };
+      const a = 作る(true), b = 作る(false); let 違い = 0; for (let k = 0; k < Math.max(a.length, b.length); k++) if (a[k] !== b[k]) 違い++;
+      return { 速い: a.length, 従来: b.length, 違い, 円柱: (solids || []).filter(sd => sd._circle).length + ((csgSolids || []).length) }; };
     window.__cabSelForCheck = () => ({ 建物: selectedBld || null, 矢印: cab3dArrow ? { solidId: cab3dArrow.solidId || null, faceId: cab3dArrow.faceId || null } : null }); }
   // 描く物の列（面ごとの形・色）は「向き（az・el）と立体」が同じ間は使い回す。
   //   移動（パン）と拡大縮小は平行投影なので形も前後関係も変わらず、画面上で平行移動・拡大するだけ
@@ -16296,7 +16357,7 @@ window.App = function App() {
             }
           }
           pieces.push({ pts: V.map(v => ({ x: v.x, y: v.y, z: v.z || 0 })), fill, stroke, lw });
-          列.push({ face: f, solid, depth: 0, area2: 0, piece: pieces.length - 1,
+          列.push({ face: f, solid, depth: 0, area2: 0, piece: pieces.length - 1, i: 列.length,
             cx: mx - hw, cy: -(my - hh), cz: mz * _zk, Nx, Ny, Nz });
         }
       }
@@ -16319,19 +16380,26 @@ window.App = function App() {
         it.area2 = z2 * (wx * it.Nx + wy * it.Ny + wz * it.Nz);
       }
       // 奥→手前（JS の sort は安定＝同じ奥行きは元の並び順。_cabFaceList と同じ）
+      // 【前のコマの並びから並べ直す・2026-11-30】回している間は前のコマとほとんど同じ並びなので、前の並びを並べ直すと速い
+      //   （JS の sort はほぼ並んだ列に強い）。同じ奥行きは元の並び順（i）で決める＝元の列から並べたのと同じ結果
+      const _fast = _cabPlanFastOn();
       const _t1 = performance.now();
-      const allFaces = D.列.slice().sort((a, b) => b.depth - a.depth);
+      const allFaces = (_fast && D.前順 && D.前順.length === D.列.length ? D.前順 : D.列.slice())
+        .sort(_fast ? ((a, b) => (b.depth - a.depth) || (a.i - b.i)) : ((a, b) => b.depth - a.depth));
+      if (_fast) D.前順 = allFaces;
       const _t2 = performance.now();
       const { frontSign, solidSign } = _cabFaceSigns(allFaces);
-      const 決 = _cabSolidsPlan(allFaces, frontSign, solidSign);
+      const 決 = _cabSolidsPlanFast(allFaces, frontSign, solidSign);
       D.内訳 = { 並べ: +(_t2 - _t1).toFixed(1), 決め: +(performance.now() - _t2).toFixed(1) };
       const 順 = D.順 || (D.順 = new Int32Array(allFaces.length));
       let m = 0;
       for (const it of allFaces) {
+        if (!決.変わる(it)) { 順[m++] = it.piece; continue; }   // 向きで変わらない面はいつも描く
         const d = 決.get(it); if (!d || d.飛ばす) continue;
         if (d.円柱) { for (const t of d.円柱) for (const q of t.面ら) 順[m++] = q.piece; continue; }
         順[m++] = it.piece;
       }
+      D.順の長さ = m;
       solidsGLOrder(G, 順, m);
       G.並べ = D.版; D.az = c5[0]; D.el = c5[1]; D.描く面 = m;
       並べた = true;
