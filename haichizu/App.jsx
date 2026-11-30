@@ -1412,6 +1412,9 @@ window.App = function App() {
   //   同じ canvas で両立しない。一度 getContext("2d") した canvas は webgl が null になる）。
   //   いまの canvas は道路の塗り（2D）に残し、地面だけ WebGL の canvas へ移す。
   const terrainGLCanvasRef = useRef(null);
+  // 【道路・水面の塗りも WebGL（型抜き）で描く・2026-11-30】canvas は地面と別にする（合成を今までと同じ「地面の上に 0.7 で重ねる」にするため）
+  const groundPaintGLCanvasRef = useRef(null);
+  const groundPaintGLRef = useRef(null);
   const groundDrapeRef = useRef(null);      // 起伏に乗せた塗る面（道路・水面）の控え。地面・塗る面・細かさが変わったときだけ作り直す
   const groundDrapeFineRef = useRef(null);  // 同じ控えの「止まっているときの細かい地形」用（粗い方と行き来しても作り直さない・2026-11-30）
   const cabMovingNowRef = useRef(false);    // 3次元図をいま動かしているか（_useCabMoving が控える。止まっているときだけ細かい地形を描く）
@@ -6948,17 +6951,19 @@ window.App = function App() {
         ['回している間も毎コマ並べ直す（以前の既定）', 旗('__CAB_GL_SORT_THROTTLE_MS', 0)],
         ['番号の入れ物を1つにする（以前の描き方）', 旗('__CAB_GL_IDX_RING', false)],
         ['毎コマ並べ直す＋入れ物1つ（以前の描き方そのもの）', () => [...旗('__CAB_GL_SORT_THROTTLE_MS', 0)(), ...旗('__CAB_GL_IDX_RING', false)()]],
+        ['道路・水面の塗りを canvas 2D で（以前の描き方）', 旗('__GROUND_PAINT_GL', false)],
+        ['動かしている間も細かい地形（5m）で描く', 旗('__TERRAIN_FINE_WHILE_MOVING', true)],
         ['カメラの印だけ隠す（平面図・断面図）', () => [...document.querySelectorAll('[data-cam-marker]')]],
         ['平面図だけ隠す', 窓の('plan')],
         ['断面図だけ隠す', 窓の('elev')],
-        ['地面の塗り（道路・水面）の描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-canvas]')]],
+        ['地面の塗り（道路・水面）の描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-canvas],[data-ground-paint-gl]')]],
         ['地面の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-gl]')]],
         ['建物の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-cab-solids-gl],[data-cab-solids-canvas]')]],
         ['3次元図の線・文字（SVG）を隠す', () => [...cab.querySelectorAll('svg')]],
         ['ほかの窓をすべて隠す', 他の窓],
         ['建物を GPU でなく従来の描き方で', 旗('__CAB_SOLIDS_WEBGL', false)],
         ['地面を GPU でなく従来の描き方で', 旗('__TERRAIN_WEBGL', false)],
-        ['ぜんぶ隠す', () => [...cab.querySelectorAll('[data-terrain-canvas],[data-terrain-gl],[data-cab-solids-gl],[data-cab-solids-canvas],svg'), ...他の窓()]],
+        ['ぜんぶ隠す', () => [...cab.querySelectorAll('[data-terrain-canvas],[data-ground-paint-gl],[data-terrain-gl],[data-cab-solids-gl],[data-cab-solids-canvas],svg'), ...他の窓()]],
       ];
       const 結果 = [];
       try {
@@ -10626,7 +10631,11 @@ window.App = function App() {
           }
           // 止まっているときは細かい地形（上の _terrainFineStep の説明を見よ）
           let _細 = null;
-          const _細st = cabMovingNowRef.current ? null : _terrainFineStep();
+          // 【動かしている間も細かい地形で描く旗・2026-11-30 ユーザー報告「地面の高さも出ないんだったら…」】
+          //   既定は前回のご判断どおり「動かしている間は今の粗さ」。window.__TERRAIN_FINE_WHILE_MOVING = true で動かしている間も5m
+          //   （形は止まったときに作って GPU に置いたまま＝作り直しは無い。重さは GPU が描く点の数だけ）。自己診断の行で重さを比べられる
+          const _動いても細 = typeof window !== 'undefined' && window.__TERRAIN_FINE_WHILE_MOVING === true;
+          const _細st = (cabMovingNowRef.current && !_動いても細) ? null : _terrainFineStep();
           if (_細st && typeof terrainGLUploadFine === 'function') {
             const _鍵細 = [_版, _細st, TW, TH].join('|');
             let F = terrainFineRef.current;
@@ -10772,6 +10781,9 @@ window.App = function App() {
     //     頂点だけ乗せると長い直線の途中が浮く／埋もれる。
     //   旗 window.__GROUND_AREA_PAINT = false で塗らない＝陽性対照。
     let 塗数 = 0, 穴数 = 0, 切り方 = null;
+    // 塗りを GPU で描いたか（描いたら canvas 2D では塗らない）。観測用の控えも
+    let _塗りGL描いた = false, _塗りGL観測 = null;
+    const _塗りの高さ倍 = _mpp;   // canvas 2D の _地面の投影 と同じ換算（下の塊の中では _mpp が別の値で覆われるので外で控える）
     if (_塗りあり) {
       const _div = _塗りの細かさ || _terrainDiv();
       const _乗の箱 = _塗りの細かさ ? groundDrapeFineRef : groundDrapeRef;
@@ -10839,6 +10851,58 @@ window.App = function App() {
           点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0), ms: +(performance.now() - _乗t0).toFixed(0) };
         _乗の箱.current = 乗;
       }
+      // ══ GPU の型抜きで塗る・2026-11-30 ユーザー報告「うーん、重い」══
+      //   canvas 2D は毎コマ全部の点を写して塗り直す（広い範囲で約5万5千点・1コマ約50ms＝回転が重い一番の原因）。
+      //   形は地面に乗せたときに決まる（カメラに依らない）ので、GPU に1回だけ送って毎コマは行列だけにする。
+      //   仕組みは src/terrainGL.js の groundPaintGLBuild の説明（外部の道具は使わない）。
+      //   旗 window.__GROUND_PAINT_GL = false で従来（canvas 2D で毎コマ塗る）＝陽性対照。
+      //   使えないとき（WebGL・型が無い・失敗）は下の canvas 2D へ落ちる。分岐はここ1か所。
+      if (!_旗('__GROUND_PAINT_GL') && typeof groundPaintGLCreate === 'function' && typeof makeProjMatrix === 'function') {
+        try {
+          if (!groundPaintGLRef.current && groundPaintGLCanvasRef.current) {
+            groundPaintGLRef.current = groundPaintGLCreate(groundPaintGLCanvasRef.current) || { gl: null, 失敗: 'webgl が使えない' };
+          }
+          const PG = groundPaintGLRef.current;
+          if (PG && PG.gl) {
+            const 口 = _塗りの細かさ ? '細' : '粗';
+            // 版＝この控え（乗）を作った回。地面・塗る面・細かさが変わって作り直したときだけ送り直す
+            const _版 = 乗.作った + '|' + (乗.切り ? 乗.切り.length : 0) + '|' + 乗.点;
+            let S = PG.口[口];
+            if (!S || S.版 !== _版) {
+              const _t0 = performance.now();
+              const B = groundPaintGLBuild(乗.面ら, 乗.切り);
+              if (B.読めない色) throw new Error('色が読めない面がある（' + B.読めない色 + '）');
+              groundPaintGLUpload(PG, 口, B, _版);
+              S = PG.口[口];
+              S.作った時間ms = +(performance.now() - _t0).toFixed(0);
+              S.三角形 = B.三角形;
+            }
+            const _c5p = _camNow();
+            const _Pp = makeProjector(_c5p[0], _c5p[1], _c5p[2], _c5p[3], _c5p[4]);
+            let zN = Infinity, zF = -Infinity;
+            const 箱 = S.箱;
+            if (箱 && Number.isFinite(箱[0])) {
+              for (const X of [箱[0], 箱[3]]) for (const Y of [箱[1], 箱[4]]) for (const Z of [箱[2], 箱[5]]) {
+                const d = _Pp(X, Y, Z * _塗りの高さ倍).depth; if (d < zN) zN = d; if (d > zF) zF = d; }
+            }
+            if (!Number.isFinite(zN)) { zN = -1; zF = 1; }
+            const _padp = Math.max(1, (zF - zN) * 0.1);
+            const _Mp = makeProjMatrix(_c5p[0], _c5p[1], _c5p[2], _c5p[3], _c5p[4],
+              { cw: b.cw, ch: b.ch, zNear: zN - _padp, zFar: zF + _padp, zMul: _塗りの高さ倍 });
+            groundPaintGLDraw(PG, 口, _Mp, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
+              { 縁: !_旗('__GROUND_AREA_SEAM_STROKE'),   // 継ぎ目隠しの縁取りは canvas 2D と同じ旗
+                切りなし: typeof window !== 'undefined' && window.__GROUND_PAINT_GL_NO_CLIP === true });   // 検査の陽性対照だけが立てる
+            if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length } : null; };
+            _塗りGL描いた = true;
+            for (const f of 乗.面ら) 穴数 += f.穴;
+            塗数 = 乗.面ら.length;
+            _塗りGL観測 = { 口, 束: S.束.length, 三角形: S.三角形, 作った時間ms: S.作った時間ms, 送った: !!PG.送った };
+          }
+        } catch (e) {
+          groundPaintGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) };
+          _塗りGL描いた = false; 塗数 = 0; 穴数 = 0;
+        }
+      }
       const _なぞる = (R) => {
         for (let i = 0; i < R.length; i++) {
           const q = R[i], pr = _地面の投影(q.x, q.y, q.z);
@@ -10846,6 +10910,7 @@ window.App = function App() {
         }
         ctx.closePath();
       };
+      if (!_塗りGL描いた) {
       if (乗.切り) {
         ctx.save();
         ctx.beginPath();
@@ -10870,7 +10935,10 @@ window.App = function App() {
         塗数++;
       }
       if (乗.切り) ctx.restore();
+      }   // !_塗りGL描いた
     }
+    // GPU で塗らなかった回は、前の回の塗りが残らないように消す
+    if (!_塗りGL描いた && groundPaintGLRef.current && groundPaintGLRef.current.gl && typeof groundPaintGLClear === 'function') groundPaintGLClear(groundPaintGLRef.current);
     ctx.restore();
     if (typeof window !== 'undefined') {
       window.__terrainCanvasInfo = {
@@ -10881,6 +10949,8 @@ window.App = function App() {
         起伏に乗せ直した: ((groundDrapeRef.current && groundDrapeRef.current.作った) || 0) + ((groundDrapeFineRef.current && groundDrapeFineRef.current.作った) || 0),
         塗りの点: (_塗りの細かさ ? groundDrapeFineRef.current : groundDrapeRef.current) ? (_塗りの細かさ ? groundDrapeFineRef.current : groundDrapeRef.current).点 : 0,
         塗りは細かい地形に乗せた: !!_塗りの細かさ,
+        塗りGL: _塗りGL描いた, 塗りGL詳細: _塗りGL観測,
+        塗りGL失敗: (groundPaintGLRef.current && groundPaintGLRef.current.失敗) || null,
         細かい塗りを作った時間ms: groundDrapeFineRef.current ? groundDrapeFineRef.current.ms : null,
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
@@ -21456,6 +21526,10 @@ window.App = function App() {
           {/* 地面の面（WebGL）。2D の canvas より**下**＝地面の上に道路の塗りが乗る。
               半透明は今までと同じ CSS opacity 0.7（下の背面SVG が透ける作りを変えない）。 */}
           <canvas ref={terrainGLCanvasRef} data-terrain-gl="1"
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
+              pointerEvents: 'none', opacity: 0.7 }} />
+          {/* 道路・水面の塗り（WebGL の型抜き・2026-11-30）。地面の上・2D の canvas の下。半透明は同じ 0.7 */}
+          <canvas ref={groundPaintGLCanvasRef} data-ground-paint-gl="1"
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
               pointerEvents: 'none', opacity: 0.7 }} />
           <canvas ref={terrainCanvasRef} data-terrain-canvas="1"
