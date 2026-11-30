@@ -1041,13 +1041,19 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
   if (_候補.length) {
     const 接する = (P) => { const ks = new Set(); 分離帯I.forEach((I, k) => { if (P.some(q => 島の上1(I, q))) ks.add(k); }); return ks; };
     const 採の接 = 採.map(a => 接する(a.元));
+    // 【比べる相手は候補を調べ始める前に採った面だけ・2026-11-30 ユーザー報告「この範囲やったら失敗した」】
+    //   候補を1つ道路に採ると 採 が伸びるのに 採の接 は伸びる前の長さのままなので、次の候補で表の外を読んで
+    //   「Cannot read properties of undefined (reading 'has')」で取り込み全体が止まっていた（実測: 日本製鉄のあたり・タイル 16/56735/26343）。
+    //   相手は調べ始める前に採った面だけに固定する（候補の順番で結果が変わらない）。
+    //   旗 globalThis.__GSI_MEDIAN_SNAPSHOT = false で従来（伸びた後も全部見る＝この形のタイルで止まる）＝陽性対照
+    const 採の数 = (typeof globalThis !== 'undefined' && globalThis.__GSI_MEDIAN_SNAPSHOT === false) ? Infinity : 採.length;
     for (const c of _候補) {
       const 自分 = c.線ら || [];   // 隙間と判定された面は自分の中心線を持つ（無ければ中心線の無い車線）
       const 落とす = (理由, r) => { 数(理由); if (o.記録) o.記録.push({ 理由, 輪: c.P, 遠: r && r.遠, 全: r && r.全, 線: 自分 }); };
       const ks = 接する(c.P); if (!ks.size) { if (自分.length) 落とす('道路と道路の隙間'); continue; }
       const 線ら = new Set(自分);
       let 向こう = 0;
-      採.forEach((a, j) => { for (const k of ks) if (採の接[j].has(k)) { for (const i of a.線) { if (!線ら.has(i)) 向こう++; 線ら.add(i); } break; } });
+      採.forEach((a, j) => { if (j >= 採の数) return; for (const k of ks) if (採の接[j].has(k)) { for (const i of a.線) { if (!線ら.has(i)) 向こう++; 線ら.add(i); } break; } });
       if (!向こう && !自分.length) continue;
       if (!向こう) { 落とす('道路と道路の隙間'); continue; }
       const r = 漏れの判定(c.f, c.P, c.穴P, c.箱, 線ら);
