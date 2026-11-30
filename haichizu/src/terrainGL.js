@@ -104,10 +104,28 @@ function terrainGLUpload(G, pos, col, 版) {
   return true;
 }
 
+// 止まっているときの細かい地形（頂点を共有した数値の列と三角形の番号）を送る・2026-11-30
+//   版が同じなら送り直さない。頂点が 65,536 を超えるので 32bit の番号が要る（使えなければ false＝呼ぶ側は粗い地形のまま）
+function terrainGLUploadFine(G, pos, col, idx, 版) {
+  if (!G || !G.gl) return false;
+  const gl = G.gl;
+  if (G.u32 == null) G.u32 = !!gl.getExtension('OES_element_index_uint');
+  if (!G.u32 && pos.length / 3 > 65535) return false;
+  if (G.細 && G.細.版 === 版) return true;
+  const F = G.細 || (G.細 = { bufPos: gl.createBuffer(), bufCol: gl.createBuffer(), bufIdx: gl.createBuffer() });
+  gl.bindBuffer(gl.ARRAY_BUFFER, F.bufPos); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, F.bufCol); gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, F.bufIdx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  F.数 = idx.length; F.版 = 版;
+  return true;
+}
+
 // 描く。mat は列優先の16要素（makeProjMatrix が返す物）
 // 【canvas の大きさ】変わったときだけ代入する（毎回代入すると中身が消えて点滅する）
-function terrainGLDraw(G, mat, cw, ch, dpr) {
+// opts.細 … true なら止まっているときの細かい地形（G.細）で地面を描き、崖の壁だけ粗い方の頂点の [壁から, 壁から+壁数) を描く
+function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
   if (!G || !G.gl || !G.数) return 0;
+  const _細 = !!(opts && opts.細 && G.細 && G.細.数);
   const gl = G.gl, cv = gl.canvas;
   const w = Math.max(1, Math.round(cw * (dpr || 1)));
   const h = Math.max(1, Math.round(ch * (dpr || 1)));
@@ -131,7 +149,18 @@ function terrainGLDraw(G, mat, cw, ch, dpr) {
   // 等高線を地面の上に描くので、地面をほんの少しだけ奥へずらす（同じ深さで線がちらつかないように）
   const _線 = G.線数 > 0;
   if (_線) { gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1, 2); }
-  gl.drawArrays(gl.TRIANGLES, 0, G.数);
+  if (_細) {
+    const F = G.細;
+    gl.bindBuffer(gl.ARRAY_BUFFER, F.bufPos); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, F.bufCol); gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, F.bufIdx);
+    gl.drawElements(gl.TRIANGLES, F.数, gl.UNSIGNED_INT, 0);
+    if (opts.壁数 > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, opts.壁から || 0, opts.壁数);
+    }
+  } else gl.drawArrays(gl.TRIANGLES, 0, G.数);
   if (_線) {
     gl.disable(gl.POLYGON_OFFSET_FILL);
     // 【等高線は奥行きの判定つき・2026-11-29 ユーザー報告「スクロール中に建屋を後ろにある等高線が透過するのは違うだろ」】
@@ -144,7 +173,7 @@ function terrainGLDraw(G, mat, cw, ch, dpr) {
     gl.drawArrays(gl.LINES, 0, G.線数);
     gl.depthMask(true); gl.disable(gl.BLEND);
   }
-  return G.数;
+  return _細 ? G.細.数 : G.数;
 }
 
 // 等高線（線分の列）を送る。pos は Float32Array（線分ごとに x,y,z ×2）、col は Uint8Array（r,g,b,a ×2・不透明度を掛けた値）

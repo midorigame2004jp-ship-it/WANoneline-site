@@ -147,7 +147,8 @@ const TERRAIN_PALETTES = [
 //   だから同じ STEP の升目の四隅から双線形で補間する＝面の四隅と必ず一致する。
 // 戻り: グリッドpx（z の単位。terrainToMesh の zScale と同じ扱い）。terrain が無ければ 0
 function terrainStep(terrain, maxDiv) {
-  const _div = Math.max(4, Math.min(1024, Math.round(maxDiv) || 80));
+  // 上限は 8192（止まっているときの細かい地形＝範囲によらず5mで描くとき、1辺が 1,024 を超える・2026-11-30）
+  const _div = Math.max(4, Math.min(8192, Math.round(maxDiv) || 80));
   return Math.max(1, Math.round((Math.max(terrain.cols, terrain.rows) - 1) / Math.max(1, _div - 1)));
 }
 function terrainZAt(terrain, worldW, worldH, x, y, exaggeration = 1, mToPx = 1, maxDiv = 80) {
@@ -471,5 +472,85 @@ function terrainColor(t) {
   }
   const s = (t - 0.66) / 0.34;
   return `rgb(${Math.round(220 - s * 20)},${Math.round(100 - s * 30)},${Math.round(30 + s * 20)})`;
+}
+
+// ══ 止まっているときの細かい地形・2026-11-30 ユーザー指示「止まっているときは範囲によらず5mで描き、動かしている間は今の粗さで描く」══
+// 【なぜ別に作るか】terrainToMesh は面ごとに入れ物（JS のオブジェクト）を作る。範囲によらず5mにすると数百万面になり持てない。
+//   ここでは頂点を共有した数値の列（位置・明るさ・高さの割合）と三角形の番号だけを作る（GPU に送る形そのまま）。
+// 【見た目の決め方は terrainToMesh と同じ式】高さ＝(標高−基準)×強調×1mのpx／明るさ＝点の勾配（±step の差）を絶対の基準で 0〜1 に。
+//   高さの割合 t＝(標高−基準)÷標高の幅（色の段に使う）。色は呼ぶ側が配色・段・陰影の強さから決める（ここは葉モジュール）。
+// opts.step … 元の格子の何点おきに取るか（既定 1＝元データの細かさ）
+// opts.形 … 範囲の形（図面座標の多角形）。四角でないとき、真ん中が形の中にある升だけ三角形にする（行ごとに形の内側の区間を出す）
+// 戻り: { pos: Float32Array(x,y,z), 明: Float32Array, t: Float32Array, idx: Uint32Array, nc, nr, step, z範囲: [lo, hi], 頂点, 面 }
+function terrainFineMesh(terrain, worldW, worldH, exaggeration = 1, mToPx = 1, opts = {}) {
+  if (!terrain || !terrain.elevations || !(terrain.cols >= 2) || !(terrain.rows >= 2)) return null;
+  const { cols, rows, elevations, baseElev, elevRange } = terrain;
+  const st = Math.max(1, Math.round(opts.step || 1));
+  const nc = Math.floor((cols - 1) / st) + 1, nr = Math.floor((rows - 1) / st) + 1;
+  const cellW = worldW / (cols - 1), cellH = worldH / (rows - 1);
+  const mtp = (Number.isFinite(mToPx) && mToPx > 0) ? mToPx : 1;
+  const zScale = exaggeration * mtp, mPerPx = 1 / mtp;
+  const n = nc * nr;
+  const pos = new Float32Array(n * 3), 明 = new Float32Array(n), tA = new Float32Array(n);
+  const 平 = LIGHT[2];
+  const 基準勾配 = (typeof globalThis !== 'undefined' && Number.isFinite(globalThis.__TERRAIN_SHADE_SLOPE))
+    ? Math.max(0.01, globalThis.__TERRAIN_SHADE_SLOPE) : SHADE_REF_SLOPE;
+  const 幅 = Math.max(1e-6, 基準勾配 * Math.hypot(LIGHT[0], LIGHT[1]));
+  const er = elevRange || 1;
+  let zlo = Infinity, zhi = -Infinity;
+  for (let j = 0; j < nr; j++) {
+    const r = Math.min(rows - 1, j * st);
+    const rm = Math.max(0, r - st), rp = Math.min(rows - 1, r + st);
+    const Er = elevations[r], Erm = elevations[rm], Erp = elevations[rp];
+    const 高m = cellH * (rp - rm) * mPerPx;
+    for (let i = 0; i < nc; i++) {
+      const c = Math.min(cols - 1, i * st);
+      const cm = Math.max(0, c - st), cp = Math.min(cols - 1, c + st);
+      const e = Er[c] - baseElev;
+      const k = j * nc + i;
+      const z = e * zScale;
+      pos[k * 3] = c * cellW; pos[k * 3 + 1] = r * cellH; pos[k * 3 + 2] = z;
+      if (z < zlo) zlo = z; if (z > zhi) zhi = z;
+      tA[k] = Math.max(0, Math.min(1, e / er));
+      // 点の明るさ（terrainToMesh の _点の明るさ と同じ式）→ 絶対の基準で 0〜1（同じく _正）
+      const 幅m = cellW * (cp - cm) * mPerPx;
+      const dzdx = 幅m > 0 ? (Er[cp] - Er[cm]) * exaggeration / 幅m : 0;
+      const dzdy = 高m > 0 ? (Erp[c] - Erm[c]) * exaggeration / 高m : 0;
+      const nx = -dzdx, ny = -dzdy, nl = Math.sqrt(nx * nx + ny * ny + 1) || 1;
+      const v = Math.max(0, (nx * LIGHT[0] + ny * LIGHT[1] + LIGHT[2]) / nl);
+      明[k] = Math.max(0, Math.min(1, 0.5 + (v - 平) / (2 * 幅)));
+    }
+  }
+  // 三角形の番号。形が四角でなければ、行ごとに「升の真ん中の高さの横線」と形の辺の交わりから内側の区間を出す
+  const 形 = Array.isArray(opts.形) && opts.形.length >= 3 ? opts.形 : null;
+  const 升W = cellW * st, 升H = cellH * st;
+  let 面 = 0;
+  const 区間 = new Array(nr - 1);
+  for (let j = 0; j < nr - 1; j++) {
+    if (!形) { 区間[j] = [[0, nc - 2]]; 面 += nc - 1; continue; }
+    const yc = (j + 0.5) * 升H;
+    const xs = [];
+    for (let a = 0, b = 形.length - 1; a < 形.length; b = a++) {
+      const P = 形[a], Q = 形[b];
+      if ((P.y > yc) !== (Q.y > yc)) xs.push(P.x + (yc - P.y) * (Q.x - P.x) / (Q.y - P.y));
+    }
+    xs.sort((u, w) => u - w);
+    const R = [];
+    for (let q = 0; q + 1 < xs.length; q += 2) {
+      // 升の真ん中 (i+0.5)*升W が [xs[q], xs[q+1]] の中にある i
+      const i0 = Math.max(0, Math.ceil(xs[q] / 升W - 0.5)), i1 = Math.min(nc - 2, Math.floor(xs[q + 1] / 升W - 0.5));
+      if (i1 >= i0) { R.push([i0, i1]); 面 += i1 - i0 + 1; }
+    }
+    区間[j] = R;
+  }
+  const idx = new Uint32Array(面 * 6);
+  let o = 0;
+  for (let j = 0; j < nr - 1; j++) for (const [i0, i1] of 区間[j]) for (let i = i0; i <= i1; i++) {
+    const a = j * nc + i, b = a + 1, d = a + nc, c2 = d + 1;
+    // terrainGLBuild と同じ割り方（p0 p1 p2 ／ p0 p2 p3）
+    idx[o++] = a; idx[o++] = b; idx[o++] = c2;
+    idx[o++] = a; idx[o++] = c2; idx[o++] = d;
+  }
+  return { pos, 明, t: tA, idx, nc, nr, step: st, z範囲: [Number.isFinite(zlo) ? zlo : 0, Number.isFinite(zhi) ? zhi : 0], 頂点: n, 面 };
 }
 

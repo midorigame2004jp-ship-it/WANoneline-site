@@ -1413,6 +1413,9 @@ window.App = function App() {
   //   いまの canvas は道路の塗り（2D）に残し、地面だけ WebGL の canvas へ移す。
   const terrainGLCanvasRef = useRef(null);
   const groundDrapeRef = useRef(null);      // 起伏に乗せた塗る面（道路・水面）の控え。地面・塗る面・細かさが変わったときだけ作り直す
+  const groundDrapeFineRef = useRef(null);  // 同じ控えの「止まっているときの細かい地形」用（粗い方と行き来しても作り直さない・2026-11-30）
+  const cabMovingNowRef = useRef(false);    // 3次元図をいま動かしているか（_useCabMoving が控える。止まっているときだけ細かい地形を描く）
+  const terrainFineRef = useRef(null);      // 止まっているときの細かい地形の控え { mesh(粗い地形), 鍵, M, col }
   const terrainGLRef = useRef(null);        // { gl, prog, ... } or null（使えない）
   // 等高線を地面の WebGL で描くか（WebGL が使えて、作るのに失敗していない）。使えなければ SVG に描く（_contourPathEl）
   const _terrainGLUsable = () => !(typeof window !== 'undefined' && window.__TERRAIN_WEBGL === false)
@@ -1456,7 +1459,7 @@ window.App = function App() {
   //   取り込んだ点の数より細かくはできない（terrainToMesh が間引くだけ）。多くても 401（1辺 400マス）。
   const _terrainResM = (t) => { const k = String((t && t._gsi && t._gsi.kind) || '');
     return /(^|[^0-9])1m/.test(k) ? 1 : (/5m/.test(k) ? 5 : (/10m/.test(k) ? 10 : 5)); };
-  const _terrainDiv = () => {
+  const _terrainDiv = (上限なし) => {
     // 範囲を数で割る従来の数（設定は 2026-11-29 に消した。旗で従来へ戻すときと、自動のときの下限に使う）
     const 従来 = 81;
     const 選 = uiSettingValue(uiSettings, 'terrainCellM');
@@ -1467,7 +1470,28 @@ window.App = function App() {
     // 自動のときは従来より粗くしない（狭い範囲は従来どおり 81 で割る＝見た目が変わらない）
     if (選 === 0) n = Math.max(n, 従来);
     const 点 = Math.max(terrain.cols || 0, terrain.rows || 0) || 401;
+    // 上限なし … 止まっているときの細かい地形（_terrainFineStep）が使う。1辺 400マスで止めない＝範囲によらず「1マスの大きさ」どおり
+    if (上限なし) return Math.max(11, Math.min(点, n));
     return Math.max(11, Math.min(401, 点, n));
+  };
+  // ══ 止まっているときの細かい地形・2026-11-30 ユーザー指示「止まっているときは範囲によらず5mで描き、動かしている間は今の粗さで描く」══
+  // 【発生源】表示する地形の網目は1辺 400マスまで（上の _terrainDiv）。範囲が広いほど1マスが大きくなり（約8kmなら20m）土手が消えた。
+  //   網目を数で上げると、面ごとに入れ物を作る作り（terrainToMesh）では数百万面を持てず、回転もさらに重くなる。
+  // 【直し方】動かしている間は今の粗い網目（面・崖・等高線・道路の塗り・建物を乗せる高さは全部これのまま）。
+  //   止まっているときだけ、元データの細かさの網目（数値の列・頂点を共有）を GPU で描く（terrain.js の terrainFineMesh）。
+  //   道路・水面の塗りも止まっているときは細かい網目の高さに乗せる（地面とずれないように）。
+  //   旗 window.__TERRAIN_FINE_WHEN_STILL = false で従来（いつも粗い網目）
+  const _terrainFineOn = () => !(typeof window !== 'undefined' && window.__TERRAIN_FINE_WHEN_STILL === false);
+  // 検査用（製品は読まない）: 細かい地形の控えと、粗い地形の面
+  if (typeof window !== 'undefined') window.__terrainFineForCheck = () => ({ F: terrainFineRef.current, 粗: terrainMesh, 動いている: cabMovingNowRef.current });
+  // 細かい地形を元の格子の何点おきに取るか。頂点は 400万まで。粗い網目と同じ細かさなら null（細かい地形は要らない）
+  const _terrainFineStep = () => {
+    if (!terrainDraw || !_terrainFineOn() || typeof terrainFineMesh !== 'function' || typeof terrainStep !== 'function') return null;
+    const cols = terrainDraw.cols, rows = terrainDraw.rows;
+    let st = terrainStep(terrainDraw, _terrainDiv(true));
+    while (Math.ceil(cols / st) * Math.ceil(rows / st) > 4000000) st++;
+    const 粗 = terrainStep(terrainDraw, _terrainDiv());
+    return st < 粗 ? st : null;
   };
   const [onSegT, setOnSegT] = useState(() => { const m = {}; initNodes.filter(n => n.kind === "on_seg").forEach(n => m[n.id] = n.t); return m; });
   const [segWp, setSegWp] = useState({});
@@ -9031,6 +9055,13 @@ window.App = function App() {
     if (!Number.isFinite(az) || !Number.isFinite(el)) return false;
     setCamAz(az); setCamEl(el); return true;
   };
+  // 検査用（製品は読まない）: 3次元図のカメラを読み書きし、図面の点が画面（CAB 座標）のどこに写るかを返す
+  if (typeof window !== 'undefined') window.__camForCheck = {
+    get: () => _camNow(),
+    set: (az, el, z, px, py) => { setCamAnglesSafe(az, el); setCamZoomSafe(z); setCamPanSafe(px, py); },
+    proj: (x, y, zm, c5) => { const c = c5 || _camNow(); return makeProjector(c[0], c[1], c[2], c[3], c[4])(x, y, zm || 0); },
+    cab: [CAB_W, CAB_H],
+  };
 
   // ════════════════════════════════════════════════════════════
   // 【その面が見える向きにする・2026-10-13 ユーザー裁定】
@@ -10528,6 +10559,7 @@ window.App = function App() {
     // ══ 地面の面を WebGL で描く・2026-11-24 ══
     //   使えなければ（旗OFF・WebGL 無し・失敗）下の canvas 2D へ落ちる。分岐はここ1か所。
     let _gl描いた = 0;
+    let _塗りの細かさ = null;   // 止まっていて細かい地形を描いたときの網目の数（道路・水面の塗りも同じ細かさの高さに乗せる）
     const _GLon = !(typeof window !== 'undefined' && window.__TERRAIN_WEBGL === false)
       && typeof terrainGLCreate === 'function' && typeof makeProjMatrix === 'function';
     if (_GLon && _面あり) {
@@ -10592,6 +10624,36 @@ window.App = function App() {
             terrainGLUpload(G, _B.pos, _B.col, _版);
             terrainGLVerRef.current = _版;
           }
+          // 止まっているときは細かい地形（上の _terrainFineStep の説明を見よ）
+          let _細 = null;
+          const _細st = cabMovingNowRef.current ? null : _terrainFineStep();
+          if (_細st && typeof terrainGLUploadFine === 'function') {
+            const _鍵細 = [_版, _細st, TW, TH].join('|');
+            let F = terrainFineRef.current;
+            if (!F || F.mesh !== terrainMesh || F.鍵 !== _鍵細) {
+              const _t0 = performance.now();
+              const M = terrainFineMesh(terrainDraw, TW, TH, terrainExag, _terrainMToPx(), { step: _細st, 形: _fieldPolyClip() });
+              let col = null;
+              if (M) {
+                // 色は粗い地形（_色隅）と同じ決め方: 高さの割合で段の色・明るさで陰影（_shade と同じ式）
+                const 帯 = [];
+                for (let k = 0; k < (_pal.単色 ? 1 : 段); k++) { const g = /rgb\(([0-9]+),\s*([0-9]+),\s*([0-9]+)\)/.exec(_pal.fn((k + 0.5) / 段)); 帯.push(g ? [+g[1], +g[2], +g[3]] : [128, 128, 128]); }
+                col = new Uint8Array(M.頂点 * 4);
+                for (let v = 0; v < M.頂点; v++) {
+                  const kc = _pal.単色 ? 0 : Math.max(0, Math.min(段 - 1, Math.floor(M.t[v] * 段)));
+                  const c = 帯[kc]; let r0 = c[0], g0 = c[1], b0 = c[2];
+                  if (陰) { const f = 1 + (M.明[v] - 0.5) * 2 * 強; r0 = Math.max(0, Math.min(255, Math.round(r0 * f))); g0 = Math.max(0, Math.min(255, Math.round(g0 * f))); b0 = Math.max(0, Math.min(255, Math.round(b0 * f))); }
+                  col[v * 4] = r0; col[v * 4 + 1] = g0; col[v * 4 + 2] = b0; col[v * 4 + 3] = 255;
+                }
+              }
+              F = terrainFineRef.current = { mesh: terrainMesh, 鍵: _鍵細, M, col, ms: +(performance.now() - _t0).toFixed(0) };
+            }
+            if (F.M && F.col && terrainGLUploadFine(G, F.M.pos, F.col, F.M.idx, _鍵細)) _細 = F;
+          }
+          _塗りの細かさ = _細 ? Math.round((Math.max(terrainDraw.cols, terrainDraw.rows) - 1) / _細.M.step) + 1 : null;
+          if (typeof window !== 'undefined') window.__terrainFineInfo = _細
+            ? { 使った: true, 頂点: _細.M.頂点, 面: _細.M.面, 何点おき: _細.M.step, 作った時間ms: _細.ms, 粗い面: terrainMesh.quads.length }
+            : { 使った: false, 理由: cabMovingNowRef.current ? '動かしている' : (_細st ? 'GPU に送れない' : '粗い網目と同じ細かさ（または旗で切）'), 粗い面: terrainMesh.quads.length };
           const _c5g = _camNow();
           // depth の範囲は地形の外接箱の8隅から（固定値だと拡大時に切れる）
           let zN = Infinity, zF = -Infinity;
@@ -10603,6 +10665,7 @@ window.App = function App() {
             if (z < _zlo) _zlo = z; if (z > _zhi) _zhi = z; }
           if (!Number.isFinite(_zlo)) { _zlo = 0; _zhi = 0; }
           if (_壁 && Number.isFinite(terrainWalls.底)) _zlo = Math.min(_zlo, terrainWalls.底);   // 崖の下端も奥行きの範囲に入れる
+          if (_細) { _zlo = Math.min(_zlo, _細.M.z範囲[0]); _zhi = Math.max(_zhi, _細.M.z範囲[1]); }   // 細かい地形は粗い網目の点の間の山も持つ
           for (const X of [0, TW]) for (const Y of [0, TH]) for (const Z of [_zlo, _zhi]) {
             const d = _Pd(X, Y, Z * _mpp).depth;
             if (d < zN) zN = d; if (d > zF) zF = d; }
@@ -10639,7 +10702,8 @@ window.App = function App() {
           }
           // 自己診断の切り分け用（製品は立てない）: 地面を GPU で描く仕事そのものを止める
           if (typeof window !== 'undefined' && window.__PROBE_SKIP_TERRAIN_GL === true) { if (typeof terrainGLClear === 'function') terrainGLClear(G); _gl描いた = true; }
-          else _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale());
+          else _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
+            _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null);
           if (typeof window !== 'undefined') window.__terrainGLLines = G.線数 || 0;   // 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
         }
       } catch (e) { terrainGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) }; }
@@ -10709,7 +10773,8 @@ window.App = function App() {
     //   旗 window.__GROUND_AREA_PAINT = false で塗らない＝陽性対照。
     let 塗数 = 0, 穴数 = 0, 切り方 = null;
     if (_塗りあり) {
-      const _div = _terrainDiv();
+      const _div = _塗りの細かさ || _terrainDiv();
+      const _乗の箱 = _塗りの細かさ ? groundDrapeFineRef : groundDrapeRef;
       const _mpp = _bldZMpp();
       // 【範囲の形で切る・2026-11-28】範囲（フィールド）が四角でないときは、形の外にはみ出した分を描かない。
       //   形の辺を地面の格子で刻んで起伏に乗せ、画面の上で切り抜く（塗る面はすべて地面の上なので画面で切ってよい）。
@@ -10728,8 +10793,9 @@ window.App = function App() {
       const _旗 = (k) => (typeof window !== 'undefined' && window[k] === false);
       const _鍵 = [_div, terrainExag, _terrainMToPx(), _mpp, _形で切る ? JSON.stringify(_形で切る) : '',
         _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY')].join('|');
-      let 乗 = groundDrapeRef.current;
+      let 乗 = _乗の箱.current;
       if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreas || 乗.鍵 !== _鍵) {
+        const _乗t0 = performance.now();
         const _刻む閉 = (R) => (typeof terrainResample === 'function') ? terrainResample(R.concat([R[0]]), terrainDraw, TW, TH, _div).slice(0, -1) : R;
         const _高さ = (R) => R.map(q => ({ x: q.x, y: q.y, z: (typeof terrainZAt === 'function') ? terrainZAt(terrainDraw, TW, TH, q.x, q.y, terrainExag, _terrainMToPx(), _div) : 0 }));
         // 平らな所の刻んだ点は間引く（高さが 0.1m 以上外れる点だけ残す・terrainDrapeRing）。旗 window.__GROUND_DRAPE_SIMPLIFY = false で全部の点
@@ -10770,8 +10836,8 @@ window.App = function App() {
           面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く });
         }
         乗 = { t: terrainDraw, g: groundAreas, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
-          点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0) };
-        groundDrapeRef.current = 乗;
+          点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0), ms: +(performance.now() - _乗t0).toFixed(0) };
+        _乗の箱.current = 乗;
       }
       const _なぞる = (R) => {
         for (let i = 0; i < R.length; i++) {
@@ -10812,8 +10878,10 @@ window.App = function App() {
         面: 面数, GL: _gl描いた, GL失敗: (terrainGLRef.current && terrainGLRef.current.失敗) || null,
         頂点を送った: !!(terrainGLRef.current && terrainGLRef.current.送った),
         塗り: 塗数, 穴: 穴数, 切り: 切り方, 段: 束.size, ms: Math.round(performance.now() - t0),
-        起伏に乗せ直した: groundDrapeRef.current ? groundDrapeRef.current.作った : 0,
-        塗りの点: groundDrapeRef.current ? groundDrapeRef.current.点 : 0,
+        起伏に乗せ直した: ((groundDrapeRef.current && groundDrapeRef.current.作った) || 0) + ((groundDrapeFineRef.current && groundDrapeFineRef.current.作った) || 0),
+        塗りの点: (_塗りの細かさ ? groundDrapeFineRef.current : groundDrapeRef.current) ? (_塗りの細かさ ? groundDrapeFineRef.current : groundDrapeRef.current).点 : 0,
+        塗りは細かい地形に乗せた: !!_塗りの細かさ,
+        細かい塗りを作った時間ms: groundDrapeFineRef.current ? groundDrapeFineRef.current.ms : null,
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
     }
@@ -16554,7 +16622,7 @@ window.App = function App() {
     G.最後の鍵 = _鍵;
     cv._描いた = true;
     if (typeof window !== 'undefined') window.__cabGLDrawn = (window.__cabGLDrawn || 0) + 1;
-    _sglInfo({ 失敗: null, 面: D.面, 描く面: D.描く面, 頂点: D.頂点, 番号: 三角, 送った: !!G.送った, 並べた, 内訳: D.内訳, 入れ物: G.idxK || 0,
+    _sglInfo({ 失敗: null, 面: D.面, 描く面: D.描く面, 頂点: D.頂点, 番号: 三角, 送った: !!G.送った, 並べた, 内訳: D.内訳, 入れ物: G.idxK || 0, 並べた向き: [D.az, D.el],
       並べ直し: ((window.__cabSolidsGLInfo || {}).並べ直し || 0) + (並べた ? 1 : 0), ms: +(performance.now() - t0).toFixed(1) });
     return true;
   };
@@ -16684,6 +16752,13 @@ window.App = function App() {
     const on = _cabSolidsCanvasOn();
     // 観測（製品は読まない）: 検査が「動かしている間の絵」と「止まったときの絵」を同じカメラで比べるために立てる
     const moving = on && ((typeof window !== 'undefined' && window.__CAB_FORCE_MOVING === true) || (引く中 && r.動いた) || 輪中);
+    // 【止まっているときだけ細かい地形・2026-11-30】動かしているかを控える（建物を canvas で描く旗に依らない）。止まったら地面を描き直す
+    const _動き = !!((引く中 && r.動いた) || 輪中);
+    cabMovingNowRef.current = _動き;
+    useLayoutEffect(() => {
+      if (_動き || !_terrainFineOn() || !terrainDraw) return;
+      try { if (_terrainDrawRef.current) _terrainDrawRef.current(); } catch (e) { console.warn('[地形canvas]', e && e.message); }
+    }, [_動き]);
     // 取り込んだ建物がある図では止まっている間も絵が描く（抜本対策1・_cabAlwaysGPU の説明を見よ）
     useLayoutEffect(() => { _drawSolidsCanvas(moving || _cabAlwaysGPU(), moving); });
     if (typeof window !== 'undefined') { window.__cabMoving = moving; window.__cabMovingWheel = 輪中; }

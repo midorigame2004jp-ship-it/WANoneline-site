@@ -32,11 +32,17 @@ const GSI_FETCH_GRID = 401;
 //   標高データのいちばん細かい間隔（1m／5m／10m）で範囲を割った数にする（少なくとも従来の数・多くても GSI_FETCH_GRID_MAX）。
 //   長m … 範囲の長い辺（メートル）。旗 globalThis.__GSI_FETCH_BY_METERS = false で従来
 const GSI_FETCH_GRID_MAX = 1201;
+// 【範囲によらず元データの細かさで取る・2026-11-30 ユーザー指摘「とる範囲によって地形の精度が変わってはいけない」】
+//   上限 1,201 点だと、5mメッシュで約6kmを超えると粗くなっていた（広い範囲で土手が消えた）。上限を 4,001 点（5mで約20km）にする。
+//   点は数値の列（Float64Array）で持つので 4,001×4,001 でも約128MB には収まるが、ふつうの範囲（数km）なら数十MB。
+//   旗 globalThis.__GSI_DEM_FULL_RES = false で従来（1,201 点まで・ズームも1,400画素まで）
+const GSI_FETCH_GRID_MAX_FULL = 4001;
+function gsiDemFullRes() { return !(typeof globalThis !== 'undefined' && globalThis.__GSI_DEM_FULL_RES === false); }
 function gsiDemResolutionM(選) { const n = Number(選); return n === 1 ? 1 : (n === 3 ? 10 : 5); }
 function gsiFetchGridFor(選, 長m) {
   const 基 = (Number(選) === 1) ? GSI_FETCH_GRID : 201; // 1=1mメッシュのときだけ細かく
   if (!(長m > 0) || (typeof globalThis !== 'undefined' && globalThis.__GSI_FETCH_BY_METERS === false)) return 基;
-  return Math.max(基, Math.min(GSI_FETCH_GRID_MAX, Math.ceil(長m / gsiDemResolutionM(選)) + 1));
+  return Math.max(基, Math.min(gsiDemFullRes() ? GSI_FETCH_GRID_MAX_FULL : GSI_FETCH_GRID_MAX, Math.ceil(長m / gsiDemResolutionM(選)) + 1));
 }
 
 // 標高タイルの種類。精度の高い順。整備されていない地域があるので、取れなければ下へ落とす。
@@ -299,14 +305,17 @@ function gsiBuildElevationGrid(bounds, cols, rows, reader, opts) {
   // opts.sampleAt(r, c, rows, cols) → {lat, lng} を渡すと、その点で取る（図面を回しているとき・2026-11-28）。
   //   渡さなければ従来どおり bounds の緯度経度を等分した点（北が上）。
   const 点で = opts && typeof opts.sampleAt === 'function' ? opts.sampleAt : null;
+  // 【数値の列で持つ・2026-11-30】範囲によらず5mで取ると点が数百万になる。ふつうの配列に null を混ぜると1点ずつ箱に入り重い。
+  //   行ごとに Float64Array（値は従来と同じ倍精度）。取れなかった点は NaN にしておき、最後に埋める。旗 __GSI_DEM_FULL_RES=false で従来の配列
+  const _型 = gsiDemFullRes();
   for (let r = 0; r < rows; r++) {
     const lat = bounds.north + (bounds.south - bounds.north) * (rows === 1 ? 0 : r / (rows - 1));
-    const line = new Array(cols);
+    const line = _型 ? new Float64Array(cols) : new Array(cols);
     for (let c = 0; c < cols; c++) {
       const lng = bounds.west + (bounds.east - bounds.west) * (cols === 1 ? 0 : c / (cols - 1));
       const q = 点で ? 点で(r, c, rows, cols) : null;
       const v = q ? reader.read(q.lat, q.lng) : reader.read(lat, lng);
-      if (v === null || v === undefined || !Number.isFinite(v)) { line[c] = null; 欠け++; }
+      if (v === null || v === undefined || !Number.isFinite(v)) { line[c] = _型 ? NaN : null; 欠け++; }
       else { line[c] = v; 有効++; if (v < min) min = v; if (v > max) max = v; }
     }
     elevations.push(line);
@@ -314,7 +323,7 @@ function gsiBuildElevationGrid(bounds, cols, rows, reader, opts) {
   if (!有効) return null;
   const 埋める値 = (opts && Number.isFinite(opts.seaLevel)) ? opts.seaLevel : min;
   if (欠け) {
-    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (elevations[r][c] === null) elevations[r][c] = 埋める値;
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) { const e = elevations[r][c]; if (e === null || (typeof e === 'number' && e !== e)) elevations[r][c] = 埋める値; }
     // 【埋めた分は最低・最高に含めない・2026-11-23 ユーザー報告「建屋が地中に埋もれる」】
     //   海を 0m で埋めると、それが「この範囲の最低標高」になり 3次元図の 0m が海面になる。
     //   すると陸地（標高3〜5m）がまるごと浮き、GL=0 で作った建屋が地面の下に潜る。
@@ -341,9 +350,12 @@ function gsiPickDemZoom(bounds, kindMaxZ) {
   const 長辺 = Math.max(幅m, 高m, 1);
   // 長辺を 1000画素くらいで覆えるズーム（＝1画素 長辺/1000 m）を上限まで
   let z = kindMaxZ;
+  // 【範囲によらずいちばん細かいズーム・2026-11-30】1,400画素までだと約5.6kmを超えると5mメッシュのズームから外れ、
+  //   10mメッシュに落ちていた（広い範囲で地形が粗くなった）。6,000画素（5mメッシュで約24km）まではいちばん細かいズームで取る
+  const 上限画素 = gsiDemFullRes() ? 6000 : 1400;
   while (z > 1) {
     const mpp = gsiMetersPerPixel(lat, z);
-    if (長辺 / mpp <= 1400) break; // 取るタイルが増えすぎない所で止める
+    if (長辺 / mpp <= 上限画素) break; // 取るタイルが増えすぎない所で止める
     z--;
   }
   return Math.max(1, Math.min(kindMaxZ, z));
