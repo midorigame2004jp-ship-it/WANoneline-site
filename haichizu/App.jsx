@@ -1083,6 +1083,30 @@ function _skirtFacesCamera(q, proj) {
 function _terrainFollowPoly() { return !(typeof window !== 'undefined' && window.__TERRAIN_FOLLOW_POLY === false); }
 // 崖を地面と同じ WebGL の中で描く（奥行きの判定つき＝へこんだ形でも奥の崖が手前の地面の上に出ない）。false で SVG に描く
 function _skirtGLOn() { return !(typeof window !== 'undefined' && window.__SKIRT_GL === false) && _terrainFollowPoly(); }
+// 【3次元図の地面の板・外枠・地下の板は「範囲の形」だけ・2026-11-29 ユーザー裁定「提案通りいらないかな。範囲指定したところだけでよい」】
+//   点をつないだ範囲でも、薄いグレーの板（下地）・水色の外枠・地下の板（黒い厚み）が図面全体の四角で残っていた。
+//   形は drawAreaPolygonGrid 1か所（範囲が四角でなければその形、四角なら図面の四角）。旗 window.__GROUND_PLATE_FOLLOW_POLY=false で従来（図面全体の四角）
+function _groundPlateShape() {
+  if ((typeof window !== 'undefined' && window.__GROUND_PLATE_FOLLOW_POLY === false) || typeof drawAreaPolygonGrid !== 'function')
+    return [[0, 0], [TW, 0], [TW, TH], [0, TH]];
+  return drawAreaPolygonGrid().map(p => [p.x, p.y]);
+}
+// 軸に平行な線（axis='x' なら x=v の縦線、'y' なら y=v の横線）を形 P（[[x,y],...]）の中の区間に切る。[[a,b],...]（線に沿った座標）を返す
+function _clipAxisLineToPoly(P, axis, v) {
+  // 形のいちばん端にちょうど乗る線（四角の右端・下端など）は、交わりの判定が半開きなので少し内側で数える
+  let maxU = -Infinity; for (const q of P) maxU = Math.max(maxU, axis === 'x' ? q[0] : q[1]);
+  if (v >= maxU) v = maxU - 1e-6;
+  const ts = [];
+  for (let i = 0; i < P.length; i++) {
+    const a = P[i], b = P[(i + 1) % P.length];
+    const [au, av] = axis === 'x' ? [a[0], a[1]] : [a[1], a[0]];
+    const [bu, bv] = axis === 'x' ? [b[0], b[1]] : [b[1], b[0]];
+    if ((au <= v && bu > v) || (bu <= v && au > v)) ts.push(av + (v - au) / (bu - au) * (bv - av));
+  }
+  ts.sort((p, q) => p - q);
+  const out = []; for (let i = 0; i + 1 < ts.length; i += 2) if (ts[i + 1] - ts[i] > 1e-6) out.push([ts[i], ts[i + 1]]);
+  return out;
+}
 function _skirtPathEl(側, proj, key) {
   const cull = !(typeof window !== 'undefined' && window.__TERRAIN_SKIRT_CULL === false);
   let d = '';
@@ -6705,14 +6729,17 @@ window.App = function App() {
     //   使い方: コンソールで __perfProbe()（約30秒。測っている間はマウスを動かさない）
     window.__perfProbe = async (秒 = 2) => {
       const cab = cabRef.current;
-      if (!cab) { console.warn('[自己診断] 3次元図が見つからない'); return null; }
+      // 【スマホでも使えるように・2026-11-30 ユーザー「スマホで開いてるんだけど __perfProbe() を使う方法教えて」】
+      //   ⚙ の「自己診断」ボタンからも呼ぶ。コンソールが無いので、測れないときは画面に知らせる
+      if (!cab) { console.warn('[自己診断] 3次元図が見つからない'); alert('自己診断: 3次元図の窓を開いてから押してください'); return null; }
       const r = cab.getBoundingClientRect();
-      if (r.width < 50 || r.height < 50) { console.warn('[自己診断] 3次元図が畳まれている'); return null; }
+      if (r.width < 50 || r.height < 50) { console.warn('[自己診断] 3次元図が畳まれている'); alert('自己診断: 3次元図の窓を開いて（畳まずに）から押してください'); return null; }
       const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
       const 元のカメラ = [camAzRef.current, camElRef.current, camZoomRef.current, camPanXRef.current, camPanYRef.current];
       const 札 = document.createElement('div');
-      札.style.cssText = 'position:fixed;top:60px;right:12px;z-index:2147483647;background:#0F172A;color:#E2E8F0;font:12px/1.6 monospace;padding:8px 12px;border-radius:6px;white-space:pre;box-shadow:0 4px 20px rgba(0,0,0,.4)';
-      札.textContent = '自己診断中…（約30秒・マウスを動かさないでください）';
+      札.style.cssText = 'position:fixed;top:60px;right:12px;z-index:2147483647;background:#0F172A;color:#E2E8F0;font:12px/1.6 monospace;padding:8px 12px;border-radius:6px;white-space:pre;box-shadow:0 4px 20px rgba(0,0,0,.4);'
+        + 'max-width:calc(100vw - 24px);max-height:calc(100vh - 80px);overflow:auto;box-sizing:border-box' + (innerWidth < 700 ? ';font-size:10px' : '');
+      札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）';
       document.body.appendChild(札);
       const 待つ = (ms) => new Promise(ok => setTimeout(ok, ms));
       // ページの中の時間: コマの初め（rAF）に知らせを1つ投げ、届くまでの時間＝そのコマでページ（主スレッド）が忙しかった時間
@@ -6760,7 +6787,7 @@ window.App = function App() {
       const 結果 = [];
       try {
         for (const [名, 選ぶ] of 案) {
-          札.textContent = '自己診断中…（約30秒・マウスを動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
+          札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
           const 選 = 選ぶ();
           const 旗戻し = 選.filter(x => x && x.__旗戻し).map(x => x.__旗戻し);
           const 戻す0 = 隠す(選.filter(x => x && !x.__旗戻し));
@@ -6792,7 +6819,7 @@ window.App = function App() {
       札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）\n' + 結果.map(x => x.表).join('\n') + '\n' + 結論
         + '\nGPU ' + GPU名.slice(0, 70) + (ソフト ? '（★GPU を使っていない＝CPU でまねて描いている）' : '')
         + '\n画面 ' + innerWidth + '×' + innerHeight + '・倍率 ' + (window.devicePixelRatio || 1) + '・3次元図 ' + Math.round(r.width) + '×' + Math.round(r.height)
-        + '\n（この表の画面写真を送ってください。クリックで閉じる）';
+        + '\n（この表の画面写真を送ってください。押すと閉じる）';
       札.onclick = () => 札.remove();
       window.__perfProbeResult = 結果; window.__perfProbeGPU = GPU名;
       console.table(結果.map(({ 名, fps, 中央ms, ページの中ms, 遅いコマ, コマ }) => ({ 名, fps, 中央ms, ページの中ms, 遅いコマ, コマ })));
@@ -17300,7 +17327,7 @@ window.App = function App() {
             <style>{_menuCss}</style>
             {/* ファイル */}
             <div style={{ position: 'relative', height: '100%', display: 'flex', alignItems: 'center' }}>
-              <button className="wanol-menubtn" style={menuBtnStyle(openMenu === 'file')} onClick={() => setOpenMenu(m => m === 'file' ? null : 'file')} onMouseEnter={() => { if (openMenu && openMenu !== 'file') setOpenMenu('file'); }}>{MENU_WORDS.file}</button>
+              <button className="wanol-menubtn" style={menuBtnStyle(openMenu === 'file')} onClick={() => setOpenMenu(m => m === 'file' ? null : 'file')} onPointerEnter={(e) => { if (e.pointerType === 'mouse' && openMenu && openMenu !== 'file') setOpenMenu('file'); }}>{MENU_WORDS.file}</button>
               {openMenu === 'file' && (
                 <div style={dropStyle}>
                   <div style={{ padding: '4px 12px', fontSize: 10, color: '#64748B' }}>（未実装）</div>
@@ -17309,7 +17336,7 @@ window.App = function App() {
             </div>
             {/* ウィンドウ */}
             <div style={{ position: 'relative', height: '100%', display: 'flex', alignItems: 'center' }}>
-              <button className="wanol-menubtn" style={menuBtnStyle(openMenu === 'win')} onClick={() => setOpenMenu(m => m === 'win' ? null : 'win')} onMouseEnter={() => { if (openMenu && openMenu !== 'win') setOpenMenu('win'); }}>{MENU_WORDS.win}</button>
+              <button className="wanol-menubtn" style={menuBtnStyle(openMenu === 'win')} onClick={() => setOpenMenu(m => m === 'win' ? null : 'win')} onPointerEnter={(e) => { if (e.pointerType === 'mouse' && openMenu && openMenu !== 'win') setOpenMenu('win'); }}>{MENU_WORDS.win}</button>
               {openMenu === 'win' && (
                 <div style={dropStyle}>
                   {WIN_DEFS.map(({ id, label }) => {
@@ -17351,7 +17378,7 @@ window.App = function App() {
             </div>
             {/* 表示 */}
             <div style={{ position: 'relative', height: '100%', display: 'flex', alignItems: 'center' }}>
-              <button className="wanol-menubtn" style={menuBtnStyle(openMenu === 'view')} onClick={() => setOpenMenu(m => m === 'view' ? null : 'view')} onMouseEnter={() => { if (openMenu && openMenu !== 'view') setOpenMenu('view'); }}>{MENU_WORDS.view}</button>
+              <button className="wanol-menubtn" style={menuBtnStyle(openMenu === 'view')} onClick={() => setOpenMenu(m => m === 'view' ? null : 'view')} onPointerEnter={(e) => { if (e.pointerType === 'mouse' && openMenu && openMenu !== 'view') setOpenMenu('view'); }}>{MENU_WORDS.view}</button>
               {openMenu === 'view' && (
                 <div style={dropStyle}>
                   <div style={{ padding: '4px 12px', fontSize: 10, color: '#64748B' }}>（未実装）</div>
@@ -17359,6 +17386,9 @@ window.App = function App() {
               )}
             </div>
 
+            {/* 【メニューを「上を通るだけで切り替える」のはマウスのときだけ・2026-11-30 スマホで ⚙ を押すとファイルのメニューが開いた】
+                タップの後にブラウザが出す「マウスが上に来た」の合図（座標 0,0 のファイルの上）で、開いたばかりの ⚙ がファイルに切り替わっていた。
+                onMouseEnter（タッチでも出る）でなく onPointerEnter の pointerType === 'mouse' だけで切り替える */}
             {/* 設定（歯車）。バーの右端。項目は SETTING_DEFS 1か所から作る・2026-11-23 */}
             {設定が使えるか() && (
               <div style={{ position: 'relative', height: '100%', display: 'flex', alignItems: 'center', marginLeft: 'auto' }}>
@@ -17406,6 +17436,16 @@ window.App = function App() {
                     <div style={{ borderTop: '1px solid #334155', marginTop: 4, paddingTop: 4 }}>
                       <button style={itemStyle(true)} data-setting-reset="1"
                         onClick={() => { setSettingDraft(null); setUiSettings({}); }}>既定に戻す</button>
+                    </div>
+                    {/* 【スマホでも使えるように・2026-11-30】コンソールで打つ __perfProbe() / __perfHud() をボタンからも */}
+                    <div style={{ borderTop: '1px solid #334155', marginTop: 4, paddingTop: 4 }}>
+                      <div style={{ padding: '2px 12px 2px', fontSize: 10, color: '#64748B' }}>重さを調べる</div>
+                      <button style={itemStyle(true)} data-perf-probe-btn="1"
+                        onClick={() => { setOpenMenu(null); setTimeout(() => { if (window.__perfProbe) window.__perfProbe(); }, 300); }}>
+                        自己診断（3次元図を自動で回して測る・約30秒）</button>
+                      <button style={itemStyle(true)} data-perf-hud-btn="1"
+                        onClick={() => { setOpenMenu(null); if (window.__perfHud) window.__perfHud(!perfHud); }}>
+                        {perfHud ? '速度の表示を消す' : '速度の表示（右上に fps）'}</button>
                     </div>
                   </div>
                 )}
@@ -20516,7 +20556,8 @@ window.App = function App() {
                 const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
                 const _ugGX = Math.max(2, Math.round(TW * mpp / 10));
                 const _ugGY = Math.max(2, Math.round(TH * mpp / 10));
-                const _ugPts = [[0,0],[TW,0],[TW,TH],[0,TH]].map(([x,y]) => proj(x, y, _ugZ));
+                const _形 = _groundPlateShape();
+                const _ugPts = _形.map(([x,y]) => proj(x, y, _ugZ));
                 const _ugEls = [];
                 // 側面4枚（スラブの厚み）
                 const _sides = [
@@ -20525,17 +20566,16 @@ window.App = function App() {
                   [[0,TH],[TW,TH],[TW,TH],[0,TH]], // 後面 y=TH
                   [[0,0],[0,TH],[0,TH],[0,0]],     // 左面 x=0
                 ];
-                [
-                  [[0,0],[TW,0]],   // 前面
-                  [[TW,0],[TW,TH]], // 右面
-                  [[TW,TH],[0,TH]], // 後面
-                  [[0,TH],[0,0]],   // 左面
-                ].forEach(([[x0,y0],[x1,y1]], si) => {
+                // 範囲の形の辺ごとに1枚。へこんだ形でも前後が崩れないよう、遠い壁から描く
+                _形.map((p0, si) => { const p1 = _形[(si + 1) % _形.length];
+                    return { si, p0, p1, d: proj((p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2, (_ugZ + _ugBotZ) / 2).depth }; })
+                  .sort((u, w) => w.d - u.d)
+                  .forEach(({ si, p0: [x0, y0], p1: [x1, y1] }) => {
                   const a=proj(x0,y0,_ugZ),b=proj(x1,y1,_ugZ),c=proj(x1,y1,_ugBotZ),d=proj(x0,y0,_ugBotZ);
                   _ugEls.push(<polygon key={`ug-side${si}`} points={`${a.x},${a.y} ${b.x},${b.y} ${c.x},${c.y} ${d.x},${d.y}`} fill={_ugC(0.55)} stroke={_ugC(0.85)} strokeWidth={0.8} />);
                 });
                 // 底面
-                const _botPts = [[0,0],[TW,0],[TW,TH],[0,TH]].map(([x,y]) => proj(x, y, _ugBotZ));
+                const _botPts = _形.map(([x,y]) => proj(x, y, _ugBotZ));
                 _ugEls.push(<polygon key="ug-bot" points={_botPts.map(p=>`${p.x},${p.y}`).join(" ")} fill={_ugC(0.55)} stroke={_ugC(0.6)} strokeWidth={0.8} />);
                 // 上面（トップ）
                 _ugEls.push(<polygon key="ug-floor" points={_ugPts.map(p=>`${p.x},${p.y}`).join(" ")} fill={_ugC(0.55)} stroke={_ugC(0.9)} strokeWidth={1} />);
@@ -20543,11 +20583,11 @@ window.App = function App() {
                   const segs = [];
                   for (let gx = 0; gx <= _ugGX; gx++) {
                     const xi = Math.round(TW * gx / _ugGX);
-                    segs.push([proj(xi, 0, _ugZ), proj(xi, TH, _ugZ)]);
+                    for (const [y0, y1] of _clipAxisLineToPoly(_形, 'x', xi)) segs.push([proj(xi, y0, _ugZ), proj(xi, y1, _ugZ)]);
                   }
                   for (let gy = 0; gy <= _ugGY; gy++) {
                     const yi = Math.round(TH * gy / _ugGY);
-                    segs.push([proj(0, yi, _ugZ), proj(TW, yi, _ugZ)]);
+                    for (const [x0, x1] of _clipAxisLineToPoly(_形, 'y', yi)) segs.push([proj(x0, yi, _ugZ), proj(x1, yi, _ugZ)]);
                   }
                   _pushGrid(_ugEls, 'ug-g', segs, _ugC(0.7));
                 }
@@ -20555,7 +20595,8 @@ window.App = function App() {
               };
               const _renderGround = () => {
                 // 不透明な下地はTW×TH全域（地下フィールドと同範囲）を塗りつぶして完全遮蔽
-                const _twPts = [[0,0],[TW,0],[TW,TH],[0,TH]].map(([x,y]) => proj(x,y,0));
+                const _形 = _groundPlateShape();
+                const _twPts = _形.map(([x,y]) => proj(x,y,0));
                 const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
                 const _gGX = Math.max(2, Math.round(TW * mpp / 10));
                 const _gGY = Math.max(2, Math.round(TH * mpp / 10));
@@ -20568,11 +20609,11 @@ window.App = function App() {
                   const segs = [];
                   for (let gx = 0; gx <= _gGX; gx++) {
                     const xi = Math.round(TW * gx / _gGX);
-                    segs.push([proj(xi, 0, 0), proj(xi, TH, 0)]);
+                    for (const [y0, y1] of _clipAxisLineToPoly(_形, 'x', xi)) segs.push([proj(xi, y0, 0), proj(xi, y1, 0)]);
                   }
                   for (let gy = 0; gy <= _gGY; gy++) {
                     const yi = Math.round(TH * gy / _gGY);
-                    segs.push([proj(0, yi, 0), proj(TW, yi, 0)]);
+                    for (const [x0, x1] of _clipAxisLineToPoly(_形, 'y', yi)) segs.push([proj(x0, yi, 0), proj(x1, yi, 0)]);
                   }
                   _pushGrid(els, 'gnd-g', segs, 'rgba(100,110,130,0.35)');
                 }
@@ -20590,7 +20631,7 @@ window.App = function App() {
                 _renderUnderground().forEach(e => ls.push(e));
               }
               // フィールド全体外枠（水色）
-              const fp3d = [[0,0,0],[TW,0,0],[TW,TH,0],[0,TH,0]].map(([x,y,z]) => proj(x,y,z));
+              const fp3d = _groundPlateShape().map(([x,y]) => proj(x,y,0));
               ls.push(<polygon key="field-rect" points={fp3d.map(p=>`${p.x},${p.y}`).join(" ")} fill="none" stroke="rgba(6,182,212,0.8)" strokeWidth={1.5} />);
 
               return ls;
