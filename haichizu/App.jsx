@@ -1091,6 +1091,19 @@ function _groundPlateShape() {
     return [[0, 0], [TW, 0], [TW, TH], [0, TH]];
   return drawAreaPolygonGrid().map(p => [p.x, p.y]);
 }
+// 【建物の外周線は1本の path にまとめる・2026-11-30 ユーザー報告「建物を作るボタンを押すとパソコンが固まるほど重くなる」「平面図を最小化すると多少マシ」】
+//   外周線を辺ごとに <line> で描いていたので、建物539件で平面図 9,399本・断面図／側面図 各2,300本（約1,900件なら平面図だけで約3万3千本）。
+//   部品の数だけ配置と塗りの手間がかかる。ブロックごと（断面図・側面図は建物と線種ごと）に1本の path（M…L… の並び）にまとめる。見た目は同じ（線の端の形も同じ）。
+//   旗 window.__BLD_OUTLINE_ONE_PATH=false で従来（辺ごとの <line>）
+function _bldOutlineOnePath() { return !(typeof window !== 'undefined' && window.__BLD_OUTLINE_ONE_PATH === false); }
+function _segsToPathD(segs) { let d = ''; for (const e of segs) d += 'M' + e.x1 + ',' + e.y1 + 'L' + e.x2 + ',' + e.y2; return d; }
+// 【画面で読めないほど小さい文字は描かない・2026-11-30 ユーザー要望「表示範囲によって画像を粗くするとかの処理…同様にできないのか」】
+//   平面図の建物の名前と頂点の文字（a, b, c…）は図面の大きさの文字なので、全体を見渡す倍率では 1px にも満たない（見えないのに配置と塗りの手間だけかかる）。
+//   画面で 3px 未満になる倍率では描かない（寄れば今までどおり出る）。旗 window.__TEXT_LOD=false で従来（いつも描く）
+function _textTooSmall(fontUnits, zoom) {
+  if (typeof window !== 'undefined' && window.__TEXT_LOD === false) return false;
+  return fontUnits * (zoom || 1) < 3;
+}
 // 軸に平行な線（axis='x' なら x=v の縦線、'y' なら y=v の横線）を形 P（[[x,y],...]）の中の区間に切る。[[a,b],...]（線に沿った座標）を返す
 function _clipAxisLineToPoly(P, axis, v) {
   // 形のいちばん端にちょうど乗る線（四角の右端・下端など）は、交わりの判定が半開きなので少し内側で数える
@@ -18391,6 +18404,9 @@ window.App = function App() {
                       // この辺が他のブロックと共有されているか（判定は _bldSharedEdgePoly 1つ。寸法と共用）
                       if (!_bldSharedEdgePoly(blocks, bi, p1, p2)) edges.push({ p1, p2 });
                     }
+                    if (_bldOutlineOnePath()) return edges.length ? <path key={`o${bi}`} data-bld-outline={bid} fill="none"
+                      d={_segsToPathD(edges.map(e => ({ x1: e.p1.x, y1: e.p1.y, x2: e.p2.x, y2: e.p2.y })))}
+                      stroke={isSel ? "#3B82F6" : b.color} strokeWidth={isSel ? 2 : 1} pointerEvents="none" /> : null;
                     return edges.map((e, ei) => <line key={`${bi}-${ei}`} x1={e.p1.x} y1={e.p1.y} x2={e.p2.x} y2={e.p2.y}
                       stroke={isSel ? "#3B82F6" : b.color} strokeWidth={isSel ? 2 : 1} pointerEvents="none" />);
                   })}
@@ -18421,7 +18437,7 @@ window.App = function App() {
                     return _bldDimLabels({ keyPrefix: 'p' + bid, edges: _dimEdges, zoom: planZoom, color: '#2563EB',
                       inside: (x, y) => _外P.some(b4 => _ptInPoly(b4.points, x, y)) });
                   })()}
-                  <text x={cx} y={cy + 4} textAnchor="middle" fontSize={8} fontWeight={700} fill="#475569" opacity={0.5} pointerEvents="none">{blocks[0].label}</text>
+                  {!_textTooSmall(8, planZoom) && <text x={cx} y={cy + 4} textAnchor="middle" fontSize={8} fontWeight={700} fill="#475569" opacity={0.5} pointerEvents="none">{blocks[0].label}</text>}
                   {bldEditMode && <text x={cx} y={cy + 14} textAnchor="middle" fontSize={7} fill="#94A3B8" pointerEvents="none">{Math.round((blocks[0].zBottom || 0) * 10) / 10}~{Math.round((blocks[0].zTop != null ? blocks[0].zTop : 40) * 10) / 10}m</text>}
                   {/* 頂点ラベル (a, b, c, ...) — 箱の外側にオフセット */}
                   {blocks.filter(b2 => !b2._sharedWall).map((b2, bi2) => {
@@ -18436,6 +18452,7 @@ window.App = function App() {
                     //   旗 window.__PLAN_VERTEX_LABELS_ALL = true で従来（全部に出す）。
                     const _全部に出す = (typeof window === "undefined" || window.__PLAN_VERTEX_LABELS_ALL !== false);   // 【え・2026-11-23 ユーザー指示「一旦残しておけ」】既定は従来どおり全部に出す。false で選択中だけ
                     if (!_全部に出す && b2.buildingId !== selectedBld) return null;   // 選んでいなければ1つも出さない
+                    if (_textTooSmall(7, planZoom)) return null;   // 画面で読めない大きさの倍率では出さない（寄れば出る）
                     const vp = b2.points;
                     if (!vp || vp.length < 3) return null;
                     const vcx = vp.reduce((s,p)=>s+p.x,0)/vp.length;
@@ -19313,6 +19330,7 @@ window.App = function App() {
                     else _selectBuilding(bid, 'elev');
                   }} />);
                 // 各ブロックの外周線（共有辺を除外）
+                const _外周_実線 = [], _外周_点線 = [];
                 rects.forEach((r, ri) => {
                   const edges = [
                     { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y1, axis: 'h', pos: r.y1, a: r.x1, b_: r.x2 },
@@ -19330,11 +19348,17 @@ window.App = function App() {
                       return oEdges.some(oe => oe.axis === e.axis && Math.abs(oe.pos - e.pos) < 1 &&
                         Math.min(e.a, e.b_) < Math.max(oe.a, oe.b_) && Math.min(oe.a, oe.b_) < Math.max(e.a, e.b_));
                     });
-                    if (!isShared) ls.push(<line key={`ebl${bid}${ri}${ei}`} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2}
+                    if (!isShared) {
+                      if (_bldOutlineOnePath()) (r.zBot < 0 ? _外周_点線 : _外周_実線).push(e);
+                      else ls.push(<line key={`ebl${bid}${ri}${ei}`} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2}
                       stroke={isSel ? "#3B82F6" : blocks[0].color} strokeWidth={isSel ? 2/_ez : 1/_ez} pointerEvents="none"
                       strokeDasharray={r.zBot < 0 ? "3,2" : "none"} />);
+                    }
                   });
                 });
+                // 外周線は建物と線種（地下は点線）ごとに1本の path（_bldOutlineOnePath）
+                [[_外周_実線, 'none'], [_外周_点線, '3,2']].forEach(([L, da], k) => { if (L.length) ls.push(<path key={`eblp${bid}${k}`} data-bld-outline={bid}
+                  d={_segsToPathD(L)} fill="none" stroke={isSel ? "#3B82F6" : blocks[0].color} strokeWidth={isSel ? 2/_ez : 1/_ez} pointerEvents="none" strokeDasharray={da} />); });
                 // 【2026-09-22 段階2a】ガワの厚み。左右の端から内側に縦線（壁の内法の位置）。
                 //   厚みが未設定の建屋では何も出ない（従来どおり）
                 if (rects.length) {
@@ -19773,6 +19797,7 @@ window.App = function App() {
                     if (bldEditMode) { setSelectedBld(bid); setSelectedBldView('side'); }
                     else _selectBuilding(bid, 'side');
                   }} />);
+                const _外周_実線 = [], _外周_点線 = [];
                 rects.forEach((r, ri) => {
                   const edges = [
                     { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y1, axis: 'h', pos: r.y1, a: r.x1, b_: r.x2 },
@@ -19790,11 +19815,17 @@ window.App = function App() {
                       return oEdges.some(oe => oe.axis === e.axis && Math.abs(oe.pos - e.pos) < 1 &&
                         Math.min(e.a, e.b_) < Math.max(oe.a, oe.b_) && Math.min(oe.a, oe.b_) < Math.max(e.a, e.b_));
                     });
-                    if (!isShared) ls.push(<line key={`sbl${bid}${ri}${ei}`} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2}
+                    if (!isShared) {
+                      if (_bldOutlineOnePath()) (r.zBot < 0 ? _外周_点線 : _外周_実線).push(e);
+                      else ls.push(<line key={`sbl${bid}${ri}${ei}`} x1={e.x1} y1={e.y1} x2={e.x2} y2={e.y2}
                       stroke={isSel ? "#3B82F6" : blocks[0].color} strokeWidth={isSel ? 2/_sz : 1/_sz} pointerEvents="none"
                       strokeDasharray={r.zBot < 0 ? "3,2" : "none"} />);
+                    }
                   });
                 });
+                // 外周線は建物と線種（地下は点線）ごとに1本の path（_bldOutlineOnePath）
+                [[_外周_実線, 'none'], [_外周_点線, '3,2']].forEach(([L, da], k) => { if (L.length) ls.push(<path key={`sblp${bid}${k}`} data-bld-outline={bid}
+                  d={_segsToPathD(L)} fill="none" stroke={isSel ? "#3B82F6" : blocks[0].color} strokeWidth={isSel ? 2/_sz : 1/_sz} pointerEvents="none" strokeDasharray={da} />); });
                 // 【2026-09-22 段階2a】断面図と同じ規則でガワの厚みを出す
                 if (rects.length) {
                   const _wx0 = Math.min(...rects.map(r => r.x1)), _wx1 = Math.max(...rects.map(r => r.x2));
