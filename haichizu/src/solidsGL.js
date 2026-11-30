@@ -341,6 +341,65 @@ function solidsGLOrder(G, 列, 長さ, 線なし) {
   return o;
 }
 
+// ══ 並べ直しを数コマに分ける・2026-11-30 ユーザー報告「回転させるときがやはりじゃっかんカクつく」══
+// 【なぜ】回している間の並べ直し（0.15秒に1回）は、番号の列（約325万個）を作り直して GPU へ送るので1回で十数ms〜。
+//   その1コマだけ重く、0.15秒ごとにコマが遅れる＝カクつく（利用者の自己診断: 重いコマで フレームの処理 27ms）。
+// 【どうする】番号の列を作る仕事と送る仕事を、1コマ数msずつに分けて進める。描くのは出来上がるまで前の並び（前の入れ物）のまま。
+//   出来上がったら、いま描いていない入れ物へ送り終えた所で差し替える（3つの入れ物を回すので、描いている最中の入れ物には書かない）。
+//   中身は一度に作るのと同じ（同じ並び・同じ番号）。止まったときは呼ぶ側が今まで通りその場で正確に並べ直す。
+// 仕事を始める（番号の列はまだ作らない）。入れ物を回さない設定（__CAB_GL_IDX_RING=false）では分けられないので null
+function solidsGLOrderBegin(G, 列, 長さ, 線なし) {
+  if (!G || !G.gl || !G.B || !G.idxRing || G.idxRing.length < 2) return null;
+  if (typeof window !== 'undefined' && (window.__CAB_GL_IDX_RING === false || window.__CAB_GL_SORT_TYPED === false)) return null;
+  return { 列, 長さ, 線なし, B: G.B, k: 0, o: 0, 段: '作る', 送り先: -1, 送った: 0, コマ: 0 };
+}
+// 仕事を進める。予算ms を使い切ったら止める。終わって差し替えたら true（終わっていなければ false・取り消すべきなら null）
+function solidsGLOrderStep(G, J, 予算ms) {
+  if (!G || !G.gl || !J || J.B !== G.B) return null;
+  const gl = G.gl, B = G.B, out = G.idxCpu;
+  const t0 = performance.now(), 予算 = Number.isFinite(予算ms) ? 予算ms : Infinity;
+  J.コマ++;
+  if (J.段 === '作る') {
+    const idx = B.idx, 範 = B.範囲, u32 = G.u32, 塗 = (J.線なし && B.塗り終わり) ? B.塗り終わり : null, 列 = J.列;
+    let k = J.k, o = J.o;
+    while (k < J.長さ) {
+      const 区切り = Math.min(J.長さ, k + 4096);
+      for (; k < 区切り; k++) {
+        const p = 列[k] * 2, s = 範[p], e = 塗 ? 塗[列[k]] : 範[p + 1];
+        if (e <= s) continue;
+        if (u32 && e - s > 64) { out.set(idx.subarray(s, e), o); o += e - s; }
+        else for (let i = s; i < e; i++) out[o++] = idx[i];
+      }
+      if (performance.now() - t0 >= 予算) break;
+    }
+    J.k = k; J.o = o;
+    if (k < J.長さ) return false;
+    J.段 = '送る';
+    // 送り先＝次の入れ物（いま描いている入れ物でも、1つ前に描いた入れ物でもない）
+    J.送り先 = ((G.idxK || 0) + 1) % G.idxRing.length;
+    if (performance.now() - t0 >= 予算) return false;
+  }
+  if (J.段 === '送る') {
+    const 単 = out.BYTES_PER_ELEMENT;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.idxRing[J.送り先]);
+    const 一回 = 1 << 19;   // 約52万個ずつ
+    while (J.送った < J.o) {
+      const n = Math.min(一回, J.o - J.送った);
+      gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, J.送った * 単, out.subarray(J.送った, J.送った + n));
+      J.送った += n;
+      if (J.送った < J.o && performance.now() - t0 >= 予算) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx); return false; }
+    }
+    // 差し替え（描くのは送り終えた入れ物）
+    G.idxK = J.送り先; G.bufIdx = G.idxRing[J.送り先];
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
+    G.番号 = J.o;
+    G.送り直し = (G.送り直し || 0) + 1;
+    J.段 = '済';
+    return true;
+  }
+  return J.段 === '済';
+}
+
 // 描く。mat は makeProjMatrix の列優先16要素。cw, ch は CSS 画素の大きさ、sc は letterbox の倍率
 // 【canvas の大きさ】変わったときだけ代入する（毎回代入すると中身が消える・確保し直しで重い）
 function solidsGLDraw(G, mat, cw, ch, dpr, sc) {
