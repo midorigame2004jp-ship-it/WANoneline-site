@@ -18450,7 +18450,9 @@ window.App = function App() {
                     //   直方体1つで4文字。地図から数百件取り込むと平面図が先に重くなる。
                     //   ラベルは「どの頂点を触るか」を見るためのものなので、選んだ建屋だけで足りる。
                     //   旗 window.__PLAN_VERTEX_LABELS_ALL = true で従来（全部に出す）。
-                    const _全部に出す = (typeof window === "undefined" || window.__PLAN_VERTEX_LABELS_ALL !== false);   // 【え・2026-11-23 ユーザー指示「一旦残しておけ」】既定は従来どおり全部に出す。false で選択中だけ
+                    // 【2026-11-30 ユーザー指示「頂点の文字が重いのか？であれば非表示して」】既定を「選んだ建屋だけ」にした（建物539件で頂点の文字 約2,150個）。
+                    //   旗 window.__PLAN_VERTEX_LABELS_ALL = true で従来（全部の建屋に出す）
+                    const _全部に出す = (typeof window !== "undefined" && window.__PLAN_VERTEX_LABELS_ALL === true);
                     if (!_全部に出す && b2.buildingId !== selectedBld) return null;   // 選んでいなければ1つも出さない
                     if (_textTooSmall(7, planZoom)) return null;   // 画面で読めない大きさの倍率では出さない（寄れば出る）
                     const vp = b2.points;
