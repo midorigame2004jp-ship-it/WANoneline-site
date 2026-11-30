@@ -571,6 +571,22 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     // 範囲の長い辺（メートル）。点の数は標高データの細かさで割って決める（gsiFetchGridFor）
     const _長m = Math.max((b.east - b.west) * 111320 * Math.cos(((b.north + b.south) / 2) * Math.PI / 180), (b.north - b.south) * 111320);
     const 格子 = gsiFetchGridFor(demSource, _長m);
+    // 【点の数は縦横で別に・2026-11-30 ユーザー報告「地面を作るのも…時間がかかってしまう」】
+    //   従来は長い辺の点の数で正方形に取っていた。横長・縦長の範囲では短い辺の方向に必要より細かく取り、
+    //   点の数（取る・作る時間・覚える量）が無駄に増えていた。点の間隔（長い辺で決まる）を縦横そろえ、短い辺はその間隔で割った数にする。
+    //   図面を回しているときは図面の四角（TW×TH）の縦横で決める（標高は図面の格子の点で取るため）。
+    //   旗 window.__GSI_GRID_ASPECT = false で従来（正方形）＝陽性対照。
+    const _縦横 = !(typeof window !== 'undefined' && window.__GSI_GRID_ASPECT === false);
+    const _mppG = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+    const _図面で = (typeof FIELD_CENTER !== 'undefined' && FIELD_CENTER && typeof TW === 'number' && typeof TH === 'number' && TW > 0 && TH > 0);
+    const _横m = _図面で ? TW * _mppG : (b.east - b.west) * 111320 * Math.cos(((b.north + b.south) / 2) * Math.PI / 180);
+    const _縦m = _図面で ? TH * _mppG : (b.north - b.south) * 111320;
+    const _長辺m = Math.max(_横m, _縦m, 1e-9);
+    const _間m = _長辺m / Math.max(1, 格子 - 1);
+    // 狭い範囲の決まり（最低の点の数＝gsiFetchGridFor の基）は縦横それぞれに当てる＝狭い範囲は従来どおり（正方形）。広い範囲だけ短い辺の点が減る
+    const _基 = gsiFetchGridFor(demSource, 0);
+    const _数 = (m) => Math.min(格子, Math.max(_基, Math.ceil(m / _間m - 1e-9) + 1));
+    const 格子横 = _縦横 ? _数(_横m) : 格子, 格子縦 = _縦横 ? _数(_縦m) : 格子;
     // 精度の高い順に重ねて読む（dem5a が無い画素は dem から）。
     // 「1種類で1枚でも取れたら打ち切る」にすると、取れなかったタイルの範囲が
     // 丸ごと欠けて平らになる（2026-11-23 ユーザー実機報告）。
@@ -590,7 +606,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     // 図面を回しているときは、標高を図面の格子の点（図面の向き）で取る（地面の格子は図面に重ねて描くため）
     const _図面の点 = (typeof FIELD_CENTER !== 'undefined' && FIELD_CENTER)
       ? ((r, c, rows, cols) => gridToGeo(TW * (cols === 1 ? 0 : c / (cols - 1)), TH * (rows === 1 ? 0 : r / (rows - 1)))) : null;
-    const data = gsiBuildElevationGrid(b, 格子, 格子, reader, { seaLevel: 0, sampleAt: _図面の点 });
+    const data = gsiBuildElevationGrid(b, 格子横, 格子縦, reader, { seaLevel: 0, sampleAt: _図面の点 });
     if (!data) {
       setBusy(null);
       setMsg('この範囲の標高データが取れませんでした');
@@ -602,7 +618,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     setMsg('地面を作りました：' + reader.kind + '／標高 '
       + data.minElevation.toFixed(1) + '〜' + data.maxElevation.toFixed(1) + ' m（高低差 ' + 差.toFixed(1) + ' m）'
       + '／3次元図の 0m ＝ この範囲の陸地の最低標高 ' + data.minElevation.toFixed(1) + ' m（海抜。海は基準に含めない）'
-      + '／取り込み ' + 格子 + '×' + 格子 + ' 点（表示の細かさは設定で後から変えられます）'
+      + '／取り込み ' + 格子横 + '×' + 格子縦 + ' 点（表示の細かさは設定で後から変えられます）'
       + '／タイル ' + 内訳
       + (data._gsi.missing ? '／取れなかった ' + data._gsi.missing + ' 点は 0m（海面）で埋めた' : ''));
     if (typeof onTerrain === 'function') onTerrain(data);

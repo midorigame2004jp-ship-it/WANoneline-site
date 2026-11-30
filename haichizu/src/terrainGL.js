@@ -244,3 +244,254 @@ function terrainGLReadPixel(G, x, y) {
 // id（1以上の整数）と色の相互変換。0 は「何も無い」
 function glIdToColor(id) { return [(id >> 16) & 255, (id >> 8) & 255, id & 255]; }
 function glColorToId(c) { return c ? ((c[0] << 16) | (c[1] << 8) | c[2]) : 0; }
+// ══ 道路・水面の塗りを GPU の「型抜き」（ステンシル）で描く・2026-11-30 ══
+// 【なぜ】canvas 2D の塗りは**毎コマ**全部の点（広い範囲で約5万5千点・4千面）を写して塗り直していた。
+//   回転のたびに約50ms かかり、回転が重い一番の原因だった（実測: 塗りを切ると 1コマ 71ms → 17ms）。
+//   形は地面に乗せた時点で決まっている（カメラに依らない）ので、**GPU に1回だけ送り、毎コマは行列だけ**にする。
+// 【外部の道具を使わない】多角形を三角形に割らずに塗る昔からの方法（型抜き）:
+//   ① 輪ごとに「最初の点を要にした扇」の三角形を描き、色は書かずに**型（ステンシル）だけ数える**
+//      （表向きの三角形は +1・裏向きは -1）。点の上を通る回数＝巻き数になる。
+//   ② 面を覆う箱を描き、**型が 0 でない所だけ**色を塗り、ついでに型を 0 に戻す。
+//   canvas 2D の nonzero と同じ結果になる（自己交差・凹形・穴も同じ規則）。
+// 【穴は向きで抜く】外側の輪と穴の輪を逆向きにそろえておけば、穴の中は +1-1=0 で塗られない
+//   （evenodd の面も nonzero と同じ結果になる＝1つの規則で描ける）。
+// 【同じ色が続く面はまとめて1回】色はすべて不透明なので、重なっても結果は変わらない。
+//   向きをそろえているので重なった所は +2 になり、打ち消し合って穴になることもない。
+// 【範囲の形で切る】切りの輪は型の一番上のビット（0x80）に描き、塗りの判定で「上のビットが立っていて、
+//   下の7ビットが 0 でない」＝ (0x80 < 型) を1回の比較で見る。
+// 【重なり順】地面の上に、奥行きを見ずに重ねる（いまの canvas 2D の層と同じ）。
+//   半透明は canvas 要素の CSS opacity（地面と同じ 0.7）＝合成の仕方も今までと同じ。
+const GPGL_VS = [
+  'attribute vec3 aPos;',
+  'uniform mat4 uMVP;',
+  'void main() { gl_Position = uMVP * vec4(aPos, 1.0); }',
+].join('\n');
+const GPGL_FS = [
+  'precision mediump float;',
+  'uniform vec4 uCol;',
+  'void main() { gl_FragColor = uCol; }',
+].join('\n');
+
+// WebGL を用意する（型＝ステンシル付き）。使えなければ null か { gl:null, 失敗 }（呼ぶ側が canvas 2D に落ちる）
+function groundPaintGLCreate(canvas) {
+  if (!canvas || typeof canvas.getContext !== 'function') return null;
+  let gl = null;
+  try {
+    // 縁の滑らかさは canvas 2D と同じにするため既定で入れる（window.__GROUND_PAINT_GL_AA = false で切る）
+    const _aa = !(typeof window !== 'undefined' && window.__GROUND_PAINT_GL_AA === false);
+    const o = { alpha: true, antialias: _aa, depth: false, stencil: true, premultipliedAlpha: true };
+    gl = canvas.getContext('webgl', o) || canvas.getContext('experimental-webgl', o);
+  } catch (e) { return null; }
+  if (!gl) return null;
+  const at = gl.getContextAttributes && gl.getContextAttributes();
+  if (!at || !at.stencil) return { gl: null, 失敗: '型（ステンシル）が使えない' };
+  let prog;
+  try {
+    const vs = _tglShader(gl, gl.VERTEX_SHADER, GPGL_VS);
+    const fs = _tglShader(gl, gl.FRAGMENT_SHADER, GPGL_FS);
+    prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs); gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('リンク: ' + gl.getProgramInfoLog(prog));
+  } catch (e) {
+    return { gl: null, 失敗: String(e && e.message).slice(0, 120) };
+  }
+  return {
+    gl, prog,
+    aPos: gl.getAttribLocation(prog, 'aPos'),
+    uMVP: gl.getUniformLocation(prog, 'uMVP'),
+    uCol: gl.getUniformLocation(prog, 'uCol'),
+    // 粗い地形用と細かい地形用の2つ（止める・動かすで行き来しても送り直さない）
+    口: {},
+  };
+}
+
+// 色の文字列 → [r,g,b]（0..1）。読めなければ null
+function _gpglColor(c) {
+  const s = String(c == null ? '' : c).trim();
+  let m = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(s);
+  if (m) {
+    const h = m[1].length === 3 ? m[1].split('').map(x => x + x).join('') : m[1];
+    return [parseInt(h.slice(0, 2), 16) / 255, parseInt(h.slice(2, 4), 16) / 255, parseInt(h.slice(4, 6), 16) / 255];
+  }
+  m = /^rgba?\(([^)]+)\)$/i.exec(s);
+  if (m) {
+    const a = m[1].split(',').map(x => parseFloat(x));
+    if (a.length >= 3 && a.slice(0, 3).every(Number.isFinite)) return [a[0] / 255, a[1] / 255, a[2] / 255];
+  }
+  return null;
+}
+
+// 塗る面の列から頂点を作る（カメラに依らない＝地面に乗せ直したときだけ呼ぶ）
+//   面ら … [{ 輪ら: [[{x,y,z}...], ...]（先頭が外側・残りが穴）, 色 }]
+//   切り … 範囲の形の輪 [{x,y,z}...]（無ければ null）
+// 戻り: { pos: Float32Array, 束: [{色:[r,g,b], s0, sN, c0, cN, 面}], 切り: {s0,sN}|null, 箱: [x0,y0,z0,x1,y1,z1], 三角形, 読めない色 }
+//   色が読めない面は飛ばさず、読めない数を返す（呼ぶ側が canvas 2D に落とす判断に使う）
+function groundPaintGLBuild(面ら, 切り) {
+  // 輪の符号付き面積（x,y 平面）
+  const 面積 = (R) => { let a = 0; for (let i = 0, n = R.length; i < n; i++) { const p = R[i], q = R[(i + 1) % n]; a += p.x * q.y - q.x * p.y; } return a; };
+  let 点 = 0;
+  const 輪の点 = (R) => (R && R.length >= 3) ? R.length : 0;
+  for (const f of 面ら) for (const R of f.輪ら) { const n = 輪の点(R); if (n) 点 += (n - 2) * 3; }
+  if (切り) { const n = 輪の点(切り); if (n) 点 += (n - 2) * 3; }
+  点 += 面ら.length * 36;   // 面ごとに箱を足すとしても足りる大きさ（実際は束ごと）
+  // 縁の線（継ぎ目隠し＝canvas 2D の stroke と同じ役目）: 辺ごとに2点
+  for (const f of 面ら) for (const R of f.輪ら) { const n = 輪の点(R); if (n) 点 += n * 2; }
+  const pos = new Float32Array(点 * 3);
+  let w = 0;
+  const 置 = (x, y, z) => { pos[w++] = x; pos[w++] = y; pos[w++] = z; };
+  // 扇: 向きを dir（+1 そのまま／-1 逆順）でそろえて (p0, pi, pi+1)
+  const 扇 = (R, dir) => {
+    const n = R.length;
+    const at = (k) => R[dir > 0 ? k : (n - k) % n];
+    const p0 = at(0);
+    for (let k = 1; k < n - 1; k++) {
+      const a = at(k), b = at(k + 1);
+      置(p0.x, p0.y, p0.z); 置(a.x, a.y, a.z); 置(b.x, b.y, b.z);
+    }
+  };
+  const 全箱 = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+  const 箱を足す = (B, R) => {
+    for (const p of R) {
+      if (p.x < B[0]) B[0] = p.x; if (p.y < B[1]) B[1] = p.y; if (p.z < B[2]) B[2] = p.z;
+      if (p.x > B[3]) B[3] = p.x; if (p.y > B[4]) B[4] = p.y; if (p.z > B[5]) B[5] = p.z;
+    }
+  };
+  // 箱（36頂点）。面の点の写しはこの箱の写しの中に必ず入る
+  const 箱を描く = (B) => {
+    const [x0, y0, z0, x1, y1, z1] = B;
+    const v = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
+    const F = [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]];
+    for (const [a, b, c, d] of F) { for (const k of [a, b, c, a, c, d]) 置(v[k][0], v[k][1], v[k][2]); }
+  };
+  let 切り範囲 = null;
+  if (切り && 輪の点(切り)) {
+    const s0 = w / 3; 扇(切り, 1); 切り範囲 = { s0, sN: w / 3 - s0 };
+  }
+  const 束 = [];
+  let 読めない色 = 0, 三角形 = 0;
+  let i = 0;
+  while (i < 面ら.length) {
+    const 色文字 = 面ら[i].色;
+    let j = i;
+    while (j < 面ら.length && 面ら[j].色 === 色文字) j++;
+    const 色 = _gpglColor(色文字);
+    if (!色) { 読めない色 += j - i; i = j; continue; }
+    const s0 = w / 3;
+    const B = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (let k = i; k < j; k++) {
+      const f = 面ら[k];
+      // 外側の輪は正の向き・穴は負の向きにそろえる（穴の中は +1-1=0 で塗られない）
+      f.輪ら.forEach((R, ri) => {
+        if (!輪の点(R)) return;
+        const s = 面積(R) >= 0 ? 1 : -1;
+        if (ri === 0) { 扇(R, s); 箱を足す(B, R); }
+        else 扇(R, -s);
+      });
+    }
+    const sN = w / 3 - s0;
+    三角形 += sN / 3;
+    if (sN > 0 && Number.isFinite(B[0])) {
+      const c0 = w / 3; 箱を描く(B); const cN = w / 3 - c0;
+      // 縁の線（外側も穴も。canvas 2D は面のパス全体をなぞっている）
+      const l0 = w / 3;
+      for (let k = i; k < j; k++) for (const R of 面ら[k].輪ら) {
+        const n = 輪の点(R); if (!n) continue;
+        for (let q = 0; q < n; q++) { const a = R[q], b = R[(q + 1) % n]; 置(a.x, a.y, a.z); 置(b.x, b.y, b.z); }
+      }
+      const lN = w / 3 - l0;
+      束.push({ 色, s0, sN, c0, cN, l0, lN, 面: j - i });
+      for (let q = 0; q < 3; q++) { if (B[q] < 全箱[q]) 全箱[q] = B[q]; if (B[q + 3] > 全箱[q + 3]) 全箱[q + 3] = B[q + 3]; }
+    }
+    i = j;
+  }
+  return { pos: pos.subarray(0, w), 束, 切り: 切り範囲, 箱: 全箱, 三角形, 読めない色 };
+}
+
+// 頂点を送る（口＝'粗' か '細'。版が同じなら送らない）
+function groundPaintGLUpload(G, 口, built, 版) {
+  if (!G || !G.gl) return false;
+  const gl = G.gl;
+  const S = G.口[口] || (G.口[口] = { buf: gl.createBuffer(), 版: null });
+  if (版 != null && S.版 === 版) { G.送った = false; return true; }
+  gl.bindBuffer(gl.ARRAY_BUFFER, S.buf);
+  gl.bufferData(gl.ARRAY_BUFFER, built.pos, gl.STATIC_DRAW);
+  S.束 = built.束; S.切り = built.切り; S.版 = 版; S.箱 = built.箱;
+  G.送った = true;
+  return true;
+}
+
+// 描く。mat は列優先の16要素（makeProjMatrix が返す物・地面と同じ行列）。戻りは描いた束の数（0＝描いていない）
+// opts.縁 … true なら面の縁を同じ色の 1px の線でなぞる（canvas 2D の継ぎ目隠しと同じ役目。
+//   細い道路が画素より細くても最低 1px で見える。なぞらないと細い道が途切れて薄く見える）
+function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
+  const _縁 = !(opts && opts.縁 === false);
+  if (!G || !G.gl) return 0;
+  const S = G.口[口];
+  if (!S || !S.束) return 0;
+  const gl = G.gl, cv = gl.canvas;
+  const w = Math.max(1, Math.round(cw * (dpr || 1)));
+  const h = Math.max(1, Math.round(ch * (dpr || 1)));
+  if (cv.width !== w) cv.width = w;
+  if (cv.height !== h) cv.height = h;
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clearStencil(0);
+  gl.stencilMask(0xFF);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  if (!S.束.length) return 0;
+  gl.disable(gl.DEPTH_TEST);
+  gl.disable(gl.CULL_FACE);
+  gl.disable(gl.BLEND);
+  gl.enable(gl.STENCIL_TEST);
+  gl.useProgram(G.prog);
+  gl.uniformMatrix4fv(G.uMVP, false, mat);
+  gl.bindBuffer(gl.ARRAY_BUFFER, S.buf);
+  gl.enableVertexAttribArray(G.aPos);
+  gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
+  gl.frontFace(gl.CCW);
+  // opts.切りなし … 検査の陽性対照（範囲の形で切らない）。製品は立てない
+  const 切り = (opts && opts.切りなし) ? null : S.切り;
+  if (切り) {
+    // 範囲の形を上のビットへ（通るたびに反転＝偶奇。単純な輪なら nonzero と同じ）
+    gl.colorMask(false, false, false, false);
+    gl.stencilMask(0x80);
+    gl.stencilFunc(gl.ALWAYS, 0, 0xFF);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
+    gl.drawArrays(gl.TRIANGLES, 切り.s0, 切り.sN);
+  }
+  for (const k of S.束) {
+    // ① 型を数える（下の7ビット。表向き +1・裏向き -1）
+    gl.colorMask(false, false, false, false);
+    gl.stencilMask(0x7F);
+    gl.stencilFunc(gl.ALWAYS, 0, 0xFF);
+    gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
+    gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.DECR_WRAP);
+    gl.drawArrays(gl.TRIANGLES, k.s0, k.sN);
+    // ② 型が 0 でない所だけ塗り、型を 0 に戻す（通らなかった所も戻す＝次の束に残さない）
+    gl.colorMask(true, true, true, true);
+    if (切り) gl.stencilFunc(gl.LESS, 0x80, 0xFF);
+    else gl.stencilFunc(gl.NOTEQUAL, 0, 0x7F);
+    gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
+    gl.uniform4f(G.uCol, k.色[0], k.色[1], k.色[2], 1);
+    gl.drawArrays(gl.TRIANGLES, k.c0, k.cN);
+    // ③ 縁の線（範囲の形の中だけ＝上のビットだけを見る。型は書き換えない）
+    if (_縁 && k.lN > 0) {
+      if (切り) { gl.stencilFunc(gl.EQUAL, 0x80, 0x80); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP); }
+      else gl.disable(gl.STENCIL_TEST);
+      gl.drawArrays(gl.LINES, k.l0, k.lN);
+      if (!切り) gl.enable(gl.STENCIL_TEST);
+    }
+  }
+  gl.disable(gl.STENCIL_TEST);
+  gl.stencilMask(0xFF);
+  return S.束.length;
+}
+
+function groundPaintGLClear(G) {
+  if (!G || !G.gl) return;
+  const gl = G.gl;
+  gl.clearColor(0, 0, 0, 0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+}

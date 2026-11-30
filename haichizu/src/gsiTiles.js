@@ -202,18 +202,62 @@ async function gsiLoadElevationReader(bounds, z, kind, onProgress) {
   const 仕事 = [];
   for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) 仕事.push({ tx, ty });
   const 同時 = 8;
-  for (let i = 0; i < 仕事.length; i += 同時) {
-    await Promise.all(仕事.slice(i, i + 同時).map(async ({ tx, ty }) => {
-      const u = gsiTileUrl(kind, z, tx, ty);
-      const grid = (gsiTileExt(kind) === 'png')
-        ? await gsiLoadDemPng(u)
-        : await (async () => { const txt = await gsiFetchText(u); return txt ? gsiParseDemTxt(txt) : null; })();
-      if (grid) 取れた++;
-      tiles.set(tx + '/' + ty, grid);
-      済++;
-      if (typeof onProgress === 'function') onProgress(済, 全, 取れた);
-    }));
+  const 一枚 = async ({ tx, ty }) => {
+    const u = gsiTileUrl(kind, z, tx, ty);
+    const grid = (gsiTileExt(kind) === 'png')
+      ? await gsiLoadDemPng(u)
+      : await (async () => { const txt = await gsiFetchText(u); return txt ? gsiParseDemTxt(txt) : null; })();
+    if (grid) 取れた++;
+    tiles.set(tx + '/' + ty, grid);
+    済++;
+    if (typeof onProgress === 'function') onProgress(済, 全, 取れた);
+  };
+  // 【常に8枚取り寄せ続ける・2026-11-30 ユーザー報告「地面を作るのも…時間がかかってしまう」】
+  //   8枚ずつまとめて「全部届くまで次を投げない」作りだと、1枚遅いタイルがあるたびに残り7本が空いて待つ
+  //   （実測: 広い範囲で150枚・1枚の中央 約0.46秒）。1枚届いたらすぐ次を投げる（同時に取る数は同じ 8＝サーバーへの負担は同じ）。
+  //   旗 globalThis.__GSI_TILE_POOL = false で従来（8枚ずつまとめて待つ）
+  if (!(typeof globalThis !== 'undefined' && globalThis.__GSI_TILE_POOL === false)) {
+    let 次 = 0;
+    const 走る = async () => { while (次 < 仕事.length) { const w = 仕事[次++]; await 一枚(w); } };
+    await Promise.all(Array.from({ length: Math.min(同時, 仕事.length) }, 走る));
+  } else {
+    for (let i = 0; i < 仕事.length; i += 同時) await Promise.all(仕事.slice(i, i + 同時).map(一枚));
   }
+  // 【速く読む・2026-11-30 ユーザー報告「地面を作るのも…処理が時間がかかってしまう」】
+  //   1点読むたびにタイルの名前（文字列）を4回作って表を引き、4つの入れ物を作っていた（約9km四方・500万点で約3秒）。
+  //   タイルは番号の並んだ表で持ち、同じ緯度（＝同じ行）の縦の位置は1回だけ計算する。式・足す順番は同じ＝値も同じ。
+  //   旗 globalThis.__GSI_DEM_FAST_READ = false で従来＝陽性対照（値は同じで遅い）。
+  const _速 = !(typeof globalThis !== 'undefined' && globalThis.__GSI_DEM_FAST_READ === false);
+  const _W = Math.max(0, x1 - x0 + 1), _H = Math.max(0, y1 - y0 + 1);
+  const _表 = new Array(_W * _H).fill(null);
+  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) _表[(ty - y0) * _W + (tx - x0)] = tiles.get(tx + '/' + ty) || null;
+  const 画素速 = (gx, gy) => {
+    const tx = Math.floor(gx / GSI_TILE_SIZE), ty = Math.floor(gy / GSI_TILE_SIZE);
+    const ix = tx - x0, iy = ty - y0;
+    if (ix < 0 || iy < 0 || ix >= _W || iy >= _H) return null;
+    const grid = _表[iy * _W + ix];
+    if (!grid) return null;
+    const line = grid[gy - ty * GSI_TILE_SIZE];
+    if (!line) return null;
+    const v = line[gx - tx * GSI_TILE_SIZE];
+    return (v === undefined) ? null : v;
+  };
+  let _前lat = NaN, _前fy = 0;
+  const _使える = (v, w) => !(v === null || v === undefined || !Number.isFinite(v) || w <= 0);
+  const read速 = (lat, lng) => {
+    const fx = gsiLngToTileX(lng, z) * GSI_TILE_SIZE - 0.5;
+    let fy;
+    if (lat === _前lat) fy = _前fy; else { fy = gsiLatToTileY(lat, z) * GSI_TILE_SIZE - 0.5; _前lat = lat; _前fy = fy; }
+    const x0p = Math.floor(fx), y0p = Math.floor(fy);
+    const ax = fx - x0p, ay = fy - y0p;
+    let 和 = 0, 重み = 0;
+    const v0 = 画素速(x0p, y0p), w0 = (1 - ax) * (1 - ay); if (_使える(v0, w0)) { 和 += v0 * w0; 重み += w0; }
+    const v1 = 画素速(x0p + 1, y0p), w1 = ax * (1 - ay); if (_使える(v1, w1)) { 和 += v1 * w1; 重み += w1; }
+    const v2 = 画素速(x0p, y0p + 1), w2 = (1 - ax) * ay; if (_使える(v2, w2)) { 和 += v2 * w2; 重み += w2; }
+    const v3 = 画素速(x0p + 1, y0p + 1), w3 = ax * ay; if (_使える(v3, w3)) { 和 += v3 * w3; 重み += w3; }
+    if (重み > 0) return 和 / 重み;
+    return 画素速(Math.round(fx), Math.round(fy));
+  };
   // 画素を1つ取る（タイルをまたいでも引ける通し座標で指定する）
   const 画素 = (gx, gy) => {
     const tx = Math.floor(gx / GSI_TILE_SIZE), ty = Math.floor(gy / GSI_TILE_SIZE);
@@ -249,7 +293,7 @@ async function gsiLoadElevationReader(bounds, z, kind, onProgress) {
     // 4つとも欠け → 一番近い画素だけ見る（それも無ければ null）
     return 画素(Math.round(fx), Math.round(fy));
   };
-  return { read, tileCount: 全, got: 取れた, z, kind };
+  return { read: _速 ? read速 : read, tileCount: 全, got: 取れた, z, kind };
 }
 
 // ── 精度の違う標高タイルを重ねて読む（2026-11-23 ユーザー実機報告）──
@@ -529,6 +573,29 @@ function gsiBandRing(pts, 幅, 左列, 右列) {
 //   ・片側だけ測れたら反対側も同じ幅にする。両側とも測れなければ null（呼ぶ側が幅員区分の幅に落とす）
 // 【単位】pts・縁・刻み・上限 はすべて同じ単位（タイル内座標）。戻りも同じ単位。
 // 戻り: { 左: 半幅 | null, 右: 半幅 | null, 標本: 測った点の数, 当たり左, 当たり右 }
+// 【縁の線分を升目に入れておく・2026-11-30 ユーザー報告「建物を作るのも処理が時間がかかってしまう」】
+//   幅を測る半直線は長さ 上限 までなので、当たり得るのは半直線の外接矩形にかかる升目の線分だけ。
+//   従来は測る点ごとにタイルの縁の線分を全部なめていた（広い範囲の取り込みで約8秒）。
+//   升目は縁の配列ごとに1回だけ作る（同じタイルの中心線どうしで使い回す）。結果は全部なめるのと同じ（最小値を取るだけ）。
+const _gsiSegGridCache = new WeakMap();
+function _gsiSegGrid(縁, cs) {
+  // 升目の大きさは最初に呼ばれたときの値で1つだけ作る（調べる側は半直線の外接矩形にかかる升目を全部見るので、どの大きさでも結果は同じ。
+  //   道路の種類ごとに 上限 が違うので、大きさごとに作ると同じタイルで何度も作っていた）
+  let G = _gsiSegGridCache.get(縁); if (G) return G;
+  const a = [];
+  for (const g of 縁) for (let k = 1; k < g.length; k++) a.push(g[k - 1].x, g[k - 1].y, g[k].x, g[k].y);
+  const segs = new Float64Array(a), n = a.length / 4, cells = new Map();
+  const 鍵 = (cx, cy) => (cx + 1048576) * 2097152 + (cy + 1048576);
+  for (let s = 0; s < n; s++) {
+    const ax = segs[4 * s], ay = segs[4 * s + 1], bx = segs[4 * s + 2], by = segs[4 * s + 3];
+    const x0 = Math.floor(Math.min(ax, bx) / cs), x1 = Math.floor(Math.max(ax, bx) / cs);
+    const y0 = Math.floor(Math.min(ay, by) / cs), y1 = Math.floor(Math.max(ay, by) / cs);
+    for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) { const k = 鍵(cx, cy); let L = cells.get(k); if (!L) cells.set(k, L = []); L.push(s); }
+  }
+  G = { segs, cells, cs, 鍵, 印: new Uint32Array(n), 回: 0 };
+  _gsiSegGridCache.set(縁, G);
+  return G;
+}
 function gsiMeasureRoadHalfWidths(pts, 縁, opt) {
   const o = opt || {};
   const 刻み = o.刻み > 0 ? o.刻み : 1, 上限 = o.上限 > 0 ? o.上限 : Infinity, 最小 = o.最小 > 0 ? o.最小 : 0;
@@ -546,8 +613,34 @@ function gsiMeasureRoadHalfWidths(pts, 縁, opt) {
   for (let s = 余白; s <= 全 - 余白 + 1e-9; s += 刻み) 位置.push(s);
   if (!位置.length) 位置.push(全 / 2);
   // 1本の半直線と縁の線分の交点までの距離（無ければ Infinity）
+  //   旗 globalThis.__GSI_ROAD_WIDTH_GRID = false で従来（測る点ごとに縁の線分を全部なめる）
+  const 升 = (Number.isFinite(上限) && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_WIDTH_GRID === false))
+    ? _gsiSegGrid(縁, Math.max(上限, 1e-6)) : null;
   const 当てる = (px, py, dx, dy) => {
     let best = Infinity;
+    if (升) {
+      const S = 升.segs, cs = 升.cs, 印 = 升.印;
+      if (++升.回 >= 4294967295) { 印.fill(0); 升.回 = 1; }
+      const 回 = 升.回;
+      const qx = px + dx * 上限, qy = py + dy * 上限;
+      const x0 = Math.floor(Math.min(px, qx) / cs), x1 = Math.floor(Math.max(px, qx) / cs);
+      const y0 = Math.floor(Math.min(py, qy) / cs), y1 = Math.floor(Math.max(py, qy) / cs);
+      for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) {
+        const L = 升.cells.get(升.鍵(cx, cy)); if (!L) continue;
+        for (const sI of L) {
+          if (印[sI] === 回) continue; 印[sI] = 回;
+          const ax = S[4 * sI], ay = S[4 * sI + 1], bx = S[4 * sI + 2], by = S[4 * sI + 3];
+          const ex = bx - ax, ey = by - ay;
+          const den = dx * ey - dy * ex;
+          if (Math.abs(den) < 1e-12) continue;
+          const t = ((ax - px) * ey - (ay - py) * ex) / den;
+          const u = ((ax - px) * dy - (ay - py) * dx) / den;
+          if (u < 0 || u > 1 || t < 最小 || t > 上限) continue;
+          if (t < best) best = t;
+        }
+      }
+      return best;
+    }
     for (const g of 縁) {
       for (let k = 1; k < g.length; k++) {
         const ax = g[k - 1].x, ay = g[k - 1].y, bx = g[k].x, by = g[k].y;
@@ -930,6 +1023,51 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
     for (let s = 間 / 2; s < L.全; s += 間) { const q = 点at(L, s); if (q.x > 0 && q.x < ext && q.y > 0 && q.y < ext) 標.push({ x: q.x, y: q.y, i }); }
   });
   const 中 = (P, q) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j]; if ((a.y > q.y) !== (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
+  // 【速くする（結果は同じ）・2026-11-30 ユーザー報告「建物を作るのも処理が時間がかかってしまう」】
+  //   広い範囲の取り込みで、点が面の中かの判定（中）と中心線への近さ（近さ）を総当たりしていた（合わせて約6秒）。
+  //   ① 外接矩形の外の点は判定せずに外（上下は厳密に外・左右は計算誤差より大きい余白をとって外）
+  //   ② 面に入る見本の点は升目で絞ってから、元の順番のまま判定する
+  //   ③ 近さは中心線の線分を升目に入れ、点のまわりの升目の線分だけ見る（升目は一番大きい許容距離より大きい）
+  //   ④ 漏れの検査の格子の点は、行ごとに輪の辺との交わりを1回だけ出して数える（同じ式・同じ値）
+  //   旗 globalThis.__GSI_ROAD_FACE_FAST = false で従来（総当たり）＝陽性対照（結果は同じで遅い）。
+  const _速 = !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_FACE_FAST === false);
+  const _箱M = new WeakMap();
+  const _箱of = (P) => { let b = _箱M.get(P); if (!b) { b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const q of P) { if (q.x < b[0]) b[0] = q.x; if (q.y < b[1]) b[1] = q.y; if (q.x > b[2]) b[2] = q.x; if (q.y > b[3]) b[3] = q.y; } _箱M.set(P, b); } return b; };
+  const 中速 = (P, q) => {
+    if (_速 && P.length) { const b = _箱of(P);
+      if (q.y >= b[3] || q.y < b[1]) return false;
+      const e = 1e-9 * (1 + Math.abs(b[0]) + Math.abs(b[2]));
+      if (q.x > b[2] + e || q.x < b[0] - e) return false; }
+    return 中(P, q);
+  };
+  // 見本の点の升目（② 用。見本は下で全部積んでから作る）
+  let _標升 = null;
+  const _標を升目に = () => { if (!_速) return; const n = 16, cs = ext / n; const cells = new Map();
+    標.forEach((q, k) => { const cx = Math.floor(q.x / cs), cy = Math.floor(q.y / cs), key = cx * 4096 + cy; let L = cells.get(key); if (!L) cells.set(key, L = []); L.push(k); });
+    _標升 = { cells, cs }; };
+  const _箱の中の見本 = (x0, y0, x1, y1) => {
+    if (!_標升) return 標;
+    const { cells, cs } = _標升, out = [];
+    const a0 = Math.floor(x0 / cs), a1 = Math.floor(x1 / cs), b0 = Math.floor(y0 / cs), b1 = Math.floor(y1 / cs);
+    if ((a1 - a0 + 1) * (b1 - b0 + 1) > cells.size) return 標;
+    for (let cx = a0; cx <= a1; cx++) for (let cy = b0; cy <= b1; cy++) { const L = cells.get(cx * 4096 + cy); if (L) for (const k of L) out.push(k); }
+    out.sort((m, n) => m - n);
+    return out.map(k => 標[k]);
+  };
+  // ③ 中心線の線分の升目
+  let _線升 = null;
+  if (_速) {
+    let 最大 = 0; const 線分 = [];
+    線.forEach((L, i) => { const lim = 芯ら[i].上半幅 * 2 + 2 / 単位m; if (lim > 最大) 最大 = lim;
+      for (let k = 1; k < L.P.length; k++) 線分.push(i, k); });
+    const cs = Math.max(最大, 1e-6), cells = new Map(), 鍵 = (cx, cy) => (cx + 1048576) * 2097152 + (cy + 1048576);
+    for (let m = 0; m < 線分.length; m += 2) { const i = 線分[m], k = 線分[m + 1], a = 線[i].P[k - 1], b = 線[i].P[k];
+      const x0 = Math.floor(Math.min(a.x, b.x) / cs), x1 = Math.floor(Math.max(a.x, b.x) / cs), y0 = Math.floor(Math.min(a.y, b.y) / cs), y1 = Math.floor(Math.max(a.y, b.y) / cs);
+      for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) { const key = 鍵(cx, cy); let L = cells.get(key); if (!L) cells.set(key, L = []); L.push(i, k); } }
+    _線升 = { cells, cs, 鍵 };
+  }
+  _標を升目に();
   // 【漏れの判定はその面に入っている中心線だけで見る・2026-11-29 ユーザー指摘「道路の隙間も含めて埋めちゃってるじゃん」】
   //   従来は「タイルの中のどれかの中心線に近いか」で見ていた。幅の広い道路（区分の上限の半分＋1.5m＝21.5m）の近くでは
   //   45m 以内なら何でも通るので、並んだ道路の間の細長い隙間（分離帯）が、遠くでつながった別の道路の中心線で選ばれても
@@ -938,6 +1076,20 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
   //   旗 globalThis.__GSI_ROAD_LEAK_OWN_LINES = false で従来（タイルの中のどの中心線でもよい）＝陽性対照。
   const _自分の線で = !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_LEAK_OWN_LINES === false);
   const 近さ = (q, 対象) => {   // 中心線（対象＝その面に入っている中心線の番号の集合。無ければ全部）に 上半幅×2＋2m 以内か
+    if (_線升) {
+      const { cells, cs, 鍵 } = _線升, cx = Math.floor(q.x / cs), cy = Math.floor(q.y / cs);
+      for (let ax = cx - 1; ax <= cx + 1; ax++) for (let ay = cy - 1; ay <= cy + 1; ay++) {
+        const S = cells.get(鍵(ax, ay)); if (!S) continue;
+        for (let m = 0; m < S.length; m += 2) {
+          const i = S[m]; if (対象 && !対象.has(i)) continue;
+          const k = S[m + 1], L = 線[i], lim = 芯ら[i].上半幅 * 2 + 2 / 単位m;
+          const a = L.P[k - 1], b = L.P[k], ex = b.x - a.x, ey = b.y - a.y, L2 = ex * ex + ey * ey;
+          let t = L2 > 0 ? ((q.x - a.x) * ex + (q.y - a.y) * ey) / L2 : 0; t = Math.max(0, Math.min(1, t));
+          if (Math.hypot(a.x + ex * t - q.x, a.y + ey * t - q.y) <= lim) return true;
+        }
+      }
+      return false;
+    }
     for (let i = 0; i < 線.length; i++) {
       if (対象 && !対象.has(i)) continue;
       const L = 線[i], lim = 芯ら[i].上半幅 * 2 + 2 / 単位m;
@@ -994,12 +1146,22 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
     if (面積m2 > 40000) return { 理由: '大きすぎて漏れ' };
     const 歩幅 = Math.max(2 / 単位m, Math.sqrt(f.面積 / 1500));
     let 全数 = 0, 遠 = 0, 自遠 = 0; const 遠点 = o.記録 ? [] : null;   // 遠点は観測用（o.記録 を渡したときだけ）
-    for (let x = x0 + 歩幅 / 2; x < x1; x += 歩幅) for (let y = y0 + 歩幅 / 2; y < y1; y += 歩幅) {
-      const q = { x, y }; if (!中F(q)) continue; 全数++;
+    // ④ 行（y）ごとに輪の辺との交わり（中 と同じ式）を1回だけ出して並べておき、点の右にある交わりの数の偶奇で中か外かを決める
+    let 行の中 = null;
+    if (_速) {
+      const ys = []; for (let y = y0 + 歩幅 / 2; y < y1; y += 歩幅) ys.push(y);
+      const 交 = (R, y) => { const out = []; for (let i = 0, j = R.length - 1; i < R.length; j = i++) { const a = R[i], b = R[j];
+        if ((a.y > y) !== (b.y > y)) out.push((b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x); } return out.sort((m, n) => m - n); };
+      const 右の数 = (X, x) => { let lo = 0, hi = X.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (X[mid] > x) hi = mid; else lo = mid + 1; } return X.length - lo; };
+      const 行 = ys.map(y => ({ P: 交(P, y), H: 穴P.map(Q => 交(Q, y)) }));
+      行の中 = (x, yi) => { const r = 行[yi]; if (!(右の数(r.P, x) & 1)) return false; for (const X of r.H) if (右の数(X, x) & 1) return false; return true; };
+    }
+    for (let x = x0 + 歩幅 / 2; x < x1; x += 歩幅) { let yi = 0; for (let y = y0 + 歩幅 / 2; y < y1; y += 歩幅, yi++) {
+      const q = { x, y }; if (行の中 ? !行の中(x, yi) : !中F(q)) continue; 全数++;
       if (入の線 && 近さ(q, 入の線)) continue;   // 自分の線に近ければ、どの線にも近い
       if (近さ(q, null)) { if (入の線) 自遠++; continue; }
       遠++; 自遠++; if (遠点) 遠点.push(q);
-    }
+    } }
     if (o.割合) o.割合.push({ 輪: P, 遠: 自遠, 全: 全数, 全の遠: 遠, 線: 入の線 ? [...入の線] : [] });
     if (全数 && 遠 / 全数 > 0.05) return { 理由: '街区へ漏れた', 遠, 全: 全数, 遠点 };
     if (入の線 && 全数 && 自遠 / 全数 > 隙間の割合) return { 理由: '道路と道路の隙間', 遠: 自遠, 全: 全数 };
@@ -1032,7 +1194,7 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
     const 箱 = [x0, y0, x1, y1];
     // 分離帯の中の面（輪の中か縁の上に全部の点がある）は道路にしない（切り線で割られた分離帯の中も同じ）
     if (分離帯I.length && 分離帯I.some(I => P.every(q => 島の上1(I, q)))) { 数('分離帯の中'); continue; }
-    const 入 = 標.filter(q => q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1 && 中F(q));
+    const 入 = _箱の中の見本(x0, y0, x1, y1).filter(q => q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1 && 中F(q));
     if (!入.length) { if (分離帯I.length) _候補.push({ f, P, 穴P, 箱 }); continue; }
     const 線ら = [...new Set(入.map(q => q.i))];
     const r = 漏れの判定(f, P, 穴P, 箱, _自分の線で ? new Set(線ら) : null);
@@ -1092,7 +1254,7 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
         if (中(P, q)) q = { x: mx - nx * 離, y: my - ny * 離 };
         if (中(P, q) || q.x < 0 || q.x > ext || q.y < 0 || q.y > ext) continue;
         全++;
-        if (外の面.some(f => 中(f.元, q) && !f.元穴.some(Q => 中(Q, q)))) 道++;
+        if (外の面.some(f => 中速(f.元, q) && !f.元穴.some(Q => 中速(Q, q)))) 道++;
       }
     }
     if (全 && 道 / 全 >= 0.6) 確かな島.push(I); else 数('道路の輪郭（島ではない）');
@@ -1107,7 +1269,7 @@ function gsiRoadFacesInTile(芯ら, 縁線, ext, 単位m, opt) {
   出.面 = 採2;
   出.島 = 採2.reduce((a, f) => a + f.穴.length, 0);
   // 全部が面に入った中心線（島の中は面の外）
-  const 中f = (f, q) => 中(f.元, q) && !f.元穴.some(Q => 中(Q, q));
+  const 中f = (f, q) => 中速(f.元, q) && !f.元穴.some(Q => 中速(Q, q));
   const 外 = new Set();
   for (const q of 標) if (!島の中(q) && !採2.some(f => 中f(f, q))) 外.add(q.i);
   for (let i = 0; i < 線.length; i++) if (!外.has(i) && 標.some(q => q.i === i)) 出.覆う線.add(i);
@@ -1834,11 +1996,30 @@ function gsiStitchCut(items) {
   }
   // 縁に乗る点が残っているか（融合後の cut を**再計算**する。引き継ぎでも一律解除でもない＝監査）
   const _縁 = (輪, ext) => 輪.some(q => (q.x % ext === 0) || (q.y % ext === 0));
+  // 【点を共有する組だけ試す・2026-11-30 ユーザー報告「建物を作るのも処理が時間がかかってしまう」】
+  //   全部の組（n²）を試していたので、広い範囲（約9km×11km・切れた断片が数千）で取り込みが約108秒・最長34秒固まった
+  //   （実測: この関数と gsiMergeRingPair だけで約30秒）。融合できるのは**同じ点を持つ**組だけ（持たなければ「共有点なし」）。
+  //   座標 → その点を持つ断片 の索引を作り、点を共有する相手だけを**同じ順（key 順）**で試す＝結果は全部の組を試すのと同じ。
+  //   融合したら索引も直す（i の輪が変わり、j は消える）。
+  //   旗 globalThis.__GSI_STITCH_INDEX = false で従来（全部の組を試す）＝陽性対照（結果は同じで遅い）。
+  const _索引で = !(typeof globalThis !== 'undefined' && globalThis.__GSI_STITCH_INDEX === false);
+  const _順位 = new Map(順.map((i, k) => [i, k]));
+  const _点索引 = new Map();   // 'x,y' → Set(断片の番号)
+  const _点鍵 = (q) => q.x + ',' + q.y;
+  const _索引に足す = (i) => { const P = 生[i] && 生[i]._生; if (!P) return; for (const q of P) { const k = _点鍵(q); let S = _点索引.get(k); if (!S) _点索引.set(k, S = new Set()); S.add(i); } };
+  const _索引から外す = (i, P) => { if (!P) return; for (const q of P) { const S = _点索引.get(_点鍵(q)); if (S) S.delete(i); } };
+  const _相手 = (i) => {
+    if (!_索引で) return 順;
+    const 集 = new Set();
+    for (const q of 生[i]._生) { const S = _点索引.get(_点鍵(q)); if (S) for (const j of S) if (j !== i) 集.add(j); }
+    return [...集].sort((x, y) => _順位.get(x) - _順位.get(y));
+  };
+  if (_索引で) for (const i of 順) _索引に足す(i);
   for (let 回 = 0; 回 < 4; 回++) {
     let 変 = false;
     for (const i of 順) {
       const a = 生[i]; if (!a || !Array.isArray(a._生)) continue;
-      for (const j of 順) {
+      for (const j of _相手(i)) {
         if (j === i) continue;
         const b = 生[j]; if (!b || !Array.isArray(b._生)) continue;
         // 同じレイヤ・同じ種別コードだけ（普通建物と無壁舎を融合しない＝ユーザー裁定の担保）
@@ -1858,8 +2039,10 @@ function gsiStitchCut(items) {
         // 【key は構成を全部持つ】融合後に新しい key だけにすると、取り込み済みの図で
         //   A・B の上に AB が重なる。どれか既存なら重複として弾けるようにする。
         const _ks = [...(a._keys || [a.key]), ...(b._keys || [b.key])];
+        if (_索引で) { _索引から外す(i, a._生); _索引から外す(j, b._生); }
         生[i] = { ...a, ring: ll, _生: r.輪, _keys: _ks, cut: _縁(r.輪, a._ext) };
         生[j] = null;
+        if (_索引で) _索引に足す(i);
         つないだ++; 変 = true; 数('つないだ');
         break;
       }
@@ -1883,6 +2066,12 @@ function gsiStitchCut(items) {
     return c;
   };
   if (!(typeof globalThis !== 'undefined' && globalThis.__GSI_CLIP_BUFFER_CUT === false)) {
+    // 外接矩形で先にふるう（a の点が全部 b の縁から1単位以内か中にあるなら、a の外接矩形は b の外接矩形＋1 の中にある＝必要条件。
+    //   結果は同じで、点ごとの判定の回数が減る）。旗 __GSI_STITCH_INDEX = false で従来
+    const _箱 = new Map();
+    const _箱of = (i) => { let B = _箱.get(i); if (B) return B; const P = 生[i]._生; B = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const q of P) { if (q.x < B[0]) B[0] = q.x; if (q.y < B[1]) B[1] = q.y; if (q.x > B[2]) B[2] = q.x; if (q.y > B[3]) B[3] = q.y; }
+      _箱.set(i, B); return B; };
     for (const i of 順) {
       const a = 生[i]; if (!a || !a._枠で切った || !Array.isArray(a._生)) continue;
       for (const j of 順) {
@@ -1890,6 +2079,8 @@ function gsiStitchCut(items) {
         const b = 生[j]; if (!b || !Array.isArray(b._生)) continue;
         if (a.layer !== b.layer || a.ftCode !== b.ftCode || a._z !== b._z) continue;
         if (a._tx === b._tx && a._ty === b._ty) continue;
+        if (_索引で) { const A = _箱of(i), Bb = _箱of(j);
+          if (A[0] < Bb[0] - 1 || A[1] < Bb[1] - 1 || A[2] > Bb[2] + 1 || A[3] > Bb[3] + 1) continue; }
         if (a._生.every(q => _内か縁(b._生, q))) { 生[i] = null; 含まれて捨てた++; 数('隣の完全な形に含まれた'); break; }
       }
     }
@@ -1914,6 +2105,73 @@ function gsiJoinLines(items) {
   //   旗 globalThis.__GSI_JOIN_MAX に数を入れるとその回数で打ち切る（8 で従来＝陽性対照）。
   const _上限 = (typeof globalThis !== 'undefined' && Number.isFinite(globalThis.__GSI_JOIN_MAX))
     ? globalThis.__GSI_JOIN_MAX : (対象.length + 4);
+  // 2本を継ぎ目 k でつなぐ（向き・左右の幅をそろえる）。つなげなければ false。i に結果を入れ、j を消す
+  const つなぐ = (i, j, k) => {
+    const A = 生[i], B = 生[j];
+    if (!A || !B) return false;
+    // 幅員区分が違う＝別の道路（2026-11-27: 幅m は縁の線からの実測でタイルごとに少し違うので、区分の幅で比べる）
+    if ((A.区分幅m != null ? A.区分幅m : A.幅m) !== (B.区分幅m != null ? B.区分幅m : B.幅m)) return false;
+    const a0 = 鍵(A.中心線[0]), a1 = 鍵(A.中心線[A.中心線.length - 1]);
+    const b0 = 鍵(B.中心線[0]), b1 = 鍵(B.中心線[B.中心線.length - 1]);
+    // A の終わりに B の始まりが来るよう向きをそろえる
+    let 甲 = A.中心線.slice(), 乙 = B.中心線.slice();
+    // 【左右の幅も一緒につなぐ・2026-11-27】線を反転したら左右も入れ替わる（進行方向に向かって左・右なので）
+    const _幅列 = (X) => {
+      const n = X.中心線.length;
+      const 左 = (Array.isArray(X.幅左m) && X.幅左m.length === n) ? X.幅左m.slice() : X.中心線.map(() => X.幅m / 2);
+      const 右 = (Array.isArray(X.幅右m) && X.幅右m.length === n) ? X.幅右m.slice() : X.中心線.map(() => X.幅m / 2);
+      return { 左, 右 };
+    };
+    const _幅あり = Array.isArray(A.幅左m) || Array.isArray(B.幅左m);
+    let 甲幅 = _幅列(A), 乙幅 = _幅列(B);
+    const _反 = (w) => ({ 左: w.右.slice().reverse(), 右: w.左.slice().reverse() });
+    if (a0 === k) { 甲.reverse(); 甲幅 = _反(甲幅); }   // A の「始まり」が継ぎ目なら反転
+    else if (a1 !== k) return false;
+    if (b1 === k) { 乙.reverse(); 乙幅 = _反(乙幅); }   // B の「終わり」が継ぎ目なら反転
+    else if (b0 !== k) return false;
+    乙.shift(); 乙幅.左.shift(); 乙幅.右.shift();   // 継ぎ目の点は1つでよい
+    生[i] = Object.assign({}, A, { 中心線: 甲.concat(乙) },
+      _幅あり ? { 幅左m: 甲幅.左.concat(乙幅.左), 幅右m: 甲幅.右.concat(乙幅.右) } : {});
+    生[j] = null;
+    つないだ++;
+    return true;
+  };
+  // 【つなぐたびに端点の表を作り直さない・2026-11-30 ユーザー報告「建物を作るのも処理が時間がかかってしまう」】
+  //   従来は1本つなぐたびに全部の線の端点の表を作り直していた（線が数万本・つなぐのが数千回で約3秒）。
+  //   作り直した表で「先に出てくる継ぎ目」から順につなぐのと同じ順番になるよう、継ぎ目ごとに「表で最初に出てくる位置」
+  //   （線の番号×2＋始まり0／終わり1）を持ち、一番前の継ぎ目から取り出す。つないでも本数・幅が変わる継ぎ目は無い
+  //   （つないだ線は元の線の幅を引き継ぐ）ので、つなげない継ぎ目は後でもつなげない＝取り出して捨ててよい。
+  //   旗 globalThis.__GSI_JOIN_FAST = false で従来（毎回作り直す）＝陽性対照（結果は同じで遅い）。__GSI_JOIN_MAX を入れたときも従来。
+  const _速 = !(typeof globalThis !== 'undefined' && (globalThis.__GSI_JOIN_FAST === false || Number.isFinite(globalThis.__GSI_JOIN_MAX)));
+  if (_速) {
+    const 端 = new Map();   // 継ぎ目 → 位置（線の番号×2＋端）の配列
+    const 端の鍵 = (s) => [鍵(s.中心線[0]), 鍵(s.中心線[s.中心線.length - 1])];
+    const 足す = (k, slot) => { let a = 端.get(k); if (!a) 端.set(k, a = []); a.push(slot); };
+    const 抜く = (k, slot) => { const a = 端.get(k); if (!a) return; const x = a.indexOf(slot); if (x >= 0) a.splice(x, 1); if (!a.length) 端.delete(k); };
+    生.forEach((s, i) => { if (!s) return; const [k0, k1] = 端の鍵(s); 足す(k0, 2 * i); 足す(k1, 2 * i + 1); });
+    // 一番前の継ぎ目を取り出す小さな山（位置の小さい順）
+    const 山 = [];
+    const 積む = (slot, k) => { 山.push([slot, k]); let c = 山.length - 1; while (c > 0) { const p = (c - 1) >> 1; if (山[p][0] <= 山[c][0]) break; [山[p], 山[c]] = [山[c], 山[p]]; c = p; } };
+    const 取る = () => { const top = 山[0], last = 山.pop(); if (山.length) { 山[0] = last; let c = 0; for (;;) { const l = 2 * c + 1, r = l + 1; let m = c;
+      if (l < 山.length && 山[l][0] < 山[m][0]) m = l; if (r < 山.length && 山[r][0] < 山[m][0]) m = r; if (m === c) break; [山[m], 山[c]] = [山[c], 山[m]]; c = m; } } return top; };
+    const 最初 = (k) => { const a = 端.get(k); return a ? Math.min(...a) : Infinity; };
+    for (const [k] of 端) 積む(最初(k), k);
+    while (山.length) {
+      const [slot, k] = 取る();
+      const a = 端.get(k); if (!a || 最初(k) !== slot) continue;   // 古い記録
+      if (a.length !== 2) continue;
+      const s0 = Math.min(a[0], a[1]), s1 = Math.max(a[0], a[1]);
+      const i = s0 >> 1, j = s1 >> 1;
+      if (i === j) continue;
+      const Ai = 生[i], Bj = 生[j];
+      const [ai0, ai1] = 端の鍵(Ai), [bj0, bj1] = 端の鍵(Bj);
+      if (!つなぐ(i, j, k)) continue;
+      // 表を直す: i と j の古い端を抜き、i の新しい端（始まり＝A の継ぎ目でない側・終わり＝B の継ぎ目でない側）を足す
+      抜く(ai0, 2 * i); 抜く(ai1, 2 * i + 1); 抜く(bj0, 2 * j); 抜く(bj1, 2 * j + 1);
+      const [n0, n1] = 端の鍵(生[i]); 足す(n0, 2 * i); 足す(n1, 2 * i + 1);
+      積む(最初(n0), n0); 積む(最初(n1), n1);
+    }
+  } else
   for (let 回 = 0; 回 < _上限; 回++) {
     // 端点 → その端点を持つ線の番号
     const 端 = new Map();
@@ -1929,33 +2187,8 @@ function gsiJoinLines(items) {
       if (v.length !== 2) continue;                 // 分岐点・端っこは触らない
       const [i, j] = v;
       if (i === j) continue;                        // 自分で閉じている輪
-      const A = 生[i], B = 生[j];
-      if (!A || !B) continue;
-      // 幅員区分が違う＝別の道路（2026-11-27: 幅m は縁の線からの実測でタイルごとに少し違うので、区分の幅で比べる）
-      if ((A.区分幅m != null ? A.区分幅m : A.幅m) !== (B.区分幅m != null ? B.区分幅m : B.幅m)) continue;
-      const a0 = 鍵(A.中心線[0]), a1 = 鍵(A.中心線[A.中心線.length - 1]);
-      const b0 = 鍵(B.中心線[0]), b1 = 鍵(B.中心線[B.中心線.length - 1]);
-      // A の終わりに B の始まりが来るよう向きをそろえる
-      let 甲 = A.中心線.slice(), 乙 = B.中心線.slice();
-      // 【左右の幅も一緒につなぐ・2026-11-27】線を反転したら左右も入れ替わる（進行方向に向かって左・右なので）
-      const _幅列 = (X) => {
-        const n = X.中心線.length;
-        const 左 = (Array.isArray(X.幅左m) && X.幅左m.length === n) ? X.幅左m.slice() : X.中心線.map(() => X.幅m / 2);
-        const 右 = (Array.isArray(X.幅右m) && X.幅右m.length === n) ? X.幅右m.slice() : X.中心線.map(() => X.幅m / 2);
-        return { 左, 右 };
-      };
-      const _幅あり = Array.isArray(A.幅左m) || Array.isArray(B.幅左m);
-      let 甲幅 = _幅列(A), 乙幅 = _幅列(B);
-      const _反 = (w) => ({ 左: w.右.slice().reverse(), 右: w.左.slice().reverse() });
-      if (a0 === k) { 甲.reverse(); 甲幅 = _反(甲幅); }   // A の「始まり」が継ぎ目なら反転
-      else if (a1 !== k) continue;
-      if (b1 === k) { 乙.reverse(); 乙幅 = _反(乙幅); }   // B の「終わり」が継ぎ目なら反転
-      else if (b0 !== k) continue;
-      乙.shift(); 乙幅.左.shift(); 乙幅.右.shift();   // 継ぎ目の点は1つでよい
-      生[i] = Object.assign({}, A, { 中心線: 甲.concat(乙) },
-        _幅あり ? { 幅左m: 甲幅.左.concat(乙幅.左), 幅右m: 甲幅.右.concat(乙幅.右) } : {});
-      生[j] = null;
-      つないだ++; 変 = true;
+      if (!つなぐ(i, j, k)) continue;
+      変 = true;
       break;                                        // 端の表が古くなるので作り直す
     }
     if (!変) break;
@@ -1994,9 +2227,18 @@ async function gsiLoadBuildings(bounds, opts) {
   const タイル = [];
   for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) タイル.push([tx, ty]);
   タイル総数 += タイル.length;
+  // 【処理している間に次の6枚を取り寄せる・2026-11-30 ユーザー報告「建物を作るのも…時間がかかってしまう」】
+  //   従来は「6枚取り寄せる → 6枚処理する」を交互にしていて、処理している間は通信が止まっていた。
+  //   次の組を先に投げてから今の組を処理する（処理の順番・中身は同じ。同時に取るのは6枚まで）。
+  //   旗 globalThis.__GSI_TILE_PREFETCH = false で従来（交互）
+  const _取る組 = (i) => Promise.all(タイル.slice(i, i + 6).map(t => gsiFetchArrayBuffer(gsiTileUrl(GSI_VECTOR_KIND, z, t[0], t[1]))));
+  const _先に = !(typeof globalThis !== 'undefined' && globalThis.__GSI_TILE_PREFETCH === false);
+  let _次の組 = (_先に && タイル.length) ? _取る組(0) : null;
   for (let i = 0; i < タイル.length && !上限超過; i += 6) {
     const 組 = タイル.slice(i, i + 6);
-    const bufs = await Promise.all(組.map(t => gsiFetchArrayBuffer(gsiTileUrl(GSI_VECTOR_KIND, z, t[0], t[1]))));
+    let bufs;
+    if (_先に) { bufs = await _次の組; _次の組 = (i + 6 < タイル.length) ? _取る組(i + 6) : null; }
+    else bufs = await _取る組(i);
     for (let k = 0; k < 組.length && !上限超過; k++) {
       const buf = bufs[k]; if (!buf) continue;
       const tx = 組[k][0], ty = 組[k][1];
