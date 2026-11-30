@@ -11474,7 +11474,8 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       : Uint8Array.from(atob(encoded), character => character.charCodeAt(0));
     const codeUrl = key => makeUrl([decode(assets[key])], 'text/javascript');
     const client = document.createElement('script');
-    let worker;
+    const workers = new Set();
+    let disposing = false;
     let rejectWorker;
     const interrupted = new Promise((_, reject) => { rejectWorker = reject; });
     const abort = () => {
@@ -11502,24 +11503,47 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
         'const bytes=typeof Uint8Array.fromBase64==="function"?Uint8Array.fromBase64(data):' +
         'Uint8Array.from(atob(data),c=>c.charCodeAt(0));delete pkModels[String(input)];' +
         'return new Response(bytes);};\n';
-      const ready = window.Tesseract.createWorker(languages, 1, {
-        workerPath: makeUrl([bootstrap, decode(assets.core), '\n', decode(assets.worker)], 'text/javascript'),
-        workerBlobURL: false, corePath: assetsBase + 'core.js', langPath: assetsBase.slice(0, -1), cacheMethod: 'none',
-        logger: message => { if (message.status === 'recognizing text') progress(message.progress); },
-        errorHandler: reason => rejectWorker(Error(String(reason)))
-      }).then(async instance => {
-        if (signal.aborted) {
-          await instance.terminate();
-          signal.throwIfAborted();
-        }
-        worker = instance;
-        return instance;
-      });
-      await Promise.race([interrupted, ready]);
-      return await Promise.race([interrupted, operation(worker)]);
+      const workerPath = makeUrl([bootstrap, decode(assets.core), '\n', decode(assets.worker)], 'text/javascript');
+      async function createWorker(logger) {
+        signal.throwIfAborted();
+        let rejectStartup;
+        let startupError;
+        let ready = false;
+        const startupFailure = new Promise((_, reject) => { rejectStartup = reject; });
+        const starting = window.Tesseract.createWorker(languages, 1, {
+          workerPath, workerBlobURL: false, corePath: assetsBase + 'core.js',
+          langPath: assetsBase.slice(0, -1), cacheMethod: 'none', logger,
+          errorHandler: reason => {
+            const error = Error(String(reason));
+            if (ready) {
+              rejectWorker(error);
+            } else {
+              startupError = error;
+              rejectStartup(error);
+            }
+          }
+        }).then(async instance => {
+          if (disposing || signal.aborted || startupError) {
+            await instance.terminate();
+            throw startupError || signal.reason || Error('OCRはすでに終了しています。');
+          }
+          ready = true;
+          workers.add(instance);
+          return {
+            setParameters: params => Promise.race([interrupted, instance.setParameters(params)]),
+            recognize: (...args) => Promise.race([interrupted, instance.recognize(...args)])
+          };
+        });
+        return Promise.race([starting, startupFailure]);
+      }
+      const worker = await Promise.race([interrupted, createWorker(message => {
+        if (message.status === 'recognizing text') progress(message.progress);
+      })]);
+      return await Promise.race([interrupted, operation(worker, () => createWorker(() => {}))]);
     } finally {
+      disposing = true;
       signal.removeEventListener('abort', abort);
-      if (worker) await worker.terminate();
+      await Promise.allSettled(Array.from(workers, worker => worker.terminate()));
       client.remove();
       for (const url of urls) URL.revokeObjectURL(url);
     }
@@ -11716,7 +11740,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     return {ink, labels};
   }
 
-  async function recognizeDrawingLabels(page, unit, worker, signal, progress) {
+  async function recognizeDrawingLabels(page, unit, workers, signal, progress) {
     const scale = Math.min(6, 7600 / Math.max(unit.width, unit.height));
     const viewport = page.getViewport({scale});
     const pageWidth = Math.ceil(viewport.width), pageHeight = Math.ceil(viewport.height);
@@ -11726,6 +11750,8 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     const results = [];
     const tiles = Math.ceil(pageWidth / step) * Math.ceil(pageHeight / step);
     let tile = 0;
+    let batchNumber = 0;
+    const pending = workers.map(() => Promise.resolve());
     try {
       for (let y = 0; y < pageHeight; y += step) {
         for (let x = 0; x < pageWidth; x += step) {
@@ -11782,21 +11808,29 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
             const input = await new Promise(resolve => sheet.toBlob(resolve, 'image/png'));
             signal.throwIfAborted();
             if (!input) throw Error('図面のOCR画像を作成できませんでした。');
-            const {data} = await worker.recognize(input, {}, {text: false, blocks: true});
+            const order = batchNumber++;
+            const slot = order % workers.length;
+            await pending[slot];
             signal.throwIfAborted();
-            for (const box of ocrWordRuns(data)) {
-              const center = (box.top + box.bottom) / 2;
-              const label = batch.find(item => center >= item.sheetTop &&
-                center < item.sheetTop + item.bottom - item.top);
-              if (!label || box.confidence < 45 || !/[\p{L}\p{N}]{2}/u.test(box.text)) continue;
-              const toPdf = (px, py) => viewport.convertToPdfPoint(
-                left + label.left + px - padding, top + label.top + py - label.sheetTop);
-              results.push({line: ocrLineWithPosition(box, toPdf), y: top + label.top, x: left + label.left});
-            }
+            pending[slot] = workers[slot].recognize(input, {}, {text: false, blocks: true}).then(({data}) => {
+              signal.throwIfAborted();
+              for (const box of ocrWordRuns(data)) {
+                const center = (box.top + box.bottom) / 2;
+                const label = batch.find(item => center >= item.sheetTop &&
+                  center < item.sheetTop + item.bottom - item.top);
+                if (!label || box.confidence < 45 || !/[\p{L}\p{N}]{2}/u.test(box.text)) continue;
+                const toPdf = (px, py) => viewport.convertToPdfPoint(
+                  left + label.left + px - padding, top + label.top + py - label.sheetTop);
+                results.push({line: ocrLineWithPosition(box, toPdf), y: top + label.top, x: left + label.left, order});
+              }
+            });
+            // A later await collects failures; register immediately while another batch runs.
+            pending[slot].catch(() => {});
           }
         }
       }
-      return results.sort((a, b) => a.y - b.y || a.x - b.x).map(result => result.line);
+      await Promise.all(pending);
+      return results.sort((a, b) => a.y - b.y || a.x - b.x || a.order - b.order).map(result => result.line);
     } finally {
       canvas.width = canvas.height = sheet.width = sheet.height = 1;
     }
@@ -11835,8 +11869,9 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     let recognizingDrawing = false;
     await useOcrEngine(languages[language], signal,
       fraction => { if (!recognizingDrawing) progress(message + ' ' + Math.floor(fraction * 100) + '%'); },
-      async worker => {
+      async (worker, createWorker) => {
         const psm = window.Tesseract.PSM;
+        let secondWorker;
         for (const number of pending) {
           pageEditorCheck(doc, job);
           message = 'ページ ' + number + ' を認識中（' + (recognized.length + empty.length + 1) + '/' + pending.length + '）';
@@ -11845,8 +11880,14 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
           const unit = page.getViewport({scale: 1});
           if (!region && !strengthen && await isOcrDrawing(page)) {
             recognizingDrawing = true;
-            await worker.setParameters({tessedit_pageseg_mode: psm.SPARSE_TEXT});
-            const lines = await recognizeDrawingLabels(page, unit, worker, signal, (part, total) => {
+            if (!secondWorker && navigator.hardwareConcurrency >= 2 && (navigator.deviceMemory ?? 4) >= 4) {
+              secondWorker = createWorker().catch(() => null);
+            }
+            const additional = await secondWorker;
+            signal.throwIfAborted();
+            const drawingWorkers = additional ? [worker, additional] : [worker];
+            await Promise.all(drawingWorkers.map(engine => engine.setParameters({tessedit_pageseg_mode: psm.SPARSE_TEXT})));
+            const lines = await recognizeDrawingLabels(page, unit, drawingWorkers, signal, (part, total) => {
               message = 'ページ ' + number + ' の図面を認識中（' + part + '/' + total + '）';
               progress(message);
             });
@@ -13073,7 +13114,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261130-rotate-snap-178';mb.title='UI版 20261130-rotate-snap-178';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261130-parallel-drawing-ocr-179';mb.title='UI版 20261130-parallel-drawing-ocr-179';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
