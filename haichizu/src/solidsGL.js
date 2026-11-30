@@ -301,12 +301,24 @@ function solidsGLOrder(G, 列, 長さ) {
   const gl = G.gl, B = G.B;
   const out = G.idxCpu;
   let o = 0;
-  for (let k = 0; k < 長さ; k++) {
-    const p = 列[k], s = B.範囲[p * 2], e = B.範囲[p * 2 + 1];
-    if (e <= s) continue;
-    if (G.u32) out.set(B.idx.subarray(s, e), o);
-    else for (let i = s; i < e; i++) out[o + i - s] = B.idx[i];
-    o += e - s;
+  if (typeof window !== 'undefined' && window.__CAB_GL_SORT_TYPED === false) {
+    for (let k = 0; k < 長さ; k++) {
+      const p = 列[k], s = B.範囲[p * 2], e = B.範囲[p * 2 + 1];
+      if (e <= s) continue;
+      if (G.u32) out.set(B.idx.subarray(s, e), o);
+      else for (let i = s; i < e; i++) out[o + i - s] = B.idx[i];
+      o += e - s;
+    }
+  } else {
+    // 【2026-11-30】面ごとに subarray を作ると、10万面で毎コマ10万個の入れ物ができる（実測 1コマ約13ms）。
+    //   短い範囲は手元の変数で1つずつ写す（中身は同じ）。長い範囲（円柱の側面をまとめた物など）だけ set を使う
+    const idx = B.idx, 範 = B.範囲, u32 = G.u32;
+    for (let k = 0; k < 長さ; k++) {
+      const p = 列[k] * 2, s = 範[p], e = 範[p + 1];
+      if (e <= s) continue;
+      if (u32 && e - s > 64) { out.set(idx.subarray(s, e), o); o += e - s; }
+      else for (let i = s; i < e; i++) out[o++] = idx[i];
+    }
   }
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
   if (o) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, out.subarray(0, o));

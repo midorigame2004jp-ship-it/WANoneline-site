@@ -16264,7 +16264,8 @@ window.App = function App() {
       const c5 = _camNow(); const cosA = Math.cos(c5[0]), sinA = Math.sin(c5[0]), cosE = Math.cos(c5[1]), sinE = Math.sin(c5[1]);
       const z2 = (c5[2] || 1) * (c5[2] || 1), wx = -sinA * cosE, wy = cosA * cosE, wz = sinE;
       for (const it of D.列) { it.depth = (it.cx * sinA + it.cy * cosA) * cosE - it.cz * sinE; it.area2 = z2 * (wx * it.Nx + wy * it.Ny + wz * it.Nz); }
-      const 作る = (速い) => { const 前 = window.__CAB_PLAN_FAST; window.__CAB_PLAN_FAST = 速い ? undefined : false;
+      const 作る = (速い) => { if (速い && _cabPlanFastOn() && _cabGLSortTypedOn()) { const R = _cabGLOrderTyped(D, c5); return Array.from(R.順.subarray(0, R.m)); }
+        const 前 = window.__CAB_PLAN_FAST; window.__CAB_PLAN_FAST = 速い ? undefined : false;
         const A = (速い && D.前順 ? D.前順.slice() : D.列.slice()).sort(速い ? ((a, b) => (b.depth - a.depth) || (a.i - b.i)) : ((a, b) => b.depth - a.depth));
         const { frontSign, solidSign } = _cabFaceSigns(A); const 決 = _cabSolidsPlanFast(A, frontSign, solidSign); const o = [];
         for (const it of A) { if (!決.変わる(it)) { o.push(it.piece); continue; } const d = 決.get(it); if (!d || d.飛ばす) continue;
@@ -16297,6 +16298,79 @@ window.App = function App() {
     // 描き手が変わったときだけコンソールに1行（GPU で描けているかを利用者が確かめられるように）
     const 今 = o.失敗 ? ('従来の描き方（' + o.失敗 + '）') : ('GPU（' + ((solidsGLRef.current && solidsGLRef.current.描き手) || 'WebGL') + '）');
     if (o.失敗 !== undefined && window.__cabSolidsDrawerLast !== 今) { window.__cabSolidsDrawerLast = 今; console.info('[3次元図] 動かしている間の建物の描き方: ' + 今); } } };
+  // ══ 回している間の描く順を数値の列で決める・2026-11-30 ユーザー報告「もっと広くしてみたらカメラの回転だけ重くドラッグ移動などは軽い」══
+  // 【発生源（実測・建物約1.2万件＝面 約9万9千・WebGL）】回すと面の前後が変わるので毎コマ全部の面を並べ直す。
+  //   1コマあたり 並べ替え（比べる関数を約100万回呼ぶ）約27ms・裏面の符号（全部の面を Map で数える）約15ms・
+  //   番号の列（面ごとに subarray を作る）約13ms・その他（全部の面の入れ物に奥行きを書く）約21ms。動かすだけなら並べ直さないので軽い。
+  // 【直し方（描く順は1つも変えない）】
+  //   ・奥行きを Float64Array に置き、64bit の値のまま基数ソート（桁ごとに振り分ける＝比べない・安定）。
+  //     元の並び（番号の小さい順）から始めるので、同じ奥行きは番号の小さい順＝従来の比べ方「(b.depth - a.depth) || (a.i - b.i)」と同じ結果。
+  //   ・裏面の符号（_cabFaceSigns）と描く・束ねる（_cabSolidsPlan）は、向きで結果が変わる面（CSG・円柱の側面など）だけで数える
+  //     （その立体の面は全部そちらに入る＝数える相手は従来と同じ）。それ以外の面はいつも描く。
+  //   旗 window.__CAB_GL_SORT_TYPED = false で従来（比べる関数で並べる）
+  const _cabGLSortTypedOn = () => !(typeof window !== 'undefined' && window.__CAB_GL_SORT_TYPED === false);
+  const _cabGLOrderTyped = (D, c5) => {
+    const 列 = D.列, n = 列.length;
+    let T = D.型;
+    if (!T || T.n !== n) {
+      const 値 = new Float64Array(n);
+      T = D.型 = { n, cx: new Float64Array(n), cy: new Float64Array(n), cz: new Float64Array(n), piece: new Int32Array(n),
+        値, 桁: new Uint32Array(値.buffer), 鍵hi: new Uint32Array(n), 鍵lo: new Uint32Array(n),
+        並: new Int32Array(n), 仮: new Int32Array(n), 数: new Uint32Array(2048), 可変: {}, 順: new Int32Array(n) };
+      for (let i = 0; i < n; i++) { const it = 列[i]; T.cx[i] = it.cx; T.cy[i] = it.cy; T.cz[i] = it.cz; T.piece[i] = it.piece; }
+    }
+    const 束ねる = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
+    const 裏落とし = (typeof window !== 'undefined' && window.__CAB_BACKFACE_CULL === true);
+    const vk = (束ねる ? 1 : 0) + (裏落とし ? 2 : 0);
+    let 可変 = T.可変[vk];
+    if (!可変) { 可変 = T.可変[vk] = new Uint8Array(n); for (let i = 0; i < n; i++) 可変[i] = _cabPlanVaries(列[i], 束ねる, 裏落とし) ? 1 : 0; }
+    const cosA = Math.cos(c5[0]), sinA = Math.sin(c5[0]), cosE = Math.cos(c5[1]), sinE = Math.sin(c5[1]);
+    const z2 = (c5[2] || 1) * (c5[2] || 1), wx = -sinA * cosE, wy = cosA * cosE, wz = sinE;
+    const { cx, cy, cz, 値, 桁, 鍵hi, 鍵lo } = T;
+    for (let i = 0; i < n; i++) {
+      // 式は従来と同じ順（同じ値になる）。+0 で -0 を 0 にそろえる（比べる関数では -0 と 0 は同じ奥行き）
+      const d = (cx[i] * sinA + cy[i] * cosA) * cosE - cz[i] * sinE + 0;
+      値[i] = d;
+      if (可変[i]) { const it = 列[i]; it.depth = d; it.area2 = z2 * (wx * it.Nx + wy * it.Ny + wz * it.Nz); }
+    }
+    // 奥（値が大きい）→手前 の順になる鍵（符号なし64bitを昇順に並べればよい形）にする
+    for (let i = 0; i < n; i++) {
+      const lo = 桁[2 * i], hi = 桁[2 * i + 1];
+      if (hi & 0x80000000) { 鍵hi[i] = hi >>> 0; 鍵lo[i] = lo >>> 0; }
+      else { 鍵hi[i] = (~hi ^ 0x80000000) >>> 0; 鍵lo[i] = (~lo) >>> 0; }
+    }
+    // 桁の幅は面の数で選ぶ（2026-11-30 実測・Node: 1,400面 11ビット 0.08ms／16ビット 0.54ms、10万面 11ビット 6.3ms／16ビット 4.5ms）
+    //   面が5万以下: 11ビットずつ6回（振り分け表 2,048 個）／それより多い: 16ビットずつ4回（表 65,536 個）
+    const 広 = n > 50000;
+    const 回数 = 広 ? 4 : 6;
+    let 並 = T.並, 仮 = T.仮; const 数 = 広 ? (T.数16 || (T.数16 = new Uint32Array(65536))) : T.数;
+    for (let i = 0; i < n; i++) 並[i] = i;
+    for (let pass = 0; pass < 回数; pass++) {
+      const 半 = 広 ? (pass >> 1) : (pass < 3 ? 0 : 1), 鍵 = 半 ? 鍵hi : 鍵lo;
+      const sh = 広 ? (pass & 1) * 16 : (pass % 3) * 11, mk = 広 ? 0xFFFF : ((pass % 3) === 2 ? 0x3FF : 0x7FF);
+      数.fill(0);
+      for (let i = 0; i < n; i++) 数[(鍵[i] >>> sh) & mk]++;
+      if (数[(鍵[0] >>> sh) & mk] === n) continue;   // この桁はみな同じ＝並びは変わらない
+      let acc = 0; for (let b = 0; b <= mk; b++) { const c = 数[b]; 数[b] = acc; acc += c; }
+      for (let k = 0; k < n; k++) { const i = 並[k]; 仮[数[(鍵[i] >>> sh) & mk]++] = i; }
+      const t = 並; 並 = 仮; 仮 = t;
+    }
+    T.並 = 並; T.仮 = 仮;
+    // 向きで変わる面だけ（奥→手前の順）で符号と決めを作る
+    const 変 = []; for (let k = 0; k < n; k++) { const i = 並[k]; if (可変[i]) 変.push(列[i]); }
+    let M = null;
+    if (変.length) { const { frontSign, solidSign } = _cabFaceSigns(変); M = _cabSolidsPlan(変, frontSign, solidSign); }
+    // 1つの面は多くても1回しか入らない（円柱の側面は1枚目の所でまとめて入り、2枚目以降は飛ばす）＝長さ n で足りる
+    const 順 = T.順, piece = T.piece; let m = 0;
+    for (let k = 0; k < n; k++) {
+      const i = 並[k];
+      if (!可変[i]) { 順[m++] = piece[i]; continue; }
+      const d = M && M.get(列[i]); if (!d || d.飛ばす) continue;
+      if (d.円柱) { for (const t of d.円柱) for (const q of t.面ら) 順[m++] = q.piece; continue; }
+      順[m++] = 列[i].piece;
+    }
+    return { 順, m, 並 };
+  };
   const _drawSolidsGL = () => {
     const cv = solidsGLCanvasRef.current, cab = cabRef.current;
     if (!cv || !cab) return false;
@@ -16379,6 +16453,15 @@ window.App = function App() {
         it.depth = (it.cx * sinA + it.cy * cosA) * cosE - it.cz * sinE;
         it.area2 = z2 * (wx * it.Nx + wy * it.Ny + wz * it.Nz);
       }
+      if (_cabPlanFastOn() && _cabGLSortTypedOn()) {
+        const _t1 = performance.now();
+        const R = _cabGLOrderTyped(D, c5);
+        D.内訳 = { 並べと決め: +(performance.now() - _t1).toFixed(1), 数値の列: true };
+        D.順の長さ = R.m;
+        solidsGLOrder(G, R.順, R.m);
+        G.並べ = D.版; D.az = c5[0]; D.el = c5[1]; D.描く面 = R.m;
+        並べた = true;
+      } else {
       // 奥→手前（JS の sort は安定＝同じ奥行きは元の並び順。_cabFaceList と同じ）
       // 【前のコマの並びから並べ直す・2026-11-30】回している間は前のコマとほとんど同じ並びなので、前の並びを並べ直すと速い
       //   （JS の sort はほぼ並んだ列に強い）。同じ奥行きは元の並び順（i）で決める＝元の列から並べたのと同じ結果
@@ -16403,6 +16486,7 @@ window.App = function App() {
       solidsGLOrder(G, 順, m);
       G.並べ = D.版; D.az = c5[0]; D.el = c5[1]; D.描く面 = m;
       並べた = true;
+      }
     }
     const _M = makeProjMatrix(c5[0], c5[1], c5[2], c5[3], c5[4], { cw, ch, zMul: _zk * (_mpp || 1) });
     const sc = Math.min(cw / CAB_W, ch / CAB_H);
