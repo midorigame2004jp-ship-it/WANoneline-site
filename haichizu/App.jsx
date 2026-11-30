@@ -1118,6 +1118,12 @@ const SETTING_DEFS = [
       ? GSI_IMPORT_MAX_CHOICES.map(c => ({ v: c.v, label: c.label }))
       : [{ v: 2, label: '2,000件' }],
     note: '国土地理院の窓の「建物を取り込む」で一度に取り込む数。多いと3次元図が重くなる。超えたときは取り込む前に聞く（次に取り込むとき効く）' },
+  // 【地図から取り込んだ地面の塗りの表示・2026-11-30 ユーザー指示「設定でどれを表示するか設定できるようにしろ」】
+  //   値は「表示しない種類」の印（ビット）。0＝全部表示。種類と順は gsiTiles.js の GSI_GROUND_KINDS 1か所から作る（ここに書き写さない）
+  { id: 'gsiGroundHide', label: '地図から取り込んだ地面の塗り（表示する物）', 既定: 0, min: 0,
+    max: (typeof GSI_GROUND_KINDS !== 'undefined') ? (1 << GSI_GROUND_KINDS.length) - 1 : 0, step: 1,
+    印: (typeof GSI_GROUND_KINDS !== 'undefined') ? GSI_GROUND_KINDS.map((k, i) => ({ bit: i, label: k.分類 })) : [],
+    note: '印を外した物は平面図・3次元図に描かない（取り込んだ物は消さない・すぐ効く）' },
   { id: 'terrainSource', label: '標高データ', 既定: 0, min: 0, max: 3, step: 1,
     選: [{ v: 0, label: '自動（5m→10m）' }, { v: 1, label: '1mメッシュ（細かい・重い）' },
          { v: 2, label: '5mメッシュ' }, { v: 3, label: '10mメッシュ（軽い）' }],
@@ -1694,6 +1700,16 @@ window.App = function App() {
    //   自己交差を避けるために切る必要がなく、ユーザー報告の「帯が切れる」が構造的に起きない。
   //   [{ id, key, 種別, 中心線:[{x,y}グリッド], 幅m, color }]
   const [groundAreas, setGroundAreas] = useState([]);
+  // 【描くのは表示する種類だけ・描く順は種類で決める・2026-11-30】平面図・3次元図とも、この1つの列を描く（規則は gsiTiles.js の gsiGroundAreasForDisplay）。
+  //   取り込んだ物（groundAreas）は消さない＝保存・数・検査は全部の列を見る。
+  //   順: 水面 → 水部の構造物（面）→ 水際の線 → 川の中心線 → 海岸線 → 水部の構造物（線）→ 道路（従来は取り込んだ順のまま）。
+  //   旗 window.__GROUND_KIND_FILTER = false で従来（全部・取り込んだ順）
+  const _地面の塗りを隠す = uiSettingValue(uiSettings, 'gsiGroundHide') || 0;
+  const groundAreasShown = useMemo(() => {
+    if ((typeof window !== 'undefined' && window.__GROUND_KIND_FILTER === false) || typeof gsiGroundAreasForDisplay !== 'function') return groundAreas;
+    return gsiGroundAreasForDisplay(groundAreas, _地面の塗りを隠す);
+  }, [groundAreas, _地面の塗りを隠す]);
+  if (typeof window !== 'undefined') window.__groundAreasShownForCheck = () => groundAreasShown;   // 検査用（製品は読まない）
 
   // === 建物undo/redo ===
   // mousedown〜mouseupを1操作としてカウント。ドラッグ中の連続setBuildings→1undo
@@ -2149,14 +2165,14 @@ window.App = function App() {
           既.add(it.key);
           // 【島（穴）・2026-11-28】道路の中の島・池の中の島は 穴 で運ぶ（描くときに抜く）
           const _穴 = Array.isArray(it.穴) ? it.穴.filter(Q => Array.isArray(Q) && Q.length >= 3) : [];
-          新面.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別, 輪: it.輪, ...(_穴.length ? { 穴: _穴 } : {}), color: it.color || "#9CA3AF",
+          新面.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別, layer: it.layer, ftCode: it.ftCode, 輪: it.輪, ...(_穴.length ? { 穴: _穴 } : {}), color: it.color || "#9CA3AF",
             _src: Object.assign({ 由来: "gsi-bvmap", key: it.key, 種別: it.種別 }, it.srcAdd || {}) });
           continue;
         }
         if (!Array.isArray(it.中心線) || it.中心線.length < 2) continue;
         if (既.has(it.key)) { 重複++; continue; }
         既.add(it.key);
-        新面.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別,
+        新面.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別, layer: it.layer, ftCode: it.ftCode,
           中心線: it.中心線, 幅m: it.幅m || 2, color: it.color || "#9CA3AF",
           // 【左右の半幅（道路の縁の線から実測）・2026-11-27】中心線の各点ぶん。無ければ 幅m の一定幅
           ...(Array.isArray(it.幅左m) && Array.isArray(it.幅右m) ? { 幅左m: it.幅左m, 幅右m: it.幅右m } : {}),
@@ -7211,7 +7227,7 @@ window.App = function App() {
     // 建屋の中身（形・階・機器）を検査から読む
     // 観測（製品は読まない）: 地面に塗る面（道路）の中心線と幅。検査が「実際の幅で描いたか」を見る・2026-11-27
     window.__groundAreasForCheck = () => (groundAreasRef.current || []).map(a => ({
-      id: a.id, 種別: a.種別, 中心線: a.中心線 || null, 輪: a.輪 || null, 穴: a.穴 || null, 幅m: a.幅m,
+      id: a.id, key: a.key, layer: a.layer, ftCode: a.ftCode, 種別: a.種別, 中心線: a.中心線 || null, 輪: a.輪 || null, 穴: a.穴 || null, 幅m: a.幅m,
       幅左m: a.幅左m || null, 幅右m: a.幅右m || null, 出所: a._src && a._src.幅の出所 }));
     window.__buildingsForCheck = () => (buildingsRef.current || []).map(b => ({
       id: b.id, label: b.label,
@@ -10527,7 +10543,7 @@ window.App = function App() {
     //   地形が無いときは terrainZAt が 0 を返すので、高さ0の地面に塗るのと同じ。
     const _面あり = !!(terrainMesh && _terrainCanvasOn());
     const _塗るか = !(typeof window !== 'undefined' && window.__GROUND_AREA_PAINT === false);
-    const _塗りあり = _塗るか && (groundAreas || []).length > 0 && typeof gsiBandRing === 'function';
+    const _塗りあり = _塗るか && (groundAreasShown || []).length > 0 && typeof gsiBandRing === 'function';
     // ★スコープ注意: ここは `if (_面あり)` の**外**。塗り（道路）の側からも使うので、
     //   面を描く塊の中に入れると「_地面の投影 is not defined」で**地面ごと描かれなくなる**
     //   （2026-11-24 に実際に踏んだ。コンソールに [地形canvas] の warn が出る）。
@@ -10807,7 +10823,7 @@ window.App = function App() {
       const _鍵 = [_div, terrainExag, _terrainMToPx(), _mpp, _形で切る ? JSON.stringify(_形で切る) : '',
         _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY')].join('|');
       let 乗 = _乗の箱.current;
-      if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreas || 乗.鍵 !== _鍵) {
+      if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreasShown || 乗.鍵 !== _鍵) {
         const _乗t0 = performance.now();
         const _刻む閉 = (R) => (typeof terrainResample === 'function') ? terrainResample(R.concat([R[0]]), terrainDraw, TW, TH, _div).slice(0, -1) : R;
         const _高さ = (R) => R.map(q => ({ x: q.x, y: q.y, z: (typeof terrainZAt === 'function') ? terrainZAt(terrainDraw, TW, TH, q.x, q.y, terrainExag, _terrainMToPx(), _div) : 0 }));
@@ -10817,7 +10833,7 @@ window.App = function App() {
         const _許容 = 0.1 * (terrainExag || 1) * (_terrainMToPx() || 1);
         const _乗せる閉 = (R) => _間引く ? terrainDrapeRing(R, terrainDraw, TW, TH, _div, _zAt, _許容) : _高さ(_刻む閉(R));
         const 面ら = [];
-        for (const a of groundAreas) {
+        for (const a of groundAreasShown) {
           if (!a) continue;
           // 【形（輪）で持つ面＝交差点の角・2026-11-27】輪の辺を地面の格子の間隔で刻んで起伏に乗せる
           const _輪あり = Array.isArray(a.輪) && a.輪.length >= 3;
@@ -10848,7 +10864,7 @@ window.App = function App() {
           if (_穴を抜く) for (const Q of a.穴) { if (!Array.isArray(Q) || Q.length < 3) continue; 穴++; 輪ら.push(_乗せる閉(Q)); }
           面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く });
         }
-        乗 = { t: terrainDraw, g: groundAreas, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
+        乗 = { t: terrainDraw, g: groundAreasShown, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
           点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0), ms: +(performance.now() - _乗t0).toFixed(0) };
         _乗の箱.current = 乗;
       }
@@ -10956,7 +10972,7 @@ window.App = function App() {
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
     }
-  }, [terrainMesh, terrainDraw, groundAreas, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls]);
+  }, [terrainMesh, terrainDraw, groundAreasShown, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls]);
 
   // ── 描き直しの予約（配電盤 canvas の _usePanelCanvasEffect と同じ形）──
   // 【カメラの購読箱の中で呼ぶ・2026-11-23 ユーザー報告「3次元図でスクロールしてもサイズが変わらない」】
@@ -18499,6 +18515,22 @@ window.App = function App() {
                     {SETTING_DEFS.map(s => {
                       const 値 = (settingDraft && settingDraft.id === s.id) ? settingDraft.v : uiSettingValue(uiSettings, s.id);
                       const 決める = (e) => { setUiSetting(s.id, Number(e.target.value)); setSettingDraft(null); };
+                      // 「印」型（台帳に 印 がある）は印を付ける欄の並び。値は「印を外した物」のビット
+                      if (s.印) return (
+                        <div key={s.id} style={{ padding: '3px 12px 5px' }} data-setting-checks={s.id}>
+                          <div style={{ fontSize: 11, color: '#F8FAFC', marginBottom: 2 }}>{s.label}</div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px' }}>
+                            {s.印.map(o => (
+                              <label key={o.bit} style={{ fontSize: 11, color: '#CBD5E1', display: 'flex', alignItems: 'center', gap: 3, cursor: 'pointer' }}>
+                                <input type="checkbox" data-setting={s.id} data-bit={o.bit} checked={!(値 & (1 << o.bit))}
+                                  onChange={(e) => { const 今 = uiSettingValue(uiSettings, s.id) || 0;
+                                    setUiSetting(s.id, e.target.checked ? (今 & ~(1 << o.bit)) : (今 | (1 << o.bit))); setSettingDraft(null); }} />
+                                {o.label}
+                              </label>))}
+                          </div>
+                          <div style={{ fontSize: 9, color: '#64748B', marginTop: 1 }}>{s.note}</div>
+                        </div>
+                      );
                       // 「選ぶ」型（台帳に 選 がある）はスライダーでなく選択欄
                       if (s.選) return (
                         <div key={s.id} style={{ padding: '3px 12px 5px' }}>
@@ -19384,13 +19416,13 @@ window.App = function App() {
                 【3次元図と同じ形】帯の作り方は gsiBandRing（切らない・捨てない）で共用。
                   平面図は上から見るので高さは要らず、地面の格子で刻む必要もない。 */}
             {(() => {
-              if (!(groundAreas || []).length || typeof gsiBandRing !== 'function') return null;
+              if (!(groundAreasShown || []).length || typeof gsiBandRing !== 'function') return null;
               const _mpp = _bldZMpp();
               // 【透明度は1枚の組にかける・2026-11-27】面ごとに半透明にすると、帯と交差点の角が重なる所だけ濃くなる。
               //   組（g）に一度だけかければ重なっても1枚の面に見える（3次元図の canvas と同じ考え方）。
               //   旗 window.__GROUND_AREA_GROUP_OPACITY = false で従来（面ごとに 0.55）。
               const _組で = !(typeof window !== 'undefined' && window.__GROUND_AREA_GROUP_OPACITY === false);
-              const _面 = groundAreas.map(a => {
+              const _面 = groundAreasShown.map(a => {
                 if (!a) return null;
                 const _px = (_mpp || 0.1);
                 // 【形（輪）で持つ面＝交差点の角・2026-11-27】
@@ -19421,7 +19453,7 @@ window.App = function App() {
               const _定義 = _形 ? (<defs><clipPath id="ground-field-clip"><polygon points={_形.map(p => p.x + ',' + p.y).join(' ')} /></clipPath></defs>) : null;
               // 【数が変わったら組ごと作り直す・2026-11-30】既にある組の中へ面を1つずつ足すと、React が足すたびに後ろの面をたどり直す（数の2乗）。
               //   旗 window.__REMOUNT_BIG_LISTS = false で従来
-              const _組鍵 = (typeof window !== 'undefined' && window.__REMOUNT_BIG_LISTS === false) ? 'ga' : 'ga' + groundAreas.length;
+              const _組鍵 = (typeof window !== 'undefined' && window.__REMOUNT_BIG_LISTS === false) ? 'ga' : 'ga' + groundAreasShown.length + '-' + _地面の塗りを隠す;
               return _組で ? (<g key={_組鍵} data-ground-areas="1" opacity={0.55} style={{ pointerEvents: 'none' }} {..._切り}>{_定義}{_面}</g>)
                 : (<g key={_組鍵} {..._切り}>{_定義}{_面}</g>);
             })()}

@@ -243,7 +243,9 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
       requestAnimationFrame(次); setTimeout(次, 120); });
   };
   // 層の名前（知らせに出す）
-  const _層の名前 = (k) => ({ building: '建物', structurea: '構造物（タンクなど）', waterarea: '水面', road: '道路' })[k] || k;
+  // 取り込みの表（GSI_IMPORT_LAYERS）の 名 を使う（層を足しても書き足さない）。建物・構造物は表に名が無いのでここで
+  const _層の名前 = (k) => ({ building: '建物', structurea: '構造物（タンクなど）' })[k]
+    || ((typeof GSI_IMPORT_LAYERS !== 'undefined' && GSI_IMPORT_LAYERS[k] && GSI_IMPORT_LAYERS[k].名) || k);
   // 上限まで: 1つの種類ごとに、図面の真ん中に近い順に上限の数だけ残す（取り寄せた順＝北西から並ぶので、順に切ると片寄る）
   const _上限まで = (items, 上限) => {
     const cx = (typeof TW !== 'undefined' ? TW : 0) / 2, cy = (typeof TH !== 'undefined' ? TH : 0) / 2;
