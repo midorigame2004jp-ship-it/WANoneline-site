@@ -5721,6 +5721,7 @@ window.PakuribatText ??= (()=>{
 
     let nextObjectNumber = structure.size;
     const outputObjects = [];
+    const pages = [];
 
     for (const group of groupedByPage.values()) {
       const sourcePageObject = await readPdfObject(
@@ -5751,7 +5752,9 @@ window.PakuribatText ??= (()=>{
       });
 
       const replaced=new Set(group.annotations.filter(a=>a.originalReference&&a.deleted).map(a=>refText(a.originalReference)));for(const a of group.annotations){for(const reply of [...(a.replies||[]),...(a.reviewHistory||[])])if(reply.deleted){if(reply.originalReference)replaced.add(refText(reply.originalReference));if(reply.popupReference)replaced.add(refText(reply.popupReference));}if(a.deleted){const popup=parsedReference(a.preservedProperties?.Popup);if(popup)replaced.add(refText(popup));for(const reply of [...(a.replies||[]),...(a.reviewHistory||[])]){if(reply.originalReference)replaced.add(refText(reply.originalReference));if(reply.popupReference)replaced.add(refText(reply.popupReference));}}
-      }const annotationReferences = existingReferences.filter(reference=>!replaced.has(reference));
+      }
+      const annotationReferences = existingReferences.filter(reference => !replaced.has(reference));
+      const updatedAnnotations = [];
 
       for (const annotation of group.annotations) {
         if(annotation.deleted)continue;
@@ -5778,6 +5781,7 @@ window.PakuribatText ??= (()=>{
         );
 
         if(!annotationReferences.includes(refText(annotationReference)))annotationReferences.push(refText(annotationReference));
+        updatedAnnotations.push({reference: annotationReference, subtype: shapeSubtype(annotation)});
 
         outputObjects.push({
           num: annotationReference.num,
@@ -5792,6 +5796,7 @@ window.PakuribatText ??= (()=>{
         });
       }
 
+      pages.push({pageReference: group.pageReference, annotsArrayReference, annotationReferences, updatedAnnotations});
       outputObjects.push({
         num: annotsArrayReference.num,
         gen: annotsArrayReference.gen,
@@ -5844,64 +5849,59 @@ window.PakuribatText ??= (()=>{
       previousXrefOffset: structure.xrefOffset,
       annotationCount: annotations.filter(a=>!a.deleted).length,
       annotationSubtypes: [...new Set(annotations.filter(a=>!a.deleted).map(shapeSubtype))],
+      pages,
       xrefOffset,
       objectNumbers: xrefEntries.map((entry) => entry.num)
     };
   }
 
-  async function verifySquareIncrementalUpdate(
-    savedFile,
-    plan
-  ) {
-    if (!(savedFile instanceof File)) {
-      fail("保存後PDFを取得できません。");
-    }
+  async function verifySquareIncrementalUpdate(savedFile, plan) {
+    if (!(savedFile instanceof File)) fail("保存後PDFを取得できません。");
+    if (savedFile.size <= plan.sourceSize) fail("保存後PDFのサイズが原本より増えていません。");
 
-    if (savedFile.size <= Number(plan?.sourceSize || 0)) {
-      fail("保存後PDFのサイズが原本より増えていません。");
-    }
-
-    const length = Math.min(
-      TAIL_READ_BYTES,
-      savedFile.size
-    );
-
-    const begin = Math.max(0, savedFile.size - length);
-
-    const tail = decoder.decode(
-      new Uint8Array(
-        await savedFile.slice(begin, savedFile.size).arrayBuffer()
-      )
-    );
-
-    for (const subtype of plan.annotationSubtypes || ["Square"]) {
-      if (!new RegExp("/Subtype\\s*/" + subtype + "\\b").test(tail)) {
-        fail("保存後PDFに/" + subtype + "注釈を確認できません。");
-      }
-    }
-
-    if (plan.annotationCount>0 && !/\/AP\s*<</.test(tail)) {
-      fail(
-        "保存後PDFに注釈の外観ストリーム（/AP）を確認できません。"
-      );
-    }
-
-    if (!/\/Annots\s+\d+\s+\d+\s+R/.test(tail)) {
-      fail("保存後PDFに/Annotsを確認できません。");
-    }
-
-    if (
-      !tail.includes(
-        "/Prev " + Number(plan.previousXrefOffset)
-      )
-    ) {
+    const structure = await inspectPdfStructure(savedFile);
+    if (structure.xrefOffset !== plan.xrefOffset) fail("保存後PDFの新しいxref位置が一致しません。");
+    const {entries, trailerText} = await readXrefTable(savedFile, structure.xrefOffset);
+    if (Number(xrefDictionary(trailerText).get('Prev')) !== plan.previousXrefOffset) {
       fail("保存後PDFに/Prev連結を確認できません。");
     }
+    const readObject = reference => readPdfObject(savedFile, structure.entries, reference);
+    const readUpdatedObject = reference => {
+      const entry = entries.get(reference.num);
+      if (entry?.state !== 'n' || entry.gen !== reference.gen || entry.offset < plan.sourceSize ||
+          entry.offset >= structure.xrefOffset) fail("保存後PDFの注釈の更新先を確認できません。");
+      return readObject(reference);
+    };
 
-    if (!/startxref\s+\d+\s+%%EOF/.test(tail)) {
-      fail("保存後PDFにstartxrefまたは%%EOFを確認できません。");
+    for (const page of plan.pages) {
+      const {body} = await readUpdatedObject(page.pageReference);
+      const {slot} = pageAnnotsSlot(body);
+      const annotsReference = parsedReference(slot?.value);
+      if (!annotsReference || refText(annotsReference) !== refText(page.annotsArrayReference)) {
+        fail("保存後PDFに/Annotsを確認できません。");
+      }
+      const annots = await readUpdatedObject(annotsReference);
+      const refs = pdfArrayItems(annots.body).map(value => {
+        const reference = parsedReference(value);
+        return reference ? refText(reference) : value;
+      });
+      if (refs.length !== page.annotationReferences.length ||
+          refs.some((reference, index) => reference !== page.annotationReferences[index])) {
+        fail("保存後PDFの注釈一覧が一致しません。");
+      }
+
+      for (const {reference, subtype} of page.updatedAnnotations) {
+        const annotation = dictionaryValues((await readUpdatedObject(reference)).body);
+        if (annotation.get('Subtype') !== '/' + subtype) {
+          fail("保存後PDFに/" + subtype + "注釈を確認できません。");
+        }
+        const ap = annotation.get('AP');
+        const appearance = ap?.startsWith('<<') ? parsedReference(dictionaryValues(ap).get('N')) : null;
+        if (!appearance || (await readObject(appearance)).streamOffset === undefined) {
+          fail("保存後PDFに注釈の外観ストリーム（/AP）を確認できません。");
+        }
+      }
     }
-
     return true;
   }
 
@@ -10087,18 +10087,9 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     } catch (error) {
       console.error("別名保存エラー", error);
 
-      setStatus(
-        "別名保存に失敗しました",
-        error instanceof Error
-          ? error.message
-          : String(error),
-        true
-      );
-
-      showToast(
-        "別名保存に失敗しました。元PDFは変更していません。",
-        "error"
-      );
+      const detail = error instanceof Error ? error.message : String(error);
+      setStatus("別名保存に失敗しました", detail, true);
+      showToast("別名保存に失敗しました。 " + detail, "error");
     } finally {
       state.saving = false;
       renderUi();
@@ -13433,7 +13424,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261130-japanese-pdf-ocr-183';mb.title='UI版 20261130-japanese-pdf-ocr-183';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261130-annotation-save-184';mb.title='UI版 20261130-annotation-save-184';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
