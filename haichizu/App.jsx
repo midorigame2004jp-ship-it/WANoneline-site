@@ -6921,7 +6921,9 @@ window.App = function App() {
         ['建物を GPU で描く仕事を止める', 旗('__PROBE_SKIP_SOLIDS_GL', true)],
         ['地面と建物を半分の細かさで描く（粗くする）', 旗('__CAB_GL_SCALE', 0.5)],
         ['回している間は建物の線を省く', 旗('__CAB_GL_MOVE_NO_LINES', true)],
-        ['回している間の並べ直しを0.15秒ごとにする', 旗('__CAB_GL_SORT_THROTTLE_MS', 150)],
+        ['回している間も毎コマ並べ直す（以前の既定）', 旗('__CAB_GL_SORT_THROTTLE_MS', 0)],
+        ['番号の入れ物を1つにする（以前の描き方）', 旗('__CAB_GL_IDX_RING', false)],
+        ['毎コマ並べ直す＋入れ物1つ（以前の描き方そのもの）', () => [...旗('__CAB_GL_SORT_THROTTLE_MS', 0)(), ...旗('__CAB_GL_IDX_RING', false)()]],
         ['カメラの印だけ隠す（平面図・断面図）', () => [...document.querySelectorAll('[data-cam-marker]')]],
         ['平面図だけ隠す', 窓の('plan')],
         ['断面図だけ隠す', 窓の('elev')],
@@ -16484,8 +16486,11 @@ window.App = function App() {
     // 【回している間の重さを下げる2つの旗・2026-11-30 ユーザー報告「やはり回転が重たい」・既定は切（自己診断で効き目を測ってから決める）】
     //   window.__CAB_GL_MOVE_NO_LINES = true … 動かしている間は建物の輪郭線を描かない（GPU へ送る番号の8割が線）。止まったら線を戻す
     //   window.__CAB_GL_SORT_THROTTLE_MS = 150 など … 動かしている間、並べ直しをその間隔に1回にする（間は前の並びのまま描く）。止まったら必ず並べ直す
+    //   【並べ直しの間引きは既定 0.15秒・2026-11-30】利用者の自己診断（Radeon 780M・建物 約1.4万件）で、毎コマ並べ直すと 10fps、
+    //   0.15秒ごとにすると 17fps（いちばん効いた）。動かしている間だけ・止まったら必ず並べ直す。0 で従来（毎コマ）
     const 線なし = !!動いている && typeof window !== 'undefined' && window.__CAB_GL_MOVE_NO_LINES === true;
-    const _間引き = (動いている && typeof window !== 'undefined' && Number.isFinite(window.__CAB_GL_SORT_THROTTLE_MS)) ? window.__CAB_GL_SORT_THROTTLE_MS : 0;
+    const _間引き設定 = (typeof window !== 'undefined' && Number.isFinite(window.__CAB_GL_SORT_THROTTLE_MS)) ? window.__CAB_GL_SORT_THROTTLE_MS : 150;
+    const _間引き = 動いている ? _間引き設定 : 0;
     const _並べ待ち = _間引き > 0 && G.並べ === D.版 && G.線なし === 線なし && D.並べた時 && (performance.now() - D.並べた時 < _間引き);
     if (!_並べ待ち && (D.az !== c5[0] || D.el !== c5[1] || G.並べ !== D.版 || G.線なし !== 線なし)) {
       D.並べた時 = performance.now(); G.線なし = 線なし;
@@ -16549,7 +16554,7 @@ window.App = function App() {
     G.最後の鍵 = _鍵;
     cv._描いた = true;
     if (typeof window !== 'undefined') window.__cabGLDrawn = (window.__cabGLDrawn || 0) + 1;
-    _sglInfo({ 失敗: null, 面: D.面, 描く面: D.描く面, 頂点: D.頂点, 番号: 三角, 送った: !!G.送った, 並べた, 内訳: D.内訳,
+    _sglInfo({ 失敗: null, 面: D.面, 描く面: D.描く面, 頂点: D.頂点, 番号: 三角, 送った: !!G.送った, 並べた, 内訳: D.内訳, 入れ物: G.idxK || 0,
       並べ直し: ((window.__cabSolidsGLInfo || {}).並べ直し || 0) + (並べた ? 1 : 0), ms: +(performance.now() - t0).toFixed(1) });
     return true;
   };

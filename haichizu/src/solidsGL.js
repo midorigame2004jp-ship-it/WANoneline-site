@@ -286,8 +286,10 @@ function solidsGLUpload(G, B, 版) {
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.bufferData(gl.ARRAY_BUFFER, B.col, gl.STATIC_DRAW);
   // 番号の入れ物は最大の長さで1回だけ確保し、並べ直しのたびに中身だけ書き換える（毎コマ確保しない）
   G.idxCpu = G.u32 ? new Uint32Array(B.idx.length) : new Uint16Array(B.idx.length);
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, G.idxCpu.byteLength || 4, gl.DYNAMIC_DRAW);
+  // 番号の入れ物は3つ（solidsGLOrder が送るたびに次の入れ物へ書く）。1つ目は従来の bufIdx
+  if (!G.idxRing) G.idxRing = [G.bufIdx, gl.createBuffer(), gl.createBuffer()];
+  for (const b0 of G.idxRing) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b0); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, G.idxCpu.byteLength || 4, gl.DYNAMIC_DRAW); }
+  G.idxK = 0; G.bufIdx = G.idxRing[0];
   G.B = B;
   G.頂点 = B.頂点;
   G.版 = (版 != null) ? 版 : null;
@@ -323,9 +325,19 @@ function solidsGLOrder(G, 列, 長さ, 線なし) {
       else for (let i = s; i < e; i++) out[o++] = idx[i];
     }
   }
+  // 【番号の入れ物を3つで回す・2026-11-30 利用者の自己診断（Radeon 780M）: 主スレッドは1コマ3〜6msなのに10fps。
+  //   並べ直しを0.15秒ごとに間引くと17fpsになった＝並べ直しのたびの送り直しで GPU が待っている】
+  //   直前のコマで描いている最中の入れ物へ書き込むと、ブラウザ（ANGLE）は描き終わるのを待つか中身を丸ごと写し直す。
+  //   送るたびに別の入れ物へ書き、描くのはいま書いた入れ物にする（中身は同じ）。旗 window.__CAB_GL_IDX_RING = false で従来（1つ）
+  const 回す = !(typeof window !== 'undefined' && window.__CAB_GL_IDX_RING === false);
+  if (回す && G.idxRing && G.idxRing.length) {
+    G.idxK = ((G.idxK || 0) + 1) % G.idxRing.length;
+    G.bufIdx = G.idxRing[G.idxK];
+  } else if (G.idxRing && G.idxRing.length) { G.idxK = 0; G.bufIdx = G.idxRing[0]; }
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
   if (o) gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, out.subarray(0, o));
   G.番号 = o;
+  G.送り直し = (G.送り直し || 0) + 1;
   return o;
 }
 
