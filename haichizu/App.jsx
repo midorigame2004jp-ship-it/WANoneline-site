@@ -6895,8 +6895,13 @@ window.App = function App() {
         _内.length = 0;
         const f = (n) => {
           間.push(n - t); t = n; i++;
-          _投 = performance.now(); _ch.port2.postMessage(0);
+          // 【知らせはマウスを動かした後に投げる・2026-11-30】先に投げると、動かしたことで後から走る作り直し・描画（React が別の仕事として走らせる）が
+          //   知らせより後になり「ページの中」に入っていなかった（利用者の表でどの行も 9ms 前後だった）。旗 __PROBE_POST_FIRST=true で従来
+          const _先 = window.__PROBE_POST_FIRST === true;
+          if (_先) { _投 = performance.now(); _ch.port2.postMessage(0); }
+          const _t投 = performance.now();
           window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, button: 1, buttons: 4, clientX: cx + 140 * Math.sin(i / 12), clientY: cy + 25 * Math.sin(i / 17) }));
+          if (!_先) { _投 = _t投; _ch.port2.postMessage(0); }
           if (n < 終) requestAnimationFrame(f);
           else { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1, clientX: cx, clientY: cy })); ok(間.slice(2)); }
         };
@@ -6915,6 +6920,8 @@ window.App = function App() {
         ['地面を GPU で描く仕事を止める', 旗('__PROBE_SKIP_TERRAIN_GL', true)],
         ['建物を GPU で描く仕事を止める', 旗('__PROBE_SKIP_SOLIDS_GL', true)],
         ['地面と建物を半分の細かさで描く（粗くする）', 旗('__CAB_GL_SCALE', 0.5)],
+        ['回している間は建物の線を省く', 旗('__CAB_GL_MOVE_NO_LINES', true)],
+        ['回している間の並べ直しを0.15秒ごとにする', 旗('__CAB_GL_SORT_THROTTLE_MS', 150)],
         ['カメラの印だけ隠す（平面図・断面図）', () => [...document.querySelectorAll('[data-cam-marker]')]],
         ['平面図だけ隠す', 窓の('plan')],
         ['断面図だけ隠す', 窓の('elev')],
@@ -6936,15 +6943,38 @@ window.App = function App() {
           const 戻す0 = 隠す(選.filter(x => x && !x.__旗戻し));
           const 戻す = () => { 戻す0(); for (const f of 旗戻し) f(); };
           await 待つ(400);
+          // 【主スレッドの内訳・2026-11-30】ブラウザの「長いコマ」の記録（long-animation-frame・Chrome 123 以降）を行ごとに集める。
+          //   1コマの間隔のうち、主スレッドが使った時間（スクリプト・配置と塗り）と、その残り（GPU・合成の待ち）に分ける
+          const 長 = [];
+          let _obs = null;
+          try { if ((PerformanceObserver.supportedEntryTypes || []).includes('long-animation-frame')) {
+            _obs = new PerformanceObserver((l) => { for (const e of l.getEntries()) 長.push(e); }); _obs.observe({ type: 'long-animation-frame', buffered: false }); } } catch (e) { _obs = null; }
           const 間 = await 回す();
+          await 待つ(50);
+          if (_obs) { try { for (const e of _obs.takeRecords()) 長.push(e); } catch (e) {} _obs.disconnect(); }
           戻す();
           await 待つ(500);
           // 【平均で出す・2026-11-29】中央値だと、速いコマ（50ms）と遅いコマ（270ms）が半々の行で速く見えた（利用者の表で「毎コマ」が 20fps と出たが実際は2秒で14コマ）
           const 中 = 間.length ? 間.reduce((a, b) => a + b, 0) / 間.length : 0;
           const fps = 中 > 0 ? Math.round(1000 / 中) : 0, 遅 = 間.filter(x => x > 50).length;
           const 内並 = _内.slice(2).sort((a, b) => a - b), 内中 = 内並.length ? 内並[Math.floor(内並.length / 2)] : 0;
+          // 長いコマの記録から: 主スレッド（1コマあたり）・スクリプト・配置と塗り・重かった仕事
+          let 主 = null, 脚 = 0, 配塗 = 0; const 重 = new Map();
+          if (_obs || 長.length) {
+            let 合 = 0;
+            for (const e of 長) { 合 += e.duration; const 終 = e.startTime + e.duration;
+              if (e.renderStart > 0) 配塗 += Math.max(0, 終 - e.renderStart);
+              for (const sc of (e.scripts || [])) { 脚 += sc.duration;
+                const 名2 = String(sc.sourceFunctionName || sc.invoker || sc.invokerType || '?').slice(0, 40);
+                重.set(名2, (重.get(名2) || 0) + sc.duration); } }
+            const n = Math.max(1, 間.length); 主 = 合 / n; 脚 /= n; 配塗 /= n;
+          }
+          const 重上 = [...重].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => k + ' ' + (v / Math.max(1, 間.length)).toFixed(0) + 'ms');
           結果.push({ 名, fps, 中央ms: +中.toFixed(1), ページの中ms: +内中.toFixed(1), 遅いコマ: 遅, コマ: 間.length,
-            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・ページの中 ' + 内中.toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
+            主スレッドms: 主 == null ? null : +主.toFixed(1), スクリプトms: +脚.toFixed(1), 配置と塗りms: +配塗.toFixed(1), 重かった仕事: 重上,
+            長いコマ: 長.length,
+            // 主スレッド＝マウスを動かしてから、それで走った作り直し・描画が終わるまで（1コマの中央値）。残りは GPU・合成の待ち
+            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・主スレッド ' + 内中.toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
         }
       } finally {
         setCamAnglesSafe(元のカメラ[0], 元のカメラ[1]); setCamZoomSafe(元のカメラ[2]); setCamPanSafe(元のカメラ[3], 元のカメラ[4]);
@@ -6959,13 +6989,19 @@ window.App = function App() {
       const 効 = 結果.slice(1, -1).filter(x => x.fps >= 基 * 1.5 && x.fps - 基 >= 5).sort((a, b) => b.fps - a.fps);
       const 結論 = 効.length ? ('→ いちばん効いたのは「' + 効[0].名 + '」') : (結果.length && 結果[結果.length - 1].fps < 基 * 1.5 ? '→ 隠しても速くならない（描画面や窓ではなく、計算か画面全体の大きさが効いている）' : '→ 1つでは決まらない（複数が少しずつ効いている）');
       札.style.pointerEvents = 'auto';
-      札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）\n' + 結果.map(x => x.表).join('\n') + '\n' + 結論
+      const 素 = 結果[0];
+      const 外 = 素 ? Math.max(0, 素.中央ms - 素.ページの中ms) : 0;
+      const 内訳行 = 素 ? ('\n「そのまま」の1コマ ' + 素.中央ms.toFixed(0) + 'ms のうち、主スレッド ' + 素.ページの中ms.toFixed(0) + 'ms・それ以外（GPU・合成の待ち）' + 外.toFixed(0) + 'ms'
+          + (外 > 素.ページの中ms ? '＝重さは GPU・合成の側' : '＝重さは主スレッド（計算）の側')
+          + (素.長いコマ ? '\n主スレッドが50ms以上かかったコマ ' + 素.長いコマ + '/' + 素.コマ + '（そのコマで重かった仕事: ' + (素.重かった仕事.join('・') || '—') + '）'
+            : (素.主スレッドms == null ? '\n（主スレッドの仕事の内訳はこのブラウザでは出せません。Chrome 123 以降）' : '\n主スレッドが50ms以上かかったコマは無し'))) : '';
+      札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）\n' + 結果.map(x => x.表).join('\n') + '\n' + 結論 + 内訳行
         + '\nGPU ' + GPU名.slice(0, 70) + (ソフト ? '（★GPU を使っていない＝CPU でまねて描いている）' : '')
         + '\n画面 ' + innerWidth + '×' + innerHeight + '・倍率 ' + (window.devicePixelRatio || 1) + '・3次元図 ' + Math.round(r.width) + '×' + Math.round(r.height)
         + '\n（この表の画面写真を送ってください。押すと閉じる）';
       札.onclick = () => 札.remove();
       window.__perfProbeResult = 結果; window.__perfProbeGPU = GPU名;
-      console.table(結果.map(({ 名, fps, 中央ms, ページの中ms, 遅いコマ, コマ }) => ({ 名, fps, 中央ms, ページの中ms, 遅いコマ, コマ })));
+      console.table(結果.map(({ 名, fps, 中央ms, ページの中ms, 主スレッドms, スクリプトms, 配置と塗りms, 遅いコマ, コマ }) => ({ 名, fps, 中央ms, ページの中ms, 主スレッドms, スクリプトms, 配置と塗りms, 遅いコマ, コマ })));
       return 結果;
     };
     window.__PerfProbe = window.__perfProbe;
@@ -16371,7 +16407,7 @@ window.App = function App() {
     }
     return { 順, m, 並 };
   };
-  const _drawSolidsGL = () => {
+  const _drawSolidsGL = (動いている) => {
     const cv = solidsGLCanvasRef.current, cab = cabRef.current;
     if (!cv || !cab) return false;
     // 段の色を平均で決める旗（陽性対照）のときは、色がカメラで変わるので canvas 2D に任せる
@@ -16445,7 +16481,14 @@ window.App = function App() {
     // 並べ直し（向きが変わったときだけ。移動・拡大縮小は平行投影なので順序も裏表も変わらない）
     const c5 = _camNow();
     let 並べた = false;
-    if (D.az !== c5[0] || D.el !== c5[1] || G.並べ !== D.版) {
+    // 【回している間の重さを下げる2つの旗・2026-11-30 ユーザー報告「やはり回転が重たい」・既定は切（自己診断で効き目を測ってから決める）】
+    //   window.__CAB_GL_MOVE_NO_LINES = true … 動かしている間は建物の輪郭線を描かない（GPU へ送る番号の8割が線）。止まったら線を戻す
+    //   window.__CAB_GL_SORT_THROTTLE_MS = 150 など … 動かしている間、並べ直しをその間隔に1回にする（間は前の並びのまま描く）。止まったら必ず並べ直す
+    const 線なし = !!動いている && typeof window !== 'undefined' && window.__CAB_GL_MOVE_NO_LINES === true;
+    const _間引き = (動いている && typeof window !== 'undefined' && Number.isFinite(window.__CAB_GL_SORT_THROTTLE_MS)) ? window.__CAB_GL_SORT_THROTTLE_MS : 0;
+    const _並べ待ち = _間引き > 0 && G.並べ === D.版 && G.線なし === 線なし && D.並べた時 && (performance.now() - D.並べた時 < _間引き);
+    if (!_並べ待ち && (D.az !== c5[0] || D.el !== c5[1] || G.並べ !== D.版 || G.線なし !== 線なし)) {
+      D.並べた時 = performance.now(); G.線なし = 線なし;
       const cosA = Math.cos(c5[0]), sinA = Math.sin(c5[0]), cosE = Math.cos(c5[1]), sinE = Math.sin(c5[1]);
       const z2 = (c5[2] || 1) * (c5[2] || 1);
       const wx = -sinA * cosE, wy = cosA * cosE, wz = sinE;
@@ -16458,7 +16501,7 @@ window.App = function App() {
         const R = _cabGLOrderTyped(D, c5);
         D.内訳 = { 並べと決め: +(performance.now() - _t1).toFixed(1), 数値の列: true };
         D.順の長さ = R.m;
-        solidsGLOrder(G, R.順, R.m);
+        solidsGLOrder(G, R.順, R.m, 線なし);
         G.並べ = D.版; D.az = c5[0]; D.el = c5[1]; D.描く面 = R.m;
         並べた = true;
       } else {
@@ -16483,7 +16526,7 @@ window.App = function App() {
         順[m++] = it.piece;
       }
       D.順の長さ = m;
-      solidsGLOrder(G, 順, m);
+      solidsGLOrder(G, 順, m, 線なし);
       G.並べ = D.版; D.az = c5[0]; D.el = c5[1]; D.描く面 = m;
       並べた = true;
       }
@@ -16496,7 +16539,7 @@ window.App = function App() {
     //   （窓を1回押すと2〜4回。検査環境では1回押すだけで主スレッド約0.5秒・利用者の GPU でも毎回 全部の面を塗り直す）。
     //   カメラ・形の版・並び・画面の大きさが前に描いたときと同じなら描かない（WebGL は描かなければ前の絵がそのまま出ている）。
     //   旗 window.__CAB_GL_SKIP_SAME = false で従来（毎回描く）
-    const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ].join('|');
+    const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ, 線なし ? 1 : 0, D.並べた時 || 0].join('|');
     if (!並べた && cv._描いた && G.最後の鍵 === _鍵 && !(typeof window !== 'undefined' && window.__CAB_GL_SKIP_SAME === false)) {
       if (typeof window !== 'undefined') window.__cabGLSkipped = (window.__cabGLSkipped || 0) + 1;
       return true;
@@ -16510,7 +16553,7 @@ window.App = function App() {
       並べ直し: ((window.__cabSolidsGLInfo || {}).並べ直し || 0) + (並べた ? 1 : 0), ms: +(performance.now() - t0).toFixed(1) });
     return true;
   };
-  const _drawSolidsCanvas = (moving) => {
+  const _drawSolidsCanvas = (moving, 本当に動いている) => {
     const cv = solidsCanvasRef.current; if (!cv) return;
     const gcv = solidsGLCanvasRef.current;
     if (!moving) {
@@ -16521,7 +16564,7 @@ window.App = function App() {
     }
     if (_sglOn()) {
       let ok = false;
-      try { ok = _drawSolidsGL(); } catch (e) { solidsGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) }; _sglInfo({ 失敗: solidsGLRef.current.失敗 }); }
+      try { ok = _drawSolidsGL(!!本当に動いている); } catch (e) { solidsGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) }; _sglInfo({ 失敗: solidsGLRef.current.失敗 }); }
       if (ok) {
         // 2D の canvas に前の絵が残っていたら消す（片方だけが描く）
         if (cv._描いた) { const c0 = cv.getContext('2d'); c0.setTransform(1, 0, 0, 1, 0, 0); c0.clearRect(0, 0, cv.width, cv.height); cv._描いた = false; }
@@ -16637,7 +16680,7 @@ window.App = function App() {
     // 観測（製品は読まない）: 検査が「動かしている間の絵」と「止まったときの絵」を同じカメラで比べるために立てる
     const moving = on && ((typeof window !== 'undefined' && window.__CAB_FORCE_MOVING === true) || (引く中 && r.動いた) || 輪中);
     // 取り込んだ建物がある図では止まっている間も絵が描く（抜本対策1・_cabAlwaysGPU の説明を見よ）
-    useLayoutEffect(() => { _drawSolidsCanvas(moving || _cabAlwaysGPU()); });
+    useLayoutEffect(() => { _drawSolidsCanvas(moving || _cabAlwaysGPU(), moving); });
     if (typeof window !== 'undefined') { window.__cabMoving = moving; window.__cabMovingWheel = 輪中; }
     return moving;
   };

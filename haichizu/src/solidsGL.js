@@ -241,6 +241,7 @@ function solidsGLBuild(pieces) {
   const pos = new Float32Array(nv * 3), other = new Float32Array(nv * 3);
   const side = new Float32Array(nv), col = new Uint8Array(nv * 4);
   const idx = new Uint32Array(ni), 範囲 = new Int32Array(pieces.length * 2);
+  const 塗り終わり = new Int32Array(pieces.length);   // piece ごとに、塗りの番号が終わる所（ここから先が線）
   let vi = 0, ii = 0;
   const put = (a, b, s, c) => {
     pos[vi * 3] = a.x; pos[vi * 3 + 1] = a.y; pos[vi * 3 + 2] = a.z;
@@ -256,6 +257,7 @@ function solidsGLBuild(pieces) {
     const base = vi;
     for (let i = 0; i < n; i++) put(P[i], P[i], 0, p.fill);
     for (const t of tris[k]) idx[ii++] = base + t;
+    塗り終わり[k] = ii;
     if (p.stroke) {
       const w = p.lw > 0 ? p.lw : 0.5;
       for (let i = 0; i < n; i++) {
@@ -269,7 +271,7 @@ function solidsGLBuild(pieces) {
     }
     範囲[k * 2 + 1] = ii;
   }
-  return { pos, other, side, col, idx, 範囲, 頂点: vi };
+  return { pos, other, side, col, idx, 範囲, 塗り終わり, 頂点: vi };
 }
 
 // 頂点を送る（形が変わったときだけ）。版が同じなら送らない
@@ -296,7 +298,8 @@ function solidsGLUpload(G, B, 版) {
 }
 
 // 並べ順（piece の番号の列）から三角形の番号を送る
-function solidsGLOrder(G, 列, 長さ) {
+//   線なし … true なら塗りだけ送る（回している間に線を省く旗 __CAB_GL_MOVE_NO_LINES のとき・送る番号が約5分の1）
+function solidsGLOrder(G, 列, 長さ, 線なし) {
   if (!G || !G.gl || !G.B) return 0;
   const gl = G.gl, B = G.B;
   const out = G.idxCpu;
@@ -312,9 +315,9 @@ function solidsGLOrder(G, 列, 長さ) {
   } else {
     // 【2026-11-30】面ごとに subarray を作ると、10万面で毎コマ10万個の入れ物ができる（実測 1コマ約13ms）。
     //   短い範囲は手元の変数で1つずつ写す（中身は同じ）。長い範囲（円柱の側面をまとめた物など）だけ set を使う
-    const idx = B.idx, 範 = B.範囲, u32 = G.u32;
+    const idx = B.idx, 範 = B.範囲, u32 = G.u32, 塗 = (線なし && B.塗り終わり) ? B.塗り終わり : null;
     for (let k = 0; k < 長さ; k++) {
-      const p = 列[k] * 2, s = 範[p], e = 範[p + 1];
+      const p = 列[k] * 2, s = 範[p], e = 塗 ? 塗[列[k]] : 範[p + 1];
       if (e <= s) continue;
       if (u32 && e - s > 64) { out.set(idx.subarray(s, e), o); o += e - s; }
       else for (let i = s; i < e; i++) out[o++] = idx[i];
