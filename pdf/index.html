@@ -11600,7 +11600,7 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     return canvas;
   }
 
-  function ocrWordRuns(data) {
+  function ocrWordRuns(data, {separateRows = false, keepWordPositions = false} = {}) {
     const boxes = [];
     for (const block of data.blocks || []) {
       for (const paragraph of block.paragraphs) {
@@ -11613,16 +11613,22 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
             const {x0, x1, y0, y1} = word.bbox;
             if (!text || ![x0, x1, y0, y1].every(Number.isFinite) || x1 <= x0 || y1 <= y0) continue;
             const previous = runs.at(-1);
-            if (previous && x0 - previous.x1 <= 1.5 * Math.max(y1 - y0, previous.lastHeight)) {
+            const height = y1 - y0;
+            const onSameRow = previous && (!separateRows ||
+              Math.abs((y0 + y1) / 2 - previous.lastCenter) <= .44 * Math.max(height, previous.lastHeight));
+            if (!keepWordPositions && onSameRow && (!separateRows || x0 - previous.x1 >= -.55 * Math.max(height, previous.lastHeight)) &&
+                x0 - previous.x1 <= 1.5 * Math.max(height, previous.lastHeight)) {
               previous.text += ' ' + text;
               previous.confidence = Math.min(previous.confidence, word.confidence ?? 100);
               previous.x0 = Math.min(previous.x0, x0);
               previous.x1 = Math.max(previous.x1, x1);
               previous.y0 = Math.min(previous.y0, y0);
               previous.y1 = Math.max(previous.y1, y1);
-              previous.lastHeight = y1 - y0;
+              previous.lastHeight = height;
+              previous.lastCenter = (y0 + y1) / 2;
             } else {
-              runs.push({text, x0, x1, y0, y1, lastHeight: y1 - y0, confidence: word.confidence ?? 100});
+              runs.push({text, x0, x1, y0, y1, lastHeight: height,
+                lastCenter: (y0 + y1) / 2, confidence: word.confidence ?? 100});
             }
           }
           for (const {text: rawText, x0, x1, y0, y1, confidence} of runs) {
@@ -11638,6 +11644,150 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
       }
     }
     return boxes;
+  }
+
+  function findOcrRowPairs(canvas) {
+    const {width, height} = canvas;
+    const pixels = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+    const density = new Uint32Array(height);
+    const leftEdge = new Uint32Array(height).fill(width);
+    const rightEdge = new Uint32Array(height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        if (pixels[i] * .299 + pixels[i + 1] * .587 + pixels[i + 2] * .114 >= 170) continue;
+        density[y]++;
+        if (leftEdge[y] === width) leftEdge[y] = x;
+        rightEdge[y] = x + 1;
+      }
+    }
+    const minimumInk = Math.max(3, Math.ceil(width * .004));
+    const bands = [];
+    for (let top = 0; top < height;) {
+      if (density[top] < minimumInk) { top++; continue; }
+      let bottom = top + 1;
+      while (bottom < height && density[bottom] >= minimumInk) bottom++;
+      bands.push({top, bottom});
+      top = bottom;
+    }
+    function bounds(top, bottom) {
+      let left = width, right = 0, peak = 0;
+      for (let y = top; y < bottom; y++) {
+        left = Math.min(left, leftEdge[y]);
+        right = Math.max(right, rightEdge[y]);
+        peak = Math.max(peak, density[y]);
+      }
+      return {top, bottom, left, right, peak};
+    }
+    const candidates = [];
+    for (const [index, band] of bands.entries()) {
+      const size = band.bottom - band.top;
+      const next = bands[index + 1];
+      if (next && size >= 8 && next.bottom - next.top >= 8 &&
+          next.top - band.bottom <= .5 * Math.min(size, next.bottom - next.top)) {
+        candidates.push([bounds(band.top, band.bottom), bounds(next.top, next.bottom)]);
+      }
+      if (size < 20 || size > 240) continue;
+      // Close rows may touch at a few glyphs. Look for a trough between two broad ink bands.
+      let split = -1, minimum = Infinity;
+      for (let y = band.top + Math.ceil(size * .36); y <= band.top + Math.floor(size * .64); y++) {
+        const ink = density[y - 1] + density[y] + density[y + 1];
+        if (ink < minimum) { minimum = ink; split = y; }
+      }
+      if (split < 0) continue;
+      const upper = bounds(band.top, split);
+      const lower = bounds(split, band.bottom);
+      if (minimum / 3 <= .68 * Math.min(upper.peak, lower.peak)) candidates.push([upper, lower]);
+    }
+    return candidates;
+  }
+
+  async function repairOcrRows(canvas, boxes, worker, signal) {
+    if (!boxes.length) return boxes;
+    const candidates = findOcrRowPairs(canvas);
+    const countLetters = runs => runs.reduce((total, box) => total + (box.text.match(/[\p{L}\p{N}]/gu)?.length || 0), 0);
+    const patches = new Map();
+    const replaced = new Set();
+    let rowMode = false;
+    for (const [upper, lower] of candidates) {
+      signal.throwIfAborted();
+      const h1 = upper.bottom - upper.top, h2 = lower.bottom - lower.top;
+      const w1 = upper.right - upper.left, w2 = lower.right - lower.left;
+      const overlap = Math.min(upper.right, lower.right) - Math.max(upper.left, lower.left);
+      if (Math.min(h1, h2) < .65 * Math.max(h1, h2) || Math.min(w1, w2) < 4 * Math.max(h1, h2) ||
+          overlap < .55 * Math.min(w1, w2)) continue;
+      const related = boxes.filter(box => box.bottom > upper.top && box.top < lower.bottom &&
+        box.x1 > Math.min(upper.left, lower.left) && box.x0 < Math.max(upper.right, lower.right));
+      if (!related.length || related.some(box => replaced.has(box) ||
+          box.top < upper.top - h1 * .25 || box.bottom > lower.bottom + h2 * .25)) continue;
+      const crosses = related.some(box => {
+        const crossesRows = box.top < upper.bottom - h1 * .25 && box.bottom > lower.top + h2 * .25;
+        const letters = box.text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu)?.length || 0;
+        return crossesRows && (related.length > 1 || (letters >= 5 && (box.bottom - box.top) * letters > 1.45 * (box.x1 - box.x0)));
+      });
+      const fragmented = related.length >= 3 && related.every(box => box.x1 - box.x0 < .7 * Math.max(w1, w2));
+      if (!crosses && !fragmented) continue;
+
+      if (!rowMode) {
+        await worker.setParameters({tessedit_pageseg_mode: window.Tesseract.PSM.SINGLE_LINE});
+        rowMode = true;
+      }
+      const recovered = [];
+      for (const row of [upper, lower]) {
+        const padding = 16;
+        const crop = document.createElement('canvas');
+        crop.width = row.right - row.left + padding * 2;
+        crop.height = row.bottom - row.top + padding * 2;
+        const ctx = crop.getContext('2d', {alpha: false});
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, crop.width, crop.height);
+        ctx.drawImage(canvas, row.left, row.top, crop.width - 2 * padding, crop.height - 2 * padding,
+          padding, padding, crop.width - 2 * padding, crop.height - 2 * padding);
+        let blob;
+        try {
+          blob = await new Promise(resolve => crop.toBlob(resolve, 'image/png'));
+        } finally {
+          crop.width = crop.height = 1;
+        }
+        signal.throwIfAborted();
+        if (!blob) break;
+        const {data} = await worker.recognize(blob, {}, {text: false, blocks: true});
+        signal.throwIfAborted();
+        const words = ocrWordRuns(data, {separateRows: true, keepWordPositions: true});
+        const rowHeight = row.bottom - row.top;
+        const positioned = words.map((word, index) => {
+          const next = words[index + 1];
+          // Word boxes can extend over their neighbours. Keep each start and cap the right edge.
+          const end = next && next.x0 - word.x1 <= .32 * rowHeight ? next.x0 : word.x1;
+          return {...word, x0: Math.max(row.left, word.x0 + row.left - padding),
+            x1: Math.min(row.right, end + row.left - padding), top: row.top + 1, bottom: row.bottom - 1};
+        });
+        if (positioned.some(box => box.x1 <= box.x0) ||
+            !positioned.some(box => box.confidence >= 45 && /[\p{L}\p{N}]/u.test(box.text)) ||
+            positioned.map(box => box.text).join('').length < 4) break;
+        const runs = [];
+        for (const word of positioned) {
+          const previous = runs.at(-1);
+          // Keep adjacent Japanese words together so PDF readers do not insert spaces inside them.
+          if (previous && word.x0 - previous.x1 <= 1.2 * rowHeight &&
+              /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}、。，．ー]$/u.test(previous.text) &&
+              /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}、。，．ー]/u.test(word.text)) {
+            previous.text += word.text;
+            previous.x1 = word.x1;
+          } else {
+            runs.push(word);
+          }
+        }
+        recovered.push(runs);
+      }
+      if (recovered.length !== 2) continue;
+      const fixed = recovered.flat();
+      const previousCount = countLetters(related), recoveredCount = countLetters(fixed);
+      if (recoveredCount < previousCount || (!crosses && recoveredCount === previousCount)) continue;
+      patches.set(related[0], fixed);
+      for (const box of related) replaced.add(box);
+    }
+    return patches.size ? boxes.flatMap(box => patches.get(box) || (replaced.has(box) ? [] : [box])) : boxes;
   }
 
   function ocrLineWithPosition({text, x0, x1, top, bottom}, toPdf) {
@@ -11921,10 +12071,10 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
             annotationMode: 0, background: 'rgb(255,255,255)'});
           const cancelRender = () => task.cancel();
           signal.addEventListener('abort', cancelRender, {once: true});
-          let image;
           let paddedCanvas;
           let ocrCanvas = canvas;
           let scaleX = 1, scaleY = 1;
+          let lines;
           try {
             await task.promise;
             pageEditorCheck(doc, job);
@@ -11945,19 +12095,22 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
               scaleY = ocrCanvas.height / strengthened.height;
               ocrCanvas = strengthened;
             }
-            image = await new Promise(resolve => ocrCanvas.toBlob(resolve, 'image/png'));
+            const image = await new Promise(resolve => ocrCanvas.toBlob(resolve, 'image/png'));
+            pageEditorCheck(doc, job);
+            if (!image) throw Error('OCR用にページを描画できませんでした。');
+            const toPdf = (px, py) => viewport.convertToPdfPoint(px * scaleX + x - padding, py * scaleY + y - padding);
+            const {data} = await worker.recognize(image, {}, {text: false, blocks: true});
+            pageEditorCheck(doc, job);
+            const boxes = ocrWordRuns(data, {separateRows: true});
+            const repaired = language === 'eng' ? boxes : await repairOcrRows(ocrCanvas, boxes, worker, signal);
+            pageEditorCheck(doc, job);
+            lines = repaired.map(box => ocrLineWithPosition(box, toPdf));
           } finally {
             signal.removeEventListener('abort', cancelRender);
             if (ocrCanvas !== canvas) ocrCanvas.width = ocrCanvas.height = 1;
             if (paddedCanvas && paddedCanvas !== ocrCanvas) paddedCanvas.width = paddedCanvas.height = 1;
             canvas.width = canvas.height = 1;
           }
-          pageEditorCheck(doc, job);
-          if (!image) throw Error('OCR用にページを描画できませんでした。');
-          const toPdf = (px, py) => viewport.convertToPdfPoint(px * scaleX + x - padding, py * scaleY + y - padding);
-          const {data} = await worker.recognize(image, {}, {text: false, blocks: true});
-          pageEditorCheck(doc, job);
-          const lines = ocrWordRuns(data).map(box => ocrLineWithPosition(box, toPdf));
           if (lines.length) recognized.push({page: number, lines, region});
           else empty.push(number);
         }
@@ -13114,7 +13267,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261130-parallel-drawing-ocr-179';mb.title='UI版 20261130-parallel-drawing-ocr-179';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261130-ocr-row-layout-180';mb.title='UI版 20261130-ocr-row-layout-180';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
