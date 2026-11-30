@@ -839,6 +839,123 @@ function _cabGLScale() {
   const v = (typeof window !== 'undefined') ? window.__CAB_GL_SCALE : null;
   return (Number.isFinite(v) && v > 0 && v <= 1) ? v : 1;
 }
+// ══ 建物を1枚のキャンバスに描く層・2026-11-30（抜本対策2）══
+// 【ユーザーの言葉】「平面図があると重い。何か抜本的に改善しないといけないのではないか」→「イの３２１でやれ」「類似：それでよい」
+//   建物を1件ずつ SVG の部品にしていたので、約2,500件で平面図 約8,600個・断面図／側面図 各約5,200個。
+//   取り込んだ直後の配置（React が部品を並べる）と、窓を動かしたときの塗り直しが重い。
+//   地図から取り込んだ建物（数百〜数千件）は1枚のキャンバスに描く。選んだ建物とマウスの下の建物は従来どおり部品で出す
+//   （押す・選ぶ・動かすの入口をそのまま使う。マウスの下の建物は計算で探して、見えない部品として重ねる）。
+// 【作り】
+//   - キャンバスは「見えている範囲＋上下左右に半画面ずつ」だけを覆う（図面全体の大きさにしない＝大きな倍率でも画素が増えない）。
+//     パン（スクロール）では描き直さず、範囲の外へ出たときだけ描き直す。倍率が変わったら描き直す。
+//   - items（描く建物の配列）は要素の参照で比べる。同じなら描き直さない（選んだ建物を動かしている間に他を描き直さない）。
+//   - draw(ctx) は図の座標で描く（ここで 倍率×dpr と範囲の左上への平行移動を掛けてから呼ぶ）。
+// 旗 window.__PLAN_BLD_CANVAS = false で使わない（従来＝全部 SVG）＝陽性対照（判定は呼ぶ側）。
+function BldCanvasLayer({ items, drawSig, draw, getVisible, getScrollEl, W, H, zoom, name }) {
+  const ref = React.useRef(null);
+  const st = React.useRef({ items: null, sig: null, reg: null, dirty: true });
+  const [reg, setReg] = React.useState(null);
+  const z = (zoom > 0 && isFinite(zoom)) ? zoom : 1;
+  // 見えている範囲から、キャンバスが覆う範囲を決める（上下左右に半画面ずつの余白・図面の外は切る・画素の上限）
+  const 範囲を決める = React.useCallback(() => {
+    const v = getVisible ? getVisible() : null;
+    if (!v || !(v.x1 > v.x0) || !(v.y1 > v.y0)) return null;   // 窓が最小化されているなど（描かない）
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const 上限 = 6000 / (z * dpr);   // 1辺の画素の上限（図の座標）
+    const mx = Math.min((v.x1 - v.x0) / 2, Math.max(0, (上限 - (v.x1 - v.x0)) / 2));
+    const my = Math.min((v.y1 - v.y0) / 2, Math.max(0, (上限 - (v.y1 - v.y0)) / 2));
+    const r = { x0: Math.max(0, v.x0 - mx), y0: Math.max(0, v.y0 - my), x1: Math.min(W, v.x1 + mx), y1: Math.min(H, v.y1 + my) };
+    if (!(r.x1 > r.x0) || !(r.y1 > r.y0)) return null;
+    return r;
+  }, [getVisible, W, H, z]);
+  // 見えている範囲がキャンバスの外へ出たら、範囲を決め直す（パンの間はほとんど走らない）
+  const 見直す = React.useCallback((強制) => {
+    const cur = st.current.reg;
+    const v = getVisible ? getVisible() : null;
+    if (!強制 && cur && v && v.x0 >= cur.x0 - 0.5 && v.y0 >= cur.y0 - 0.5 && v.x1 <= cur.x1 + 0.5 && v.y1 <= cur.y1 + 0.5) return;
+    if (!強制 && !cur && !(v && v.x1 > v.x0 && v.y1 > v.y0)) return;
+    const n = 範囲を決める();
+    if (!n && !cur) return;
+    if (n && cur && n.x0 === cur.x0 && n.y0 === cur.y0 && n.x1 === cur.x1 && n.y1 === cur.y1) return;
+    st.current.reg = n; st.current.dirty = true; setReg(n);
+  }, [getVisible, 範囲を決める]);
+  // 倍率が変わったら範囲を決め直す（画素の上限と余白が倍率で変わる）
+  React.useLayoutEffect(() => { 見直す(true); }, [z, W, H]);
+  // スクロール・窓の大きさの変化（最小化から戻したときも）で見直す
+  React.useEffect(() => {
+    const sc = getScrollEl ? getScrollEl() : null;
+    if (!sc) return;
+    let raf = 0;
+    const 予約 = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; 見直す(false); }); };
+    sc.addEventListener('scroll', 予約, { passive: true });
+    let ro = null;
+    if (typeof ResizeObserver === 'function') { ro = new ResizeObserver(() => 予約()); ro.observe(sc);
+      // 窓を最小化から戻したとき（スクロールの箱の大きさは変わらず、窓の高さだけが変わる）も見直す
+      const fw = sc.closest && sc.closest('[data-floatwinid]'); if (fw) ro.observe(fw); }
+    return () => { sc.removeEventListener('scroll', 予約); if (ro) ro.disconnect(); if (raf) cancelAnimationFrame(raf); };
+  }, [getScrollEl, 見直す]);
+  // 描く（items の参照・描き方の印・範囲が同じなら描き直さない）
+  React.useLayoutEffect(() => {
+    const cv = ref.current; const r = st.current.reg;
+    if (!cv) return;
+    const s = st.current;
+    const 同じ = !s.dirty && s.sig === drawSig && Array.isArray(s.items) && s.items.length === items.length && s.items.every((x, i) => x === items[i]);
+    if (同じ) return;
+    s.items = items; s.sig = drawSig; s.dirty = false;
+    if (!r || !items.length) { cv.width = 0; cv.height = 0; return; }   // 描く物が無ければ画素を持たない
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const k = z * dpr;
+    const pw = Math.max(1, Math.round((r.x1 - r.x0) * k)), ph = Math.max(1, Math.round((r.y1 - r.y0) * k));
+    if (cv.width !== pw) cv.width = pw;
+    if (cv.height !== ph) cv.height = ph;
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, pw, ph);
+    ctx.setTransform(pw / (r.x1 - r.x0), 0, 0, ph / (r.y1 - r.y0), -r.x0 * pw / (r.x1 - r.x0), -r.y0 * ph / (r.y1 - r.y0));
+    const t0 = (typeof performance !== 'undefined') ? performance.now() : 0;
+    try { draw(ctx, items, r, cv); } catch (e) { console.warn('[建物の絵] 描けなかった', name, e && e.message); }
+    if (typeof window !== 'undefined') {
+      const S = window.__bldCanvasStat || (window.__bldCanvasStat = {});
+      const o = S[name] || (S[name] = { 回: 0, ms: 0, 件: 0 });
+      o.回++; o.ms = +(performance.now() - t0).toFixed(1); o.件 = items.length; o.画素 = pw + 'x' + ph;
+    }
+  });
+  if (!reg) return <canvas ref={ref} data-bld-canvas={name} width={0} height={0} style={{ position: 'absolute', left: 0, top: 0, width: 0, height: 0, pointerEvents: 'none' }} />;
+  return <canvas ref={ref} data-bld-canvas={name}
+    style={{ position: 'absolute', left: reg.x0, top: reg.y0, width: reg.x1 - reg.x0, height: reg.y1 - reg.y0, pointerEvents: 'none' }} />;
+}
+// 建物の絵の上の「マウスの下の建物」を計算で探す索引（外接矩形で格子に振り分け、多角形の内外で決める）。
+//   polysOf(item) は [[{x,y},...], ...]（その建物の形の輪の列）を返す。後ろの物ほど上に描かれるので、当たった中で最後の物を返す
+function _bldPickIndex(items, polysOf, idOf, cell) {
+  const C = cell || 200;
+  const 格子 = new Map(), 列 = [];
+  items.forEach((it, i) => {
+    const P = polysOf(it).filter(p => p && p.length >= 3);
+    if (!P.length) return;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of P) for (const q of p) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; }
+    const e = { i, id: idOf(it), P, x0, y0, x1, y1 };
+    列.push(e);
+    for (let gx = Math.floor(x0 / C); gx <= Math.floor(x1 / C); gx++) for (let gy = Math.floor(y0 / C); gy <= Math.floor(y1 / C); gy++) {
+      const k = gx + ',' + gy; let a = 格子.get(k); if (!a) 格子.set(k, a = []); a.push(e);
+    }
+  });
+  return {
+    件: 列.length,
+    at: (x, y) => {
+      const a = 格子.get(Math.floor(x / C) + ',' + Math.floor(y / C));
+      if (!a) return null;
+      let 勝 = null;
+      for (const e of a) {
+        if (x < e.x0 || x > e.x1 || y < e.y0 || y > e.y1) continue;
+        // nonzero と同じく「どれかのブロックの中」なら中
+        if (!e.P.some(p => _ptInPoly(p, x, y))) continue;
+        if (!勝 || e.i > 勝.i) 勝 = e;
+      }
+      return 勝 ? 勝.id : null;
+    },
+  };
+}
 function StoreScopeSlow({ store, ms, render }) {
   const [v, setV] = React.useState(store.get);
   React.useEffect(() => {
@@ -1498,11 +1615,14 @@ window.App = function App() {
       };
 
       const newSolids = [];
+      // 【探すのは表で・2026-11-30】建物ごとに立体の列・前の建物の列を頭から探していたので、建物の数の2乗の手間（約2,500件で約600万回）
+      const _既存 = new Map((solidsRef.current || []).map(s => [s.id, s]));
+      const _前の建物 = new Map((prevBuildings || []).map(b => [b.id, b]));
       buildings.forEach(bld => {
         bld.blocks.forEach((blk, bi) => {
           const expectedId = bld.id + '_' + bi;
-          const existing = solidsRef.current.find(s => s.id === expectedId);
-          const prevBlk = prevBuildings?.find(b => b.id === bld.id)?.blocks?.[bi];
+          const existing = _既存.get(expectedId);
+          const prevBlk = _前の建物.get(bld.id)?.blocks?.[bi];
           if (existing && prevBlk && _isModified(existing, blk)) {
             const oldZT = prevBlk.zTop != null ? prevBlk.zTop : 40;
             const newZT = blk.zTop != null ? blk.zTop : 40;
@@ -11220,6 +11340,177 @@ window.App = function App() {
   const [hSecDrawWins, setHSecDrawWins] = useState({});   // 追加平面図は窓が複数あるのでID別
   const _drawWinRefs = useRef({});   // 直近値（スクロール監視から参照。setStateを最小限にするため）
 
+  // ══ 地図から取り込んだ建物は1枚のキャンバスに描く・2026-11-30（抜本対策2・BldCanvasLayer の説明を見よ）══
+  //   どの建物を絵にするかは _絵にする建物 1つで決める（平面図・断面図・側面図で同じ）。選んだ建物は部品のまま。
+  //   旗 window.__PLAN_BLD_CANVAS = false で絵にしない（従来＝全部 SVG の部品）
+  const _bldCanvasOn = () => !(typeof window !== 'undefined' && window.__PLAN_BLD_CANVAS === false);
+  const _絵にする建物 = (b) => !!(b && (b.blocks || []).some(_取込の印));
+  const _bldCanvasItems = useMemo(() => (_bldCanvasOn()
+    ? (buildings || []).filter(b => b && b.id !== selectedBld && _絵にする建物(b)) : []), [buildings, selectedBld]);
+  const _bldCanvasIds = useMemo(() => new Set(_bldCanvasItems.map(b => b.id)), [_bldCanvasItems]);
+  const _bldCanvasIdsAll = useMemo(() => new Set((buildings || []).filter(b => _絵にする建物(b)).map(b => b.id)), [buildings]);   // 取り込んだ建物ぜんぶ（選んだ建物も）
+  const _bldById = useMemo(() => new Map((buildings || []).map(b => [b.id, b])), [buildings]);
+  // 【並び順を保つ】部品の建物のうち、絵の建物より前に作ったもの（手で作った建物など）は絵の下に、後ろのもの（選んだ取り込み建物など）は絵の上に描く。
+  //   全部を絵の上にすると、断面図・側面図で手で作った建物が取り込んだ建物の上に重なって色が変わる（検査で見つけた）
+  const _bldLayerInfo = useMemo(() => { const 番 = new Map(); let 最初 = Infinity;
+    (buildings || []).forEach((b, i) => { 番.set(b.id, i); if (_bldCanvasIds.has(b.id) && i < 最初) 最初 = i; });
+    return { 番, 最初 }; }, [buildings, _bldCanvasIds]);
+  const _bldLayerOf = (id) => (_bldCanvasIds.has(id) || (_bldLayerInfo.番.get(id) || 0) > _bldLayerInfo.最初) ? '上' : '下';
+  // マウスの下の建物（絵の建物だけ）。見えない部品として重ねると、押す・選ぶ・動かすの入口がそのまま使える
+  //   店はビューごとに1つ（平面図で乗せる建物が変わっても断面図は作り直さない）
+  const bldPickStoresRef = useRef(null);
+  if (!bldPickStoresRef.current) bldPickStoresRef.current = { plan: _makeStore({ id: null }), elev: _makeStore({ id: null }), side: _makeStore({ id: null }) };
+  const bldPickStores = bldPickStoresRef.current;
+  const bldEditModeRef2 = useRef(false); bldEditModeRef2.current = bldEditMode;
+  // 見えている範囲（図の座標）。窓が最小化されていれば null（描かない）
+  const _viewVisibleRect = useCallback((viewKey, el) => {
+    const sc = el && el.parentElement && el.parentElement.parentElement;
+    if (!sc) return null;
+    const fw = sc.closest && sc.closest('[data-floatwinid]');
+    if (fw && fw.getBoundingClientRect().height < 40) return null;
+    const r = sc.getBoundingClientRect();
+    if (!(r.width > 0) || !(r.height > 0)) return null;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [cx, cy] of [[r.left, r.top], [r.right, r.top], [r.left, r.bottom], [r.right, r.bottom]]) {
+      const p = viewClientToContent(viewKey, cx, cy);
+      if (!p || !isFinite(p.x) || !isFinite(p.y)) return null;
+      if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x;
+      if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
+    }
+    return { x0, x1, y0, y1 };
+  }, [viewClientToContent]);
+  const _planVisible = useCallback(() => _viewVisibleRect('plan', planRef.current), [_viewVisibleRect]);
+  const _planScrollEl = useCallback(() => { const el = planRef.current; return el && el.parentElement && el.parentElement.parentElement; }, []);
+  const _elevVisible = useCallback(() => _viewVisibleRect('elev', elevRef.current), [_viewVisibleRect]);
+  const _elevScrollEl = useCallback(() => { const el = elevRef.current; return el && el.parentElement && el.parentElement.parentElement; }, []);
+  const _sideVisible = useCallback(() => _viewVisibleRect('side', sideRef.current), [_viewVisibleRect]);
+  const _sideScrollEl = useCallback(() => { const el = sideRef.current; return el && el.parentElement && el.parentElement.parentElement; }, []);
+  // 「マウスの下の建物」を探す索引は、使うときに作る（選んだ建物を動かしている間、毎コマ作り直さない）
+  const _bldPickIdx = useRef({ items: null, idx: {} });
+  if (_bldPickIdx.current.items !== _bldCanvasItems) _bldPickIdx.current = { items: _bldCanvasItems, idx: {} };
+  // 平面図: 建物の形の輪（ブロックごと）。断面図・側面図はそれぞれの投影の矩形（断面図は x、側面図は y を横軸に、高さを縦軸に）
+  const _bldSecPolysOf = (view, b) => (b.blocks || []).map(k => {
+    const P = (k.points || []).filter(p => p && p.x != null && p.y != null);
+    if (P.length < 3) return [];
+    const u = view === 'elev' ? P.map(p => p.x) : P.map(p => p.y);
+    const a = Math.min(...u), c = Math.max(...u);
+    const y1 = GL_Y - _bldZPx(k.zTop), y2 = GL_Y - _bldZPx(k.zBottom || 0);
+    return [{ x: a, y: y1 }, { x: c, y: y1 }, { x: c, y: y2 }, { x: a, y: y2 }];
+  });
+  const _planPolysOf = (b) => (b.blocks || []).map(k => (k.points || []).filter(p => p && p.x != null && p.y != null));
+  const _bldPickAt = (view, x, y) => {
+    const c = _bldPickIdx.current;
+    if (!c.items || !c.items.length) return null;
+    if (!c.idx[view]) c.idx[view] = _bldPickIndex(c.items, view === 'plan' ? _planPolysOf : (b) => _bldSecPolysOf(view, b), b => b.id);
+    return c.idx[view].at(x, y);
+  };
+  // 見つけた建物を店に入れ、乗せている建物（矢視図の枠の色）も合わせる（編集中は乗せない＝部品の onMouseEnter と同じ）
+  const _bldPickHov = useRef(null);
+  const _setBldPick = useCallback((view, id) => {
+    const 店 = bldPickStores[view]; if (!店 || 店.get().id === id) return;
+    // 見えない部品は「すぐ」作る（flushSync）。スマホのタップは mousemove→mousedown→click が続けて来るので、
+    //   後回しにすると押した時にまだ部品が無く、建物を選べない
+    const 今すぐ = (f) => { if (typeof ReactDOM !== 'undefined' && ReactDOM.flushSync) { try { ReactDOM.flushSync(f); return; } catch (e) {} } f(); };
+    今すぐ(() => 店.set({ id }));
+    if (bldEditModeRef2.current) return;
+    if (id) { _bldPickHov.current = id; setHovBldId(id); setHovBldView(view); }
+    else if (_bldPickHov.current) { _bldPickHov.current = null; setHovBldId(null); setHovBldView(null); }
+  }, []);
+  const _bldPickFromEvent = useCallback((view, el, e) => {
+    if (!_bldCanvasOn()) return;
+    if (e.buttons) return;   // 押している間（動かしている間）は探さない
+    const p = viewClientToContent(view, e.clientX, e.clientY);
+    _setBldPick(view, p ? _bldPickAt(view, p.x, p.y) : null);
+  }, [viewClientToContent]);
+  useEffect(() => {
+    const 付ける = [['plan', planRef.current], ['elev', elevRef.current], ['side', sideRef.current]];
+    const 外す = [];
+    for (const [view, el] of 付ける) {
+      if (!el) continue;
+      const mv = (e) => _bldPickFromEvent(view, el, e);
+      const lv = () => _setBldPick(view, null);
+      el.addEventListener('mousemove', mv, { passive: true });
+      el.addEventListener('mouseleave', lv);
+      外す.push(() => { el.removeEventListener('mousemove', mv); el.removeEventListener('mouseleave', lv); });
+    }
+    return () => 外す.forEach(f => f());
+  }, []);
+  // 平面図の絵を描く（部品のときの見た目と同じ: 塗り 0.18・外周線 1・名前・編集中は高さの文字）
+  const _planCanvasDraw = (ctx, items) => {
+    const _pz = planZoom || 1;
+    const 文字 = !_textTooSmall(8, _pz);
+    const 字体 = (ctx.canvas && typeof getComputedStyle === 'function') ? getComputedStyle(ctx.canvas).fontFamily : 'sans-serif';
+    const 頂点も = (typeof window !== 'undefined' && window.__PLAN_VERTEX_LABELS_ALL === true) && !_textTooSmall(7, _pz);
+    for (const b of items) {
+      const 輪 = _planPolysOf(b).filter(p => p.length >= 3);
+      if (!輪.length) continue;
+      const 色 = b.color;
+      ctx.globalAlpha = 0.18; ctx.fillStyle = 色;
+      ctx.beginPath();
+      for (const p of 輪) { ctx.moveTo(p[0].x, p[0].y); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y); ctx.closePath(); }
+      ctx.fill('nonzero');
+      ctx.globalAlpha = 1; ctx.strokeStyle = 色; ctx.lineWidth = 1;
+      ctx.beginPath();
+      const 板 = 輪.map(points => ({ points }));
+      輪.forEach((p, bi) => { for (let j = 0; j < p.length; j++) { const p1 = p[j], p2 = p[(j + 1) % p.length];
+        if (板.length > 1 && _bldSharedEdgePoly(板, bi, p1, p2)) continue; ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); } });
+      ctx.stroke();
+      // ガワの厚み（内側の線）。取り込んだ建物では普通は無い
+      (b.blocks || []).forEach(k => { const bands = _bldWallBands(k); if (!bands.length) return;
+        ctx.globalAlpha = 0.7; ctx.lineWidth = 0.8; ctx.beginPath();
+        for (const bd of bands) { ctx.moveTo(bd.内[0].x, bd.内[0].y); ctx.lineTo(bd.内[1].x, bd.内[1].y); }
+        ctx.stroke(); ctx.globalAlpha = 1; });
+      if (文字 || bldEditMode || 頂点も) {
+        let sx = 0, sy = 0, n = 0; for (const p of 輪) for (const q of p) { sx += q.x; sy += q.y; n++; }
+        const cx = sx / n, cy = sy / n;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+        if (文字) { ctx.globalAlpha = 0.5; ctx.fillStyle = '#475569'; ctx.font = '700 8px ' + 字体; ctx.fillText(b.label || '', cx, cy + 4); }
+        if (bldEditMode) { const k0 = b.blocks[0] || {}; ctx.globalAlpha = 1; ctx.fillStyle = '#94A3B8'; ctx.font = '7px ' + 字体;
+          ctx.fillText(Math.round((k0.zBottom || 0) * 10) / 10 + '~' + Math.round((k0.zTop != null ? k0.zTop : 40) * 10) / 10 + 'm', cx, cy + 14); }
+        if (頂点も) { ctx.globalAlpha = 0.7; ctx.fillStyle = '#334155'; ctx.font = '600 7px ' + 字体;
+          (b.blocks || []).forEach(k => { if (k._sharedWall || k.shape) return; const vp = (k.points || []); if (vp.length < 3) return;
+            const vcx = vp.reduce((s, p) => s + p.x, 0) / vp.length, vcy = vp.reduce((s, p) => s + p.y, 0) / vp.length;
+            vp.forEach((pt, vi) => { const dx = pt.x - vcx, dy = pt.y - vcy, d = Math.hypot(dx, dy);
+              ctx.fillText(String.fromCharCode(97 + vi), d > 0.1 ? pt.x + dx / d * 12 : pt.x, (d > 0.1 ? pt.y + dy / d * 12 : pt.y) + 3); }); }); }
+        ctx.globalAlpha = 1;
+      }
+    }
+  };
+  // 断面図・側面図の絵（部品のときの見た目と同じ: ブロックごとの矩形を一体で塗り 0.18・共有しない辺だけ外周線（線幅は画面で 1px・地下は点線）・ガワの厚み）
+  const _secCanvasDraw = (view, zoom) => (ctx, items) => {
+    const _z = zoom || 1;
+    for (const b of items) {
+      const R = _bldSecPolysOf(view, b).map((q, k) => q.length === 4 ? { x1: q[0].x, x2: q[1].x, y1: q[0].y, y2: q[2].y, zBot: _bldZPx((b.blocks[k] || {}).zBottom || 0) } : null).filter(Boolean);
+      if (!R.length) continue;
+      const 色 = b.color;
+      ctx.globalAlpha = 0.18; ctx.fillStyle = 色; ctx.beginPath();
+      for (const r of R) ctx.rect(r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1);
+      ctx.fill('nonzero');
+      ctx.globalAlpha = 1; ctx.strokeStyle = 色; ctx.lineWidth = 1 / _z;
+      const 実 = [], 点 = [];
+      R.forEach((r, ri) => {
+        const es = [
+          { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y1, axis: 'h', pos: r.y1, a: r.x1, b_: r.x2 }, { x1: r.x1, y1: r.y2, x2: r.x2, y2: r.y2, axis: 'h', pos: r.y2, a: r.x1, b_: r.x2 },
+          { x1: r.x1, y1: r.y1, x2: r.x1, y2: r.y2, axis: 'v', pos: r.x1, a: r.y1, b_: r.y2 }, { x1: r.x2, y1: r.y1, x2: r.x2, y2: r.y2, axis: 'v', pos: r.x2, a: r.y1, b_: r.y2 }];
+        es.forEach(e => {
+          const 共有 = R.some((o, oi) => oi !== ri && [{ axis: 'h', pos: o.y1, a: o.x1, b_: o.x2 }, { axis: 'h', pos: o.y2, a: o.x1, b_: o.x2 }, { axis: 'v', pos: o.x1, a: o.y1, b_: o.y2 }, { axis: 'v', pos: o.x2, a: o.y1, b_: o.y2 }]
+            .some(oe => oe.axis === e.axis && Math.abs(oe.pos - e.pos) < 1 && Math.min(e.a, e.b_) < Math.max(oe.a, oe.b_) && Math.min(oe.a, oe.b_) < Math.max(e.a, e.b_)));
+          if (!共有) (r.zBot < 0 ? 点 : 実).push(e);
+        });
+      });
+      for (const [L, da] of [[実, []], [点, [3, 2]]]) { if (!L.length) continue; ctx.setLineDash(da); ctx.beginPath(); for (const e of L) { ctx.moveTo(e.x1, e.y1); ctx.lineTo(e.x2, e.y2); } ctx.stroke(); }
+      ctx.setLineDash([]);
+      const wx0 = Math.min(...R.map(r => r.x1)), wx1 = Math.max(...R.map(r => r.x2)), wyT = Math.min(...R.map(r => r.y1)), wyB = Math.max(...R.map(r => r.y2));
+      const xs = _bldWallInnerXs(b.blocks[0], wx0, wx1);
+      if (xs.length) { ctx.globalAlpha = 0.7; ctx.lineWidth = 0.8 / _z; ctx.beginPath(); for (const x of xs) { ctx.moveTo(x, wyT); ctx.lineTo(x, wyB); } ctx.stroke(); ctx.globalAlpha = 1; }
+    }
+  };
+  // 観測の口（製品は使わない）: 絵の建物の数と「その点の建物」
+  if (typeof window !== 'undefined') {
+    window.__bldCanvasItems = () => _bldPickIdx.current.items ? _bldPickIdx.current.items.map(b => b.id) : [];
+    window.__bldPickAt = (view, x, y) => _bldPickAt(view, x, y);
+  }
+
   // 描画範囲の追従。倍率・回転が変わったときと、パンで安全域を出たときだけ更新する。
   // 【スクロールのたびに再描画しない】パンは scrollLeft の直接操作でReact再描画を避けて
   // 高速化してある。ここで毎回 setState すると、その高速化を打ち消してしまう。
@@ -15796,6 +16087,131 @@ window.App = function App() {
   const cabSolidsSvgCacheRef = useRef(null);
   const cabSolidsSvgCamRef = useRef(null);   // その面を描いたときのカメラ [az, el, zoom, panX, panY]
   const _cabSolidsCanvasOn = () => !(typeof window !== 'undefined' && window.__CAB_SOLIDS_CANVAS_WHILE_MOVING === false);
+  // ══ 地図から建物を取り込んだ図では、3次元図の建物は止まっている間も GPU（使えなければ canvas 2D）で描く・2026-11-30（抜本対策1）══
+  // 【ユーザーの言葉】「ドラッグで3次元図移動は操作はじめ以外は軽くなった。拡大縮小は結構カクつく。なにより初めの建物読み込みが重い」
+  //   →「イの３２１でやれ」
+  // 【発生源（実測・建物約2,500件）】止まっている間は面を1枚ずつ SVG の部品（約2万枚）にしていた。
+  //   ① 取り込んだ直後に React が約2万個の部品を並べる（新しい部品の置き場所を探し直す手間が部品の数の2乗で増え、それだけで約2〜4秒）
+  //   ② 動かし始めと止めた瞬間に「SVG ↔ GPU」を切り替える（止めるたびに約2万個を作り直す）
+  // 【直し方】面はいつも絵（GPU）が描く。部品にするのは「マウスの下の1面」だけ（見えない・押せる＝押す・選ぶ・矢印・ダブルクリックの入口はそのまま）。
+  //   マウスの下の面は、面の列（_cabFaceList・_cabSolidsPlan＝絵と同じ並べ方・描き方の決め）から計算で探す（いちばん手前で、入力を受ける面）。
+  //   マウスを動かさずに押したとき（ホイールの直後・スマホのタップ）は、押した瞬間に探して部品を作り、同じ操作をその部品へ送り直す。
+  //   取り込んだ建物が無い図（手で作った建物だけ）は従来どおり（止まっている間は SVG）。
+  //   旗 window.__CAB_SOLIDS_ALWAYS_GPU = false で従来（止まっている間は SVG の部品）
+  const _cabAlwaysGPU = () => _cabSolidsCanvasOn() && !(typeof window !== 'undefined' && window.__CAB_SOLIDS_ALWAYS_GPU === false)
+    && _有取込Ref.current;
+  const _有取込Ref = useRef(false);
+  _有取込Ref.current = useMemo(() => (buildings || []).some(b => _絵にする建物(b)), [buildings]);
+  const cabPickStoreRef = useRef(null);
+  if (!cabPickStoreRef.current) cabPickStoreRef.current = _makeStore({ key: null, cam: null });
+  const cabPickStore = cabPickStoreRef.current;
+  const cabPickListRef = useRef(null);
+  const _cabCamKey = () => _camNow().join(',');
+  // 【見た目の決めが「本当に」変わったか】_cabFaceLook は乗せている部品・選んだ部品（CSG の立体を光らせる）が変わるたびに作り直されるが、
+  //   変わるのは CSG の立体の色だけ。関数が変わっただけで GPU の形（約2万面）や面の列を作り直さないよう、光っている CSG の立体の並びで比べる。
+  //   （止まっている間も絵が描くようになったので、建物の中の部品にマウスを乗せるたびに作り直すと止まる）
+  const _cabLookSig = () => { const a = [];
+    for (const L of [solids, csgSolids, sketchSolids, previewSolids]) for (const sd of (L || [])) if (sd && sd._csg && _bldPartHot({ kind: 'body', id: sd.id })) a.push(sd.id);
+    return a.join(','); };
+  // マウスの下の面を探す面の列（カメラ・立体・見た目の決めが同じ間は使い回す）
+  const _cabPickList = () => {
+    const camKey = _cabCamKey();
+    const 立体ら = [solids, csgSolids, sketchSolids, previewSolids];
+    const L0 = cabPickListRef.current;
+    const 印 = _cabLookSig();
+    if (L0 && L0.camKey === camKey && L0.lookSig === 印 && L0.立体ら.every((a, k) => a === 立体ら[k])) return L0;
+    const 全 = [...(solids || []), ...((csgSolids && csgSolids.length) ? csgSolids : []), ...(sketchSolids || []), ...(previewSolids || [])];
+    const { allFaces, frontSign, solidSign } = _cabFaceList(全);
+    const plan = _cabSolidsPlan(allFaces, frontSign, solidSign);
+    // 当たりの形: 描く面（円柱の側面は束ねた代表の面に、側面ぜんぶの形をつける）。後ろの番号ほど手前
+    const 当 = [], byKey = new Map();
+    allFaces.forEach((it, i) => {
+      const d = plan.get(it); if (!d || d.飛ばす) return;
+      byKey.set(it.solid.id + '|' + it.face.id, it);
+      const P = d.円柱 ? d.円柱.flatMap(t => t.面ら.map(q => q.projected)) : [it.projected];
+      for (const p of P) {
+        if (!p || p.length < 3) continue;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const q of p) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; }
+        当.push({ i, it, p, x0, y0, x1, y1 });
+      }
+    });
+    const C = 40, 格子 = new Map();
+    for (const e of 当) for (let gx = Math.floor(e.x0 / C); gx <= Math.floor(e.x1 / C); gx++) for (let gy = Math.floor(e.y0 / C); gy <= Math.floor(e.y1 / C); gy++) {
+      const k = gx + ',' + gy; let a = 格子.get(k); if (!a) 格子.set(k, a = []); a.push(e); }
+    const L = { camKey, 立体ら, lookSig: 印, allFaces, frontSign, solidSign, plan, byKey, 格子, C };
+    cabPickListRef.current = L;
+    return L;
+  };
+  // 画面の座標 → 3次元図の座標（viewBox 0 0 CAB_W CAB_H・xMidYMid meet。_drawSolidsGL の sc と同じ）
+  const _cabClientToCab = (cx, cy) => {
+    const el = cabRef.current; if (!el) return null;
+    const r = el.getBoundingClientRect(); if (!(r.width > 0) || !(r.height > 0)) return null;
+    const sc = Math.min(r.width / CAB_W, r.height / CAB_H);
+    return { x: (cx - r.left - (r.width - CAB_W * sc) / 2) / sc, y: (cy - r.top - (r.height - CAB_H * sc) / 2) / sc };
+  };
+  // その点のいちばん手前の面（入力を受けない面は通り抜ける＝SVG の pointer-events:none と同じ）
+  const _cabPickAt = (clientX, clientY) => {
+    const q = _cabClientToCab(clientX, clientY); if (!q) return null;
+    const L = _cabPickList();
+    const a = L.格子.get(Math.floor(q.x / L.C) + ',' + Math.floor(q.y / L.C)); if (!a) return null;
+    let 勝 = null;
+    for (const e of a) {
+      if (q.x < e.x0 || q.x > e.x1 || q.y < e.y0 || q.y > e.y1) continue;
+      if (勝 && e.i <= 勝.i) continue;
+      if (_面が入力を受けるか(e.it.solid) === 'none') continue;
+      if (!_ptInPoly(e.p, q.x, q.y)) continue;
+      勝 = e;
+    }
+    return 勝 ? { key: 勝.it.solid.id + '|' + 勝.it.face.id, cam: L.camKey } : null;
+  };
+  const _cabSetPick = (v) => {
+    const cur = cabPickStore.get();
+    if ((cur.key || null) === ((v && v.key) || null) && (cur.cam || null) === ((v && v.cam) || null)) return;
+    const 今すぐ = (f) => { if (typeof ReactDOM !== 'undefined' && ReactDOM.flushSync) { try { ReactDOM.flushSync(f); return; } catch (e) {} } f(); };
+    今すぐ(() => cabPickStore.set({ key: (v && v.key) || null, cam: (v && v.cam) || null }));
+  };
+  // 文書に付けた見張りは最初の1回しか作らないので、探す関数は毎回の最新を ref で渡す（古い立体の列で探さない）
+  const _cabPickAtRef = useRef(null); _cabPickAtRef.current = _cabPickAt;
+  useEffect(() => {
+    const _cabPickAt = (x, y) => _cabPickAtRef.current(x, y);
+    // 文書に付ける（3次元図の箱は後から作られることがあり、最初に付けると取りこぼす）。箱の中の操作だけを見る
+    const 中 = (t) => { const el = cabRef.current; return !!(el && t && el.contains(t)); };
+    const mv = (e) => {
+      if (!中(e.target)) { if (cabPickStore.get().key) _cabSetPick(null); return; }
+      if (!_cabAlwaysGPU() || e.buttons) return;
+      if (typeof window !== 'undefined' && window.__cabMoving) return;   // 動かしている間は探さない
+      _cabSetPick(_cabPickAt(e.clientX, e.clientY));
+    };
+    // マウスを動かさずに押した（ホイールの直後・タップ）: 面より下の物が受けたなら、面の部品を作って同じ操作を送り直す
+    const 送り直す = (e) => {
+      if (!_cabAlwaysGPU() || e.__cabRedispatched) return;
+      const t = e.target;
+      if (!中(t)) return;
+      const el = cabRef.current;
+      if (!t || (t.closest && t.closest('[data-cab-face-proxy]'))) return;
+      const g = el.querySelector('g[data-cab-solids]'); if (!g) return;
+      const 下 = t.contains(g) || !!(g.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_PRECEDING);
+      if (!下) return;   // 面より上に描いた物（矢印・機器・寸法…）が受けた
+      const pk = _cabPickAt(e.clientX, e.clientY); if (!pk) return;
+      _cabSetPick(pk);
+      const h = document.elementFromPoint(e.clientX, e.clientY);
+      const px = h && h.closest && h.closest('[data-cab-face-proxy]');
+      if (!px) return;
+      e.stopImmediatePropagation(); e.preventDefault();
+      const e2 = new MouseEvent(e.type, e); e2.__cabRedispatched = true;
+      px.dispatchEvent(e2);
+      if (typeof window !== 'undefined') window.__cabRedispatchCount = (window.__cabRedispatchCount || 0) + 1;
+    };
+    document.addEventListener('mousemove', mv, { passive: true });
+    for (const k of ['mousedown', 'click', 'dblclick', 'contextmenu']) document.addEventListener(k, 送り直す, true);
+    return () => { document.removeEventListener('mousemove', mv);
+      for (const k of ['mousedown', 'click', 'dblclick', 'contextmenu']) document.removeEventListener(k, 送り直す, true); };
+  }, []);
+  if (typeof window !== 'undefined') { window.__cabAlwaysGPU = () => _cabAlwaysGPU(); window.__cabPickAtClient = (x, y) => _cabPickAt(x, y);
+    window.__cabPickNow = () => cabPickStore.get(); window.__cabRefEl = () => cabRef.current;
+    // 検査用（製品は読まない）: いま選んでいる建物と、3次元図の矢印が指している面
+    window.__cabSelForCheck = () => ({ 建物: selectedBld || null, 矢印: cab3dArrow ? { solidId: cab3dArrow.solidId || null, faceId: cab3dArrow.faceId || null } : null }); }
   // 描く物の列（面ごとの形・色）は「向き（az・el）と立体」が同じ間は使い回す。
   //   移動（パン）と拡大縮小は平行投影なので形も前後関係も変わらず、画面上で平行移動・拡大するだけ
   //   （makeProjector: x = rx*zoom + panX + CAB_W/2）。canvas の変換で合わせる＝面の列を作り直さない。
@@ -15840,7 +16256,8 @@ window.App = function App() {
     const 立体ら = [solids, csgSolids, sketchSolids, previewSolids];
     const _zk = _bldZPx(1);
     let D = solidsGLDataRef.current;
-    const _同じ形 = D && D.look === _cabFaceLook && D.zk === _zk && D.立体ら.every((a, k) => a === 立体ら[k]);
+    const _見の印 = _cabLookSig();   // 関数でなく「光っている CSG の立体」で比べる（_cabLookSig の説明を見よ）
+    const _同じ形 = D && D.lookSig === _見の印 && D.zk === _zk && D.立体ら.every((a, k) => a === 立体ら[k]);
     if (!_同じ形) {
       // 形を置く（立体が変わったときだけ）。面の並び（立体の順・面の順）は _cabFaceList と同じ
       const 全 = [...(solids || []), ...((csgSolids && csgSolids.length) ? csgSolids : []), ...(sketchSolids || []), ...(previewSolids || [])];
@@ -15885,7 +16302,7 @@ window.App = function App() {
       }
       const B = solidsGLBuild(pieces);
       const 版 = ((D && D.版) || 0) + 1;
-      D = { 立体ら, look: _cabFaceLook, zk: _zk, 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
+      D = { 立体ら, lookSig: _見の印, zk: _zk, 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
       solidsGLDataRef.current = D;
     }
     // GPU に置いた形が今の版でなければ送る（形が変わったとき・GPU がリセットから戻って作り直したとき）
@@ -16042,7 +16459,8 @@ window.App = function App() {
     const on = _cabSolidsCanvasOn();
     // 観測（製品は読まない）: 検査が「動かしている間の絵」と「止まったときの絵」を同じカメラで比べるために立てる
     const moving = on && ((typeof window !== 'undefined' && window.__CAB_FORCE_MOVING === true) || (引く中 && r.動いた) || 輪中);
-    useLayoutEffect(() => { _drawSolidsCanvas(moving); });
+    // 取り込んだ建物がある図では止まっている間も絵が描く（抜本対策1・_cabAlwaysGPU の説明を見よ）
+    useLayoutEffect(() => { _drawSolidsCanvas(moving || _cabAlwaysGPU()); });
     if (typeof window !== 'undefined') { window.__cabMoving = moving; window.__cabMovingWheel = 輪中; }
     return moving;
   };
@@ -17321,6 +17739,185 @@ window.App = function App() {
     </span>);
   };
   // ============================================================
+  // 【平面図の建物の部品・2026-11-30】絵（BldCanvasLayer）の下に描く建物（_層='下'）と上に描く建物（'上'＝選んだ建物・マウスの下の見えない部品・絵より後ろの建物）の2回呼ぶ
+  const _planBldEls = (_絵の上, _層) => {
+    // 建屋ごとにグループ化して一体表示
+    const bldGroups = {};
+    flatBlocks.forEach((b, i) => {
+      // 絵に描いた建物は部品にしない（マウスの下の1件だけ、見えない部品として重ねる）
+      if (_bldCanvasIds.has(b.buildingId) && b.buildingId !== _絵の上) return;
+      if (_bldLayerOf(b.buildingId) !== _層) return;   // 絵より下に描く建物／上に描く建物（並び順を保つ）
+      if (!bldGroups[b.buildingId]) bldGroups[b.buildingId] = [];
+      bldGroups[b.buildingId].push({ ...b, _idx: i });
+    });
+    return Object.entries(bldGroups).map(([bid, blocks]) => {
+      const isSel = bldEditMode && selectedBld === bid;
+      const bld = _bldById.get(bid);
+      const _見えない = _bldCanvasIds.has(bid);   // 絵の上に重ねる見えない部品
+      // 全ブロックの中心
+      const allPts = blocks.flatMap(b => b.points);
+      const cx = allPts.reduce((s, p) => s + p.x, 0) / allPts.length;
+      const cy = allPts.reduce((s, p) => s + p.y, 0) / allPts.length;
+      // 全ブロックの combined path (fill-rule: nonzero で一体表示)
+      const pathD = blocks.map(b => {
+        const pts = b.points;
+        return `M${pts[0].x},${pts[0].y}` + pts.slice(1).map(p => `L${p.x},${p.y}`).join("") + "Z";
+      }).join(" ");
+      
+      return <g key={bid} {...(_見えない ? { opacity: 0, 'data-bld-proxy': bid } : {})}
+        onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('plan'); } }}
+        onMouseLeave={() => { if (!bldEditMode) { setHovBldId(null); setHovBldView(null); } }}
+        onMouseDown={(ev) => {
+          if (ev.target.getAttribute && ev.target.getAttribute("data-edge-handle")) return;
+          if (bldEditMode) {
+            ev.stopPropagation();
+            setSelectedBld(bid);
+            const p = toP(planRef, ev);
+            setBldAction({type:'move', bid, startX:p.x, startY:p.y,
+              origBlocks: JSON.parse(JSON.stringify(bld.blocks))});
+          }
+          // 【非editモードでは押下を止めない・2026-09-06 ユーザー要望】
+          // 「ラベルや機器がなく建屋の上なら画面移動」。押した瞬間に
+          // stopPropagation して選択していたので、建屋の上では画面を動かせなかった。
+          // 選択は click（押して離す）で行う。動かしたときは click が出ないので
+          // 「動かすつもりで押した」が誤って選択にならない
+        }}
+        onClick={(ev) => {
+          if (bldEditMode) return;
+          if (ev.target.getAttribute && ev.target.getAttribute("data-edge-handle")) return;
+          ev.stopPropagation();
+          // 選ぶ入口は1つ（盤・部品の選択もここで外れる）。押すたびのトグルは廃止
+          _selectBuilding(bid, 'plan');
+        }}
+        style={{ cursor: "pointer", pointerEvents: "auto" }}>
+        {/* 一体化した塗り（stroke無し → 内部壁が消える） */}
+        <path data-bld-rect="1" d={pathD} fill={blocks[0].color} opacity={isSel ? 0.35 : 0.18} fillRule="nonzero" stroke="none" />
+        {/* 各ブロックの外周線（共有辺を除外） */}
+        {blocks.map((b, bi) => {
+          const pts = b.points;
+          const edges = [];
+          for (let j = 0; j < pts.length; j++) {
+            const p1 = pts[j], p2 = pts[(j + 1) % pts.length];
+            // この辺が他のブロックと共有されているか（判定は _bldSharedEdgePoly 1つ。寸法と共用）
+            if (!_bldSharedEdgePoly(blocks, bi, p1, p2)) edges.push({ p1, p2 });
+          }
+          if (_bldOutlineOnePath()) return edges.length ? <path key={`o${bi}`} data-bld-outline={bid} fill="none"
+            d={_segsToPathD(edges.map(e => ({ x1: e.p1.x, y1: e.p1.y, x2: e.p2.x, y2: e.p2.y })))}
+            stroke={isSel ? "#3B82F6" : b.color} strokeWidth={isSel ? 2 : 1} pointerEvents="none" /> : null;
+          return edges.map((e, ei) => <line key={`${bi}-${ei}`} x1={e.p1.x} y1={e.p1.y} x2={e.p2.x} y2={e.p2.y}
+            stroke={isSel ? "#3B82F6" : b.color} strokeWidth={isSel ? 2 : 1} pointerEvents="none" />);
+        })}
+        {/* 【2026-09-22】ガワの厚み。辺ごとの帯の「内側」を薄い線で描く。
+            厚みが未設定の建屋では帯が空なので何も出ない（従来どおり） */}
+        {blocks.flatMap((b5, bi5) => _bldWallBands(b5).map((bd, k) => (
+          <line key={'wt' + bi5 + '-' + k} data-wall-inner={bid} x1={bd.内[0].x} y1={bd.内[0].y} x2={bd.内[1].x} y2={bd.内[1].y}
+            stroke={isSel ? "#3B82F6" : b5.color} strokeWidth={isSel ? 1.5 : 0.8}
+            strokeDasharray="none" opacity={0.7} pointerEvents="none" />
+        )))}
+        {/* 【2026-09-22】選んでいる建屋だけ、辺の長さを図に出す（実寸の確認用）。
+            共有辺は外周線と同じ判定で外す。斜め辺もそのまま測る */}
+        {selectedBld === bid && (() => {
+          const _mppP = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+          // 【外形は ブロックの外形 1つから・2026-11-20】共有辺・内外の判定にも同じ外形を渡す
+          const _外P = blocks.map((b3, bi3) => ブロックの外形(b3, bi3));
+          if (_外P.some(o => !o)) return null;
+          const _dimEdges = [];
+          _外P.forEach((b3, bi3) => {
+            const q = b3.points;
+            for (let j = 0; j < q.length; j++) {
+              const p1 = q[j], p2 = q[(j + 1) % q.length];
+              if (_bldSharedEdgePoly(_外P, bi3, p1, p2)) continue;
+              _dimEdges.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y,
+                m: Math.hypot(p2.x - p1.x, p2.y - p1.y) * _mppP });
+            }
+          });
+          return _bldDimLabels({ keyPrefix: 'p' + bid, edges: _dimEdges, zoom: planZoom, color: '#2563EB',
+            inside: (x, y) => _外P.some(b4 => _ptInPoly(b4.points, x, y)) });
+        })()}
+        {!_textTooSmall(8, planZoom) && <text x={cx} y={cy + 4} textAnchor="middle" fontSize={8} fontWeight={700} fill="#475569" opacity={0.5} pointerEvents="none">{blocks[0].label}</text>}
+        {bldEditMode && <text x={cx} y={cy + 14} textAnchor="middle" fontSize={7} fill="#94A3B8" pointerEvents="none">{Math.round((blocks[0].zBottom || 0) * 10) / 10}~{Math.round((blocks[0].zTop != null ? blocks[0].zTop : 40) * 10) / 10}m</text>}
+        {/* 頂点ラベル (a, b, c, ...) — 箱の外側にオフセット */}
+        {blocks.filter(b2 => !b2._sharedWall).map((b2, bi2) => {
+          // 【2026-09-24】円柱は近似の多角形なので、48個の頂点ラベルを出すと図が埋まる。
+          // 円の自由度は中心と半径だけなので、頂点の飾りは出さない
+          if (b2.shape) return null;
+          // 【頂点ラベルは選んだ建屋だけ・2026-11-23 ユーザー報告「なぜ平面図が多くなるの？」】
+          //   全建屋に a,b,c,… を出していたので、建屋が増えると**点の数だけ文字が増える**。
+          //   実測: 141件の取り込みで平面図の文字が 805個（うち頂点ラベル 664個）。
+          //   直方体1つで4文字。地図から数百件取り込むと平面図が先に重くなる。
+          //   ラベルは「どの頂点を触るか」を見るためのものなので、選んだ建屋だけで足りる。
+          //   旗 window.__PLAN_VERTEX_LABELS_ALL = true で従来（全部に出す）。
+          // 【2026-11-30 ユーザー指示「頂点の文字が重いのか？であれば非表示して」】既定を「選んだ建屋だけ」にした（建物539件で頂点の文字 約2,150個）。
+          //   旗 window.__PLAN_VERTEX_LABELS_ALL = true で従来（全部の建屋に出す）
+          const _全部に出す = (typeof window !== "undefined" && window.__PLAN_VERTEX_LABELS_ALL === true);
+          if (!_全部に出す && b2.buildingId !== selectedBld) return null;   // 選んでいなければ1つも出さない
+          if (_textTooSmall(7, planZoom)) return null;   // 画面で読めない大きさの倍率では出さない（寄れば出る）
+          const vp = b2.points;
+          if (!vp || vp.length < 3) return null;
+          const vcx = vp.reduce((s,p)=>s+p.x,0)/vp.length;
+          const vcy = vp.reduce((s,p)=>s+p.y,0)/vp.length;
+          const VOFF = 12;
+          return vp.map((pt, vi) => {
+            const dx = pt.x - vcx, dy = pt.y - vcy;
+            const d = Math.sqrt(dx*dx + dy*dy);
+            const ox = d > 0.1 ? pt.x + dx/d*VOFF : pt.x;
+            const oy = d > 0.1 ? pt.y + dy/d*VOFF : pt.y;
+            return <text key={`vl${bi2}_${vi}`} x={ox} y={oy+3} textAnchor="middle" fontSize={7} fontWeight={600} fill="#334155" opacity={0.7} pointerEvents="none">{String.fromCharCode(97+vi)}</text>;
+          });
+        })}
+        {/* 平面図: 辺ハンドル（中央掴み=辺全体移動、端掴み=部分押し出し）+ 頂点ハンドル */}
+        {isSel && blocks.map((b, bi) => {
+          // 円柱は頂点・辺のハンドルを出さない（近似の48角形をいじらせない）
+          if (b.shape) return null;
+          // 【2026-10-06】掃引・回転体の points は『断面の点列』。直に動かすと断面が壊れ、
+          //   回したとき別物になる（実測: 幅0.6m のはずが 外形 9.19×12.26m のリング）。
+          //   判定は述語1つ（建物エディタの辺・頂点の欄と同じものを見る）
+          if (typeof canEditPointsDirectly === 'function' && !canEditPointsDirectly(b)) return null;
+          const pts = b.points;
+          const n = pts.length;
+          return <g key={`h${bi}`}>
+            {/* 辺ハンドル */}
+            {pts.map((ep1, ej) => {
+              const ep2 = pts[(ej + 1) % n];
+              const eIsVert = Math.abs(ep2.x - ep1.x) < Math.abs(ep2.y - ep1.y);
+              return <line key={`e${ej}`} data-edge-handle="1"
+                x1={ep1.x} y1={ep1.y} x2={ep2.x} y2={ep2.y}
+                stroke="#3B82F6" strokeWidth={6} opacity={0.3}
+                style={{cursor: eIsVert ? "ew-resize" : "ns-resize", pointerEvents:"auto"}}
+                onMouseDown={ev => {
+                  ev.stopPropagation(); ev.preventDefault();
+                  const mp = toP(planRef, ev);
+                  const edx = ep2.x - ep1.x, edy = ep2.y - ep1.y;
+                  const elen = Math.sqrt(edx*edx + edy*edy);
+                  const et = elen > 0 ? Math.max(0.05, Math.min(0.95, ((mp.x-ep1.x)*edx + (mp.y-ep1.y)*edy) / (elen*elen))) : 0.5;
+                  // 辺の任意位置から部分押し出し
+                  setBldAction({type:'extrude', bid, bi:b.blockIdx,
+                    edgeIdx: ej, splitT: et,
+                    side: et < 0.5 ? 'start' : 'end',
+                    startMouse: eIsVert ? ev.clientX : ev.clientY,
+                    origPoints: pts.map(p=>({...p})), view:'plan'});
+                }}
+              />;
+            })}
+            {/* 頂点ハンドル */}
+            {pts.map((vp, vj) => (
+              <circle key={`v${vj}`} data-edge-handle="1" cx={vp.x} cy={vp.y} r={4}
+                fill="#3B82F6" stroke="#FFF" strokeWidth={1.5}
+                style={{cursor: "move", pointerEvents: "auto"}}
+                onMouseDown={ev => {
+                  ev.stopPropagation(); ev.preventDefault();
+                  setBldAction({type:'vertex', bid, bi:b.blockIdx,
+                    vertIdx: vj, startMouse: {x: ev.clientX, y: ev.clientY},
+                    origPoints: pts.map(p=>({...p})), view:'plan'});
+                }}
+              />
+            ))}
+          </g>;
+        })}
+        {/* 建屋選択バッジはSVG外のHTMLオーバーレイで描画 */}
+      </g>;
+    });
+  };
   return (
     <div style={{ width: "100vw", height: "100vh", background: "#E2E8F0", position: "relative", overflow: "hidden", fontFamily: "'Segoe UI',sans-serif" }}>
 
@@ -18344,183 +18941,20 @@ window.App = function App() {
               const _形 = _fieldPolyClip();
               const _切り = _形 ? { clipPath: 'url(#ground-field-clip)' } : {};
               const _定義 = _形 ? (<defs><clipPath id="ground-field-clip"><polygon points={_形.map(p => p.x + ',' + p.y).join(' ')} /></clipPath></defs>) : null;
-              return _組で ? (<g data-ground-areas="1" opacity={0.55} style={{ pointerEvents: 'none' }} {..._切り}>{_定義}{_面}</g>)
-                : (<g {..._切り}>{_定義}{_面}</g>);
+              // 【数が変わったら組ごと作り直す・2026-11-30】既にある組の中へ面を1つずつ足すと、React が足すたびに後ろの面をたどり直す（数の2乗）。
+              //   旗 window.__REMOUNT_BIG_LISTS = false で従来
+              const _組鍵 = (typeof window !== 'undefined' && window.__REMOUNT_BIG_LISTS === false) ? 'ga' : 'ga' + groundAreas.length;
+              return _組で ? (<g key={_組鍵} data-ground-areas="1" opacity={0.55} style={{ pointerEvents: 'none' }} {..._切り}>{_定義}{_面}</g>)
+                : (<g key={_組鍵} {..._切り}>{_定義}{_面}</g>);
             })()}
-            {(() => {
-              // 建屋ごとにグループ化して一体表示
-              const bldGroups = {};
-              flatBlocks.forEach((b, i) => {
-                if (!bldGroups[b.buildingId]) bldGroups[b.buildingId] = [];
-                bldGroups[b.buildingId].push({ ...b, _idx: i });
-              });
-              return Object.entries(bldGroups).map(([bid, blocks]) => {
-                const isSel = bldEditMode && selectedBld === bid;
-                const bld = buildings.find(bb => bb.id === bid);
-                // 全ブロックの中心
-                const allPts = blocks.flatMap(b => b.points);
-                const cx = allPts.reduce((s, p) => s + p.x, 0) / allPts.length;
-                const cy = allPts.reduce((s, p) => s + p.y, 0) / allPts.length;
-                // 全ブロックの combined path (fill-rule: nonzero で一体表示)
-                const pathD = blocks.map(b => {
-                  const pts = b.points;
-                  return `M${pts[0].x},${pts[0].y}` + pts.slice(1).map(p => `L${p.x},${p.y}`).join("") + "Z";
-                }).join(" ");
-                
-                return <g key={bid}
-                  onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('plan'); } }}
-                  onMouseLeave={() => { if (!bldEditMode) { setHovBldId(null); setHovBldView(null); } }}
-                  onMouseDown={(ev) => {
-                    if (ev.target.getAttribute && ev.target.getAttribute("data-edge-handle")) return;
-                    if (bldEditMode) {
-                      ev.stopPropagation();
-                      setSelectedBld(bid);
-                      const p = toP(planRef, ev);
-                      setBldAction({type:'move', bid, startX:p.x, startY:p.y,
-                        origBlocks: JSON.parse(JSON.stringify(bld.blocks))});
-                    }
-                    // 【非editモードでは押下を止めない・2026-09-06 ユーザー要望】
-                    // 「ラベルや機器がなく建屋の上なら画面移動」。押した瞬間に
-                    // stopPropagation して選択していたので、建屋の上では画面を動かせなかった。
-                    // 選択は click（押して離す）で行う。動かしたときは click が出ないので
-                    // 「動かすつもりで押した」が誤って選択にならない
-                  }}
-                  onClick={(ev) => {
-                    if (bldEditMode) return;
-                    if (ev.target.getAttribute && ev.target.getAttribute("data-edge-handle")) return;
-                    ev.stopPropagation();
-                    // 選ぶ入口は1つ（盤・部品の選択もここで外れる）。押すたびのトグルは廃止
-                    _selectBuilding(bid, 'plan');
-                  }}
-                  style={{ cursor: "pointer", pointerEvents: "auto" }}>
-                  {/* 一体化した塗り（stroke無し → 内部壁が消える） */}
-                  <path data-bld-rect="1" d={pathD} fill={blocks[0].color} opacity={isSel ? 0.35 : 0.18} fillRule="nonzero" stroke="none" />
-                  {/* 各ブロックの外周線（共有辺を除外） */}
-                  {blocks.map((b, bi) => {
-                    const pts = b.points;
-                    const edges = [];
-                    for (let j = 0; j < pts.length; j++) {
-                      const p1 = pts[j], p2 = pts[(j + 1) % pts.length];
-                      // この辺が他のブロックと共有されているか（判定は _bldSharedEdgePoly 1つ。寸法と共用）
-                      if (!_bldSharedEdgePoly(blocks, bi, p1, p2)) edges.push({ p1, p2 });
-                    }
-                    if (_bldOutlineOnePath()) return edges.length ? <path key={`o${bi}`} data-bld-outline={bid} fill="none"
-                      d={_segsToPathD(edges.map(e => ({ x1: e.p1.x, y1: e.p1.y, x2: e.p2.x, y2: e.p2.y })))}
-                      stroke={isSel ? "#3B82F6" : b.color} strokeWidth={isSel ? 2 : 1} pointerEvents="none" /> : null;
-                    return edges.map((e, ei) => <line key={`${bi}-${ei}`} x1={e.p1.x} y1={e.p1.y} x2={e.p2.x} y2={e.p2.y}
-                      stroke={isSel ? "#3B82F6" : b.color} strokeWidth={isSel ? 2 : 1} pointerEvents="none" />);
-                  })}
-                  {/* 【2026-09-22】ガワの厚み。辺ごとの帯の「内側」を薄い線で描く。
-                      厚みが未設定の建屋では帯が空なので何も出ない（従来どおり） */}
-                  {blocks.flatMap((b5, bi5) => _bldWallBands(b5).map((bd, k) => (
-                    <line key={'wt' + bi5 + '-' + k} data-wall-inner={bid} x1={bd.内[0].x} y1={bd.内[0].y} x2={bd.内[1].x} y2={bd.内[1].y}
-                      stroke={isSel ? "#3B82F6" : b5.color} strokeWidth={isSel ? 1.5 : 0.8}
-                      strokeDasharray="none" opacity={0.7} pointerEvents="none" />
-                  )))}
-                  {/* 【2026-09-22】選んでいる建屋だけ、辺の長さを図に出す（実寸の確認用）。
-                      共有辺は外周線と同じ判定で外す。斜め辺もそのまま測る */}
-                  {selectedBld === bid && (() => {
-                    const _mppP = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
-                    // 【外形は ブロックの外形 1つから・2026-11-20】共有辺・内外の判定にも同じ外形を渡す
-                    const _外P = blocks.map((b3, bi3) => ブロックの外形(b3, bi3));
-                    if (_外P.some(o => !o)) return null;
-                    const _dimEdges = [];
-                    _外P.forEach((b3, bi3) => {
-                      const q = b3.points;
-                      for (let j = 0; j < q.length; j++) {
-                        const p1 = q[j], p2 = q[(j + 1) % q.length];
-                        if (_bldSharedEdgePoly(_外P, bi3, p1, p2)) continue;
-                        _dimEdges.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y,
-                          m: Math.hypot(p2.x - p1.x, p2.y - p1.y) * _mppP });
-                      }
-                    });
-                    return _bldDimLabels({ keyPrefix: 'p' + bid, edges: _dimEdges, zoom: planZoom, color: '#2563EB',
-                      inside: (x, y) => _外P.some(b4 => _ptInPoly(b4.points, x, y)) });
-                  })()}
-                  {!_textTooSmall(8, planZoom) && <text x={cx} y={cy + 4} textAnchor="middle" fontSize={8} fontWeight={700} fill="#475569" opacity={0.5} pointerEvents="none">{blocks[0].label}</text>}
-                  {bldEditMode && <text x={cx} y={cy + 14} textAnchor="middle" fontSize={7} fill="#94A3B8" pointerEvents="none">{Math.round((blocks[0].zBottom || 0) * 10) / 10}~{Math.round((blocks[0].zTop != null ? blocks[0].zTop : 40) * 10) / 10}m</text>}
-                  {/* 頂点ラベル (a, b, c, ...) — 箱の外側にオフセット */}
-                  {blocks.filter(b2 => !b2._sharedWall).map((b2, bi2) => {
-                    // 【2026-09-24】円柱は近似の多角形なので、48個の頂点ラベルを出すと図が埋まる。
-                    // 円の自由度は中心と半径だけなので、頂点の飾りは出さない
-                    if (b2.shape) return null;
-                    // 【頂点ラベルは選んだ建屋だけ・2026-11-23 ユーザー報告「なぜ平面図が多くなるの？」】
-                    //   全建屋に a,b,c,… を出していたので、建屋が増えると**点の数だけ文字が増える**。
-                    //   実測: 141件の取り込みで平面図の文字が 805個（うち頂点ラベル 664個）。
-                    //   直方体1つで4文字。地図から数百件取り込むと平面図が先に重くなる。
-                    //   ラベルは「どの頂点を触るか」を見るためのものなので、選んだ建屋だけで足りる。
-                    //   旗 window.__PLAN_VERTEX_LABELS_ALL = true で従来（全部に出す）。
-                    // 【2026-11-30 ユーザー指示「頂点の文字が重いのか？であれば非表示して」】既定を「選んだ建屋だけ」にした（建物539件で頂点の文字 約2,150個）。
-                    //   旗 window.__PLAN_VERTEX_LABELS_ALL = true で従来（全部の建屋に出す）
-                    const _全部に出す = (typeof window !== "undefined" && window.__PLAN_VERTEX_LABELS_ALL === true);
-                    if (!_全部に出す && b2.buildingId !== selectedBld) return null;   // 選んでいなければ1つも出さない
-                    if (_textTooSmall(7, planZoom)) return null;   // 画面で読めない大きさの倍率では出さない（寄れば出る）
-                    const vp = b2.points;
-                    if (!vp || vp.length < 3) return null;
-                    const vcx = vp.reduce((s,p)=>s+p.x,0)/vp.length;
-                    const vcy = vp.reduce((s,p)=>s+p.y,0)/vp.length;
-                    const VOFF = 12;
-                    return vp.map((pt, vi) => {
-                      const dx = pt.x - vcx, dy = pt.y - vcy;
-                      const d = Math.sqrt(dx*dx + dy*dy);
-                      const ox = d > 0.1 ? pt.x + dx/d*VOFF : pt.x;
-                      const oy = d > 0.1 ? pt.y + dy/d*VOFF : pt.y;
-                      return <text key={`vl${bi2}_${vi}`} x={ox} y={oy+3} textAnchor="middle" fontSize={7} fontWeight={600} fill="#334155" opacity={0.7} pointerEvents="none">{String.fromCharCode(97+vi)}</text>;
-                    });
-                  })}
-                  {/* 平面図: 辺ハンドル（中央掴み=辺全体移動、端掴み=部分押し出し）+ 頂点ハンドル */}
-                  {isSel && blocks.map((b, bi) => {
-                    // 円柱は頂点・辺のハンドルを出さない（近似の48角形をいじらせない）
-                    if (b.shape) return null;
-                    // 【2026-10-06】掃引・回転体の points は『断面の点列』。直に動かすと断面が壊れ、
-                    //   回したとき別物になる（実測: 幅0.6m のはずが 外形 9.19×12.26m のリング）。
-                    //   判定は述語1つ（建物エディタの辺・頂点の欄と同じものを見る）
-                    if (typeof canEditPointsDirectly === 'function' && !canEditPointsDirectly(b)) return null;
-                    const pts = b.points;
-                    const n = pts.length;
-                    return <g key={`h${bi}`}>
-                      {/* 辺ハンドル */}
-                      {pts.map((ep1, ej) => {
-                        const ep2 = pts[(ej + 1) % n];
-                        const eIsVert = Math.abs(ep2.x - ep1.x) < Math.abs(ep2.y - ep1.y);
-                        return <line key={`e${ej}`} data-edge-handle="1"
-                          x1={ep1.x} y1={ep1.y} x2={ep2.x} y2={ep2.y}
-                          stroke="#3B82F6" strokeWidth={6} opacity={0.3}
-                          style={{cursor: eIsVert ? "ew-resize" : "ns-resize", pointerEvents:"auto"}}
-                          onMouseDown={ev => {
-                            ev.stopPropagation(); ev.preventDefault();
-                            const mp = toP(planRef, ev);
-                            const edx = ep2.x - ep1.x, edy = ep2.y - ep1.y;
-                            const elen = Math.sqrt(edx*edx + edy*edy);
-                            const et = elen > 0 ? Math.max(0.05, Math.min(0.95, ((mp.x-ep1.x)*edx + (mp.y-ep1.y)*edy) / (elen*elen))) : 0.5;
-                            // 辺の任意位置から部分押し出し
-                            setBldAction({type:'extrude', bid, bi:b.blockIdx,
-                              edgeIdx: ej, splitT: et,
-                              side: et < 0.5 ? 'start' : 'end',
-                              startMouse: eIsVert ? ev.clientX : ev.clientY,
-                              origPoints: pts.map(p=>({...p})), view:'plan'});
-                          }}
-                        />;
-                      })}
-                      {/* 頂点ハンドル */}
-                      {pts.map((vp, vj) => (
-                        <circle key={`v${vj}`} data-edge-handle="1" cx={vp.x} cy={vp.y} r={4}
-                          fill="#3B82F6" stroke="#FFF" strokeWidth={1.5}
-                          style={{cursor: "move", pointerEvents: "auto"}}
-                          onMouseDown={ev => {
-                            ev.stopPropagation(); ev.preventDefault();
-                            setBldAction({type:'vertex', bid, bi:b.blockIdx,
-                              vertIdx: vj, startMouse: {x: ev.clientX, y: ev.clientY},
-                              origPoints: pts.map(p=>({...p})), view:'plan'});
-                          }}
-                        />
-                      ))}
-                    </g>;
-                  })}
-                  {/* 建屋選択バッジはSVG外のHTMLオーバーレイで描画 */}
-                </g>;
-              });
-            })()}
+            {_planBldEls(null, '下')}
+          </svg>
+          {/* 【地図から取り込んだ建物は1枚のキャンバス・2026-11-30 抜本対策2】地面に塗る面と、絵より前に作った建物の上・選んだ建物や矢視の印の下（BldCanvasLayer の説明を見よ） */}
+          <BldCanvasLayer name="plan" items={_bldCanvasItems} draw={_planCanvasDraw}
+            drawSig={(planZoom || 1) + '|' + (bldEditMode ? 1 : 0) + '|' + (_textTooSmall(8, planZoom || 1) ? 1 : 0)}
+            getVisible={_planVisible} getScrollEl={_planScrollEl} W={TW} H={TH} zoom={planZoom || 1} />
+          <svg style={{ position: "absolute", inset: 0, width: TW, height: TH, pointerEvents: "none" }}>
+            <StoreScope store={bldPickStores.plan} render={({ id: _絵の上 }) => _planBldEls(_絵の上, '上')} />
             {/* 矢視: 確定済み矩形+矢印 */}
             <defs>
               <marker id="arrowhead" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
@@ -19194,8 +19628,8 @@ window.App = function App() {
                 )}
               </svg>);
           })()}
-          <svg style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, pointerEvents: "none" }}>
-            {(() => {
+          {/* 【地図から取り込んだ建物は1枚のキャンバス・2026-11-30 抜本対策2】建物より下の部品 → 建物の絵 → 建物とその上の部品（BldCanvasLayer の説明を見よ） */}
+          <StoreScope store={bldPickStores.elev} render={({ id: _絵の上 }) => (() => {
               const ls = [];
               // 【この下のSVGでは「画面上一定であるべき値」を必ず _ez で割る】
               // このSVGは CSS zoom:elevZoom が掛かったdivの中にある。線幅・文字サイズ・
@@ -19305,13 +19739,20 @@ window.App = function App() {
                 if (_ugY + 40 >= _dy0 && _ugY + 40 <= _dy1) ls.push(<line key="ug-bot-e" x1={_dx0} y1={_ugY+40} x2={_dx1} y2={_ugY+40} stroke={_ugC(0.6)} strokeWidth={1 / _ez} />);
                 ls.push(<text key="ug-floor-et" x={TW + 3} y={_ugY + 3} fontSize={6 / _ez} fontWeight={600} fill={_ugFloor}>地下</text>);
               }
+              const _建物の前 = ls.length;   // ここから上が建物の絵より下の部品
               // 建屋ごとにグループ化（一体表示＋共有辺除去）
               const eBldGroups = {};
               flatBlocks.forEach((b, i) => {
                 if (!eBldGroups[b.buildingId]) eBldGroups[b.buildingId] = [];
                 eBldGroups[b.buildingId].push({ ...b, _idx: i });
               });
+              const _範囲 = []; let _今 = null;   // 建物ごとの部品の範囲（絵より下に描くか上に描くかで分ける）
               Object.entries(eBldGroups).forEach(([bid, blocks]) => {
+                if (_今) _今.e = ls.length;
+                _今 = { s: ls.length, 下: _bldLayerOf(bid) === '下' }; _範囲.push(_今);
+                // 絵に描いた建物は部品にしない。マウスの下の1件だけ、見えない部品（塗りの path）を重ねて押せるようにする
+                const _見えない = _bldCanvasIds.has(bid);
+                if (_見えない && bid !== _絵の上) return;
                 const isSel = bldEditMode && selectedBld === bid;
                 // 各ブロックを断面図座標の矩形に変換
                 const rects = blocks.map(b => {
@@ -19321,8 +19762,8 @@ window.App = function App() {
                 });
                 // 一体化 path (fill-rule nonzero)
                 const pathD = rects.map(r => `M${r.x1},${r.y1}L${r.x2},${r.y1}L${r.x2},${r.y2}L${r.x1},${r.y2}Z`).join(" ");
-                ls.push(<path key={`ebf${bid}`} data-bld-rect="1" d={pathD} fill={blocks[0].color}
-                  opacity={isSel ? 0.35 : 0.18} fillRule="nonzero" stroke="none"
+                ls.push(<path key={`ebf${bid}`} data-bld-rect="1" d={pathD} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
+                  opacity={_見えない ? 0 : (isSel ? 0.35 : 0.18)} fillRule="nonzero" stroke="none"
                   style={{ pointerEvents: "auto", cursor: "pointer" }}
                   onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('elev'); } }}
                   onMouseLeave={() => { if (!bldEditMode) { setHovBldId(null); setHovBldView(null); } }}
@@ -19331,6 +19772,7 @@ window.App = function App() {
                     if (bldEditMode) { setSelectedBld(bid); setSelectedBldView('elev'); }
                     else _selectBuilding(bid, 'elev');
                   }} />);
+                if (_見えない) return;   // 見えない部品は塗りの path だけ（線・寸法・ハンドルは絵が描く／選べば部品になる）
                 // 各ブロックの外周線（共有辺を除外）
                 const _外周_実線 = [], _外周_点線 = [];
                 rects.forEach((r, ri) => {
@@ -19410,6 +19852,8 @@ window.App = function App() {
                 }
                 // 建屋バッジはSVG外HTMLオーバーレイで描画
               });
+              if (_今) _今.e = ls.length;
+              const _建物の後 = ls.length;
               // hSecPreviewプレビュー線（elev）
               if (hSecPreview?.view === 'elev') {
                 const _psy = GL_Y - hSecPreview.zPx;
@@ -19417,9 +19861,17 @@ window.App = function App() {
                 ls.push(<line key="hsp-e" x1={0} y1={_psy} x2={TW} y2={_psy} stroke="#1a1a1a" strokeWidth={2/_ez} strokeDasharray={`${5/_ez},${3/_ez}`} pointerEvents="none" />);
                 ls.push(<text key="hspl-e" x={4/_ez} y={_psy - 4/_ez} fontSize={8/_ez} fill="#1a1a1a" fontWeight={700} pointerEvents="none">{_pl}</text>);
               }
-              return ls;
-            })()}
-          </svg>
+              // 絵より下＝建物の前の部品＋「下」の建物／上＝「上」の建物＋建物の後の部品（並び順を保つ）
+              const _下 = ls.slice(0, _建物の前), _上 = [];
+              for (const r of _範囲) (r.下 ? _下 : _上).push(...ls.slice(r.s, r.e));
+              _上.push(...ls.slice(_建物の後));
+              return <>
+                <svg style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, pointerEvents: "none" }}>{_下}</svg>
+                <BldCanvasLayer name="elev" items={_bldCanvasItems} draw={_secCanvasDraw('elev', elevZoom || 1)} drawSig={String(elevZoom || 1)}
+                  getVisible={_elevVisible} getScrollEl={_elevScrollEl} W={ELEV_W + 30} H={ELEV_H} zoom={elevZoom || 1} />
+                <svg style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, pointerEvents: "none" }}>{_上}</svg>
+              </>;
+            })()} />
           {/* 断面図ゴースト描画 */}
           {bldDraw && bldDraw.view === 'elev' && (() => {
             const h1 = Math.min(bldDraw.startH, bldDraw.curH), h2 = Math.max(bldDraw.startH, bldDraw.curH);
@@ -19677,8 +20129,8 @@ window.App = function App() {
           }}
           style={{ position: "relative", width: SIDE_W + 30, height: SIDE_H, background: "#FEFEFE", touchAction: "none", cursor: hSecMode === 'side' ? "crosshair" : bldEditMode && この窓は受けられるか('side').可 ? "crosshair" : viewRotateDrag?.refId === 'side' ? "grabbing" : viewPanDrag?.ref === sideRef ? "grabbing" : jsCursorSide || "grab", zoom: sideZoom, transform: `rotate(${sideRotate}deg)`, transformOrigin: `${sideRotateOrigin.x}px ${sideRotateOrigin.y}px` }}>
           {_drawModeCaptureBoard(hSecMode === 'side', 'side-hsec')}
-          <svg style={{ position: "absolute", inset: 0, width: SIDE_W + 30, height: SIDE_H, pointerEvents: "none" }}>
-            {(() => {
+          {/* 【地図から取り込んだ建物は1枚のキャンバス・2026-11-30 抜本対策2】建物より下の部品 → 建物の絵 → 建物とその上の部品（BldCanvasLayer の説明を見よ） */}
+          <StoreScope store={bldPickStores.side} render={({ id: _絵の上 }) => (() => {
               const ls = [];
               // 【この下のSVGでは「画面上一定であるべき値」を必ず _sz で割る】
               // 理由は断面図側（elevZoom の定義箇所）のコメントと同じ。
@@ -19776,12 +20228,19 @@ window.App = function App() {
                 ls.push(<text key="ug-floor-st" x={SIDE_W + 3} y={_ugY + 3} fontSize={6 / _sz} fontWeight={600} fill={_ugFloor}>地下</text>);
               }
               // 建物（Y-Z断面）— 建屋ごとにグループ化（一体表示＋共有辺除去）
+              const _建物の前 = ls.length;   // ここから上が建物の絵より下の部品
               const sBldGroups = {};
               flatBlocks.forEach((b, i) => {
                 if (!sBldGroups[b.buildingId]) sBldGroups[b.buildingId] = [];
                 sBldGroups[b.buildingId].push({ ...b, _idx: i });
               });
+              const _範囲 = []; let _今 = null;   // 建物ごとの部品の範囲（絵より下に描くか上に描くかで分ける）
               Object.entries(sBldGroups).forEach(([bid, blocks]) => {
+                if (_今) _今.e = ls.length;
+                _今 = { s: ls.length, 下: _bldLayerOf(bid) === '下' }; _範囲.push(_今);
+                // 絵に描いた建物は部品にしない。マウスの下の1件だけ、見えない部品（塗りの path）を重ねて押せるようにする
+                const _見えない = _bldCanvasIds.has(bid);
+                if (_見えない && bid !== _絵の上) return;
                 const isSel = bldEditMode && selectedBld === bid;
                 const rects = blocks.map(b => {
                   // 記録はメートル・この図の縦軸はグリッドpx（断面図と同じ入口）
@@ -19789,8 +20248,8 @@ window.App = function App() {
                   return { x1: b.pxMinY, y1: GL_Y - zT, x2: b.pxMaxY, y2: GL_Y - zBot, zBot, zT, b };
                 });
                 const pathD = rects.map(r => `M${r.x1},${r.y1}L${r.x2},${r.y1}L${r.x2},${r.y2}L${r.x1},${r.y2}Z`).join(" ");
-                ls.push(<path key={`sbf${bid}`} data-bld-rect="1" d={pathD} fill={blocks[0].color}
-                  opacity={isSel ? 0.35 : 0.18} fillRule="nonzero" stroke="none"
+                ls.push(<path key={`sbf${bid}`} data-bld-rect="1" d={pathD} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
+                  opacity={_見えない ? 0 : (isSel ? 0.35 : 0.18)} fillRule="nonzero" stroke="none"
                   style={{ pointerEvents: "auto", cursor: "pointer" }}
                   onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('side'); } }}
                   onMouseLeave={() => { if (!bldEditMode) { setHovBldId(null); setHovBldView(null); } }}
@@ -19799,6 +20258,7 @@ window.App = function App() {
                     if (bldEditMode) { setSelectedBld(bid); setSelectedBldView('side'); }
                     else _selectBuilding(bid, 'side');
                   }} />);
+                if (_見えない) return;   // 見えない部品は塗りの path だけ（線・寸法・ハンドルは絵が描く／選べば部品になる）
                 const _外周_実線 = [], _外周_点線 = [];
                 rects.forEach((r, ri) => {
                   const edges = [
@@ -19874,6 +20334,8 @@ window.App = function App() {
                 }
                 // 建屋バッジはSVG外HTMLオーバーレイで描画
               });
+              if (_今) _今.e = ls.length;
+              const _建物の後 = ls.length;
               // hSecPreviewプレビュー線（side）
               if (hSecPreview?.view === 'side') {
                 const _psy = GL_Y - hSecPreview.zPx;
@@ -19881,9 +20343,17 @@ window.App = function App() {
                 ls.push(<line key="hsp-s" x1={0} y1={_psy} x2={SIDE_W} y2={_psy} stroke="#1a1a1a" strokeWidth={2/_sz} strokeDasharray={`${5/_sz},${3/_sz}`} pointerEvents="none" />);
                 ls.push(<text key="hspl-s" x={4/_sz} y={_psy - 4/_sz} fontSize={8/_sz} fill="#1a1a1a" fontWeight={700} pointerEvents="none">{_pl}</text>);
               }
-              return ls;
-            })()}
-          </svg>
+              // 絵より下＝建物の前の部品＋「下」の建物／上＝「上」の建物＋建物の後の部品（並び順を保つ）
+              const _下 = ls.slice(0, _建物の前), _上 = [];
+              for (const r of _範囲) (r.下 ? _下 : _上).push(...ls.slice(r.s, r.e));
+              _上.push(...ls.slice(_建物の後));
+              return <>
+                <svg style={{ position: "absolute", inset: 0, width: SIDE_W + 30, height: SIDE_H, pointerEvents: "none" }}>{_下}</svg>
+                <BldCanvasLayer name="side" items={_bldCanvasItems} draw={_secCanvasDraw('side', sideZoom || 1)} drawSig={String(sideZoom || 1)}
+                  getVisible={_sideVisible} getScrollEl={_sideScrollEl} W={SIDE_W + 30} H={SIDE_H} zoom={sideZoom || 1} />
+                <svg style={{ position: "absolute", inset: 0, width: SIDE_W + 30, height: SIDE_H, pointerEvents: "none" }}>{_上}</svg>
+              </>;
+            })()} />
           {/* 側面図ゴースト描画 */}
           {bldDraw && bldDraw.view === 'side' && (() => {
             const h1 = Math.min(bldDraw.startH, bldDraw.curH), h2 = Math.max(bldDraw.startH, bldDraw.curH);
@@ -20729,7 +21199,12 @@ window.App = function App() {
               // solidモデルが存在する建物IDセット（それらはflatBlocks描画をスキップ）
               const _solidBldIds = new Set(solids.map(s => s.buildingId));
               const cabBldGroups = {};
-              flatBlocks.filter(b => !_solidBldIds.has(b.buildingId)).forEach((b, i) => {
+              // 【取り込んだ直後の1コマで約2万個の部品を作らない・2026-11-30（抜本対策1）】
+              //   立体（solids）は建物が変わった後の effect で作るので、取り込んだ直後の1回だけ、取り込んだ建物が全部「立体の無い建物」になり、
+              //   この古い描き方で面を SVG の部品にしていた（建物約2,500件で約2万個・それだけで約2秒止まる。次のコマで全部消す）。
+              //   止まっている間も絵が描く図（_cabAlwaysGPU）では、取り込んだ建物はここで描かない（次のコマで立体ができて絵に出る）
+              const _取込は描かない = _cabAlwaysGPU();
+              flatBlocks.filter(b => !_solidBldIds.has(b.buildingId) && !(_取込は描かない && _bldCanvasIdsAll.has(b.buildingId))).forEach((b, i) => {
                 if (!cabBldGroups[b.buildingId]) cabBldGroups[b.buildingId] = [];
                 cabBldGroups[b.buildingId].push(b);
               });
@@ -21119,7 +21594,7 @@ window.App = function App() {
               });
             })()}
             {/* solid モデル描画: pushPull後の形状を3次元図に反映（painter's algorithm） */}
-            {(() => {
+            {(() => { const _面の部品 = (_pk) => {
               // 【2026-09-26】CSGボディ（円柱＋半球など）も同じ経路で描く。
               // solids（blocks 由来）には混ぜない＝同期処理を壊さない
               // 【2026-10-06】作図中のスケッチも薄い板として一緒に描く（solids には混ぜない）
@@ -21127,8 +21602,13 @@ window.App = function App() {
                 ...((csgSolids && csgSolids.length) ? csgSolids : []),
                 ...(sketchSolids || []), ...(previewSolids || [])];
               if (!_drawSolids || _drawSolids.length === 0) return null;
+              // 【止まっている間も絵が描く・2026-11-30 抜本対策1】部品はマウスの下の1面だけ（見えない・押せる）
+              const _常 = _cabAlwaysGPU();
+              const _観る0 = (typeof window !== 'undefined' && window.__CAB_FACE_OBS === true);
+              if (_常 && (_cabMoving || (!_観る0 && !(_pk && _pk.key && _pk.cam === _cabCamKey()))))
+                return (<g data-cab-solids="1" data-cab-solids-gpu="1" />);
               // 【ドラッグで動かしている間は直前の面のまま隠す・2026-11-28】部品を作り直さない（canvas が描く）。離したら作り直す
-              if (_cabMoving && cabSolidsSvgCacheRef.current) {
+              if (!_常 && _cabMoving && cabSolidsSvgCacheRef.current) {
                 // 向きが描いたときと同じ（拡大・移動だけ）なら、見えないまま同じ位置に置いて押せるようにする
                 //   CAB 座標: x = rx*zoom + panX + CAB_W/2 なので、描いたとき(z0,p0) → いま(z,p) は
                 //   translate(p + CAB/2) scale(z/z0) translate(-(p0 + CAB/2))
@@ -21142,7 +21622,9 @@ window.App = function App() {
               }
               // 【面の列は _cabFaceList 1か所で作る・2026-11-23 段0】
               //   canvas 版と同じ列を使う（同じ並べ方を2か所に書かない）。
-              const { allFaces, frontSign: _frontSignFromList, solidSign: _solidSign } = _cabFaceList(_drawSolids);
+              const _L常 = _常 ? _cabPickList() : null;   // 絵と同じ面の列（カメラが同じ間は使い回す）
+              const { allFaces, frontSign: _frontSignFromList, solidSign: _solidSign } = _L常 || _cabFaceList(_drawSolids);
+              const _選 = _L常 && _pk && _pk.key && _pk.cam === _L常.camKey ? (_L常.byKey.get(_pk.key) || null) : null;
               const _frontSign = _frontSignFromList;   // 裏面カリングの符号も _cabFaceList が決める
               // 【円柱の側面は1つにまとめる・2026-11-24 ユーザー指示「円柱処理やれ」】
               //   円柱は 48角形なので側面が48面ある。**1枚の path にまとめれば要素は1つ**。
@@ -21150,24 +21632,27 @@ window.App = function App() {
               //   明るさは側面の平均（横から見た円柱は左右で明暗が付くが、まずは要素を減らす）。
               //   旗 window.__CYL_AS_ONE = false で従来（48面のまま）＝陽性対照。
               // 描く・描かない・円柱の束ね方は _cabSolidsPlan 1か所（canvas と同じ）
-              const _計画 = _cabSolidsPlan(allFaces, _frontSign, _solidSign);
+              const _計画 = _L常 ? _L常.plan : _cabSolidsPlan(allFaces, _frontSign, _solidSign);
               // 【観測の口・2026-11-25 段0-c】いま描かれている面を控える（製品は読まない）。
               //   段3で WebGL にすると polygon が無くなるので、検査はこの口を読む。
               //   既定OFF（カメラを動かすたびに作るため）。検査が window.__CAB_FACE_OBS = true を立てる。
               const _観る = (typeof window !== 'undefined' && window.__CAB_FACE_OBS === true);
               const _観 = _観る ? [] : null;
-              const _要素 = allFaces.map((_it) => {
+              const _要素 = ((_常 && !_観) ? (_選 ? [_選] : []) : allFaces).map((_it) => {
                 const { face, solid, projected, area2, depth } = _it;
                 const _決 = _計画.get(_it);
                 if (!_決 || _決.飛ばす) return null;
+                const _部品にする = !_常 || _it === _選;   // 止まっている間も絵が描くときは、マウスの下の1面だけ部品にする
+                const _見えない部品 = _常 ? { opacity: 0, 'data-cab-face-proxy': '1' } : {};
+                if (_決.円柱 && !_部品にする) return null;
                 // 【円柱の側面をまとめる】上面・下面はそのまま。側面だけ明るさの段ごとに1枚にする
                 if (_決.円柱) {
                   const _d列 = _決.円柱.map(t => t.面ら.map(it => 'M' + it.projected.map(q => q.x.toFixed(1) + ',' + q.y.toFixed(1)).join('L') + 'Z').join(''));
-                  if (!_決.帯色) return (<path key={`cyl_${solid.id}`} d={_d列[0]} fill={_決.円柱[0].fill} fillOpacity={0.95}
+                  if (!_決.帯色) return (<path key={`cyl_${solid.id}`} {..._見えない部品} d={_d列[0]} fill={_決.円柱[0].fill} fillOpacity={0.95}
                     stroke="none" shapeRendering="crispEdges"
                     data-bld-face="1" data-cyl-side={solid.id}
                     style={{ pointerEvents: _面が入力を受けるか(solid) }} />);
-                  return _決.円柱.map((t, k) => (<path key={`cyl_${solid.id}_${t.明}`} d={_d列[k]} fill={t.fill} fillOpacity={0.95}
+                  return _決.円柱.map((t, k) => (<path key={`cyl_${solid.id}_${t.明}`} {..._見えない部品} d={_d列[k]} fill={t.fill} fillOpacity={0.95}
                     stroke="none" shapeRendering="crispEdges"
                     data-bld-face="1" data-cyl-side={solid.id}
                     style={{ pointerEvents: _面が入力を受けるか(solid) }} />));
@@ -21211,8 +21696,9 @@ window.App = function App() {
                 if (_観) _観.push({ solidId: solid.id, faceId: String(face.id), 建屋: solid.buildingId || null,
                   pts, depth, area2, 役: _役, 光る: _光る,
                   fill: _見2.fill, fillOpacity: _見2.fillOpacity, stroke: _見2.stroke, 滑: _見2.滑, csg: _見2.csg });
+                if (!_部品にする) return null;
                 return (
-                  <polygon key={`sf_${solid.id}_${face.id}`}
+                  <polygon key={`sf_${solid.id}_${face.id}`} {...(_常 ? { 'data-cab-face-proxy': '1', opacity: _光る ? 1 : 0 } : {})}
                     points={pts}
                     fill={_見2.fill}
                     fillOpacity={_見2.fillOpacity}
@@ -21362,9 +21848,13 @@ window.App = function App() {
                   return 勝;
                 };
               }
+              if (_常) return (<g data-cab-solids="1" data-cab-solids-gpu="1">{_要素}</g>);
               cabSolidsSvgCacheRef.current = _要素;
               cabSolidsSvgCamRef.current = _camNow();   // この面を描いたときのカメラ（見えない面に掛ける変換の基準）
               return (<g data-cab-solids="1">{_要素}</g>);
+            };
+            // 止まっている間も絵が描くときは「マウスの下の面」の店だけを読む箱で包む（乗せる面が変わっても3次元図全体は作り直さない）
+            return _cabAlwaysGPU() ? <StoreScope store={cabPickStore} render={(v) => _面の部品(v)} /> : _面の部品(null);
             })()}
             {/* 【2026-09-22】選んでいる建屋の寸法（2Dビューと同じ _bldDimLabels で作る）。
                 高さの投影は proj が「グリッドpx」で受けるので _bldZPx でメートルから直してから渡す */}

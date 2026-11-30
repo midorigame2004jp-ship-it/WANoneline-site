@@ -1607,6 +1607,32 @@ function gsiThinRing(ring, 単位m) {
   return 残.length >= 3 ? 残 : out;
 }
 
+// ══ 取り込みの途中で画面へ譲る・2026-11-30 ══
+// 【ユーザーの言葉】「建物を作るボタンを押すとパソコンが固まるほど重くなる」
+//   実測（建物約2,500件・16タイル）: 6タイルを1つの仕事で続けて処理していたので、1回で最大 0.6 秒、
+//   画面もマウスも止まっていた（1タイルの処理は最大 0.18 秒・道路の面は最大 0.11 秒）。
+// 【直し方】前に譲ってから budgetMs（既定 40ms）を超えて働いたら、いったん画面へ譲る（マウス・描画を先に通す）。
+//   譲り方は MessageChannel（setTimeout の 4ms の切り上げが無い）。scheduler.yield があればそれを使う。
+//   旗 globalThis.__GSI_IMPORT_YIELD = false で譲らない（従来＝続けて処理する）＝陽性対照。
+function gsiMakeYielder(budgetMs) {
+  const 予算 = Number.isFinite(budgetMs) ? budgetMs : 40;
+  let 前 = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+  const 今 = () => ((typeof performance !== 'undefined') ? performance.now() : Date.now());
+  const 一拍 = () => {
+    if (typeof scheduler !== 'undefined' && scheduler && typeof scheduler.yield === 'function') return scheduler.yield();
+    if (typeof MessageChannel === 'function') return new Promise((ok) => { const ch = new MessageChannel(); ch.port1.onmessage = () => ok(); ch.port2.postMessage(0); });
+    if (typeof setTimeout === 'function') return new Promise((ok) => setTimeout(ok, 0));
+    return Promise.resolve();   // 画面の無い所（検査の vm）では譲る先が無い
+  };
+  const f = async (強制) => {
+    if (typeof globalThis !== 'undefined' && globalThis.__GSI_IMPORT_YIELD === false) return false;
+    if (!強制 && 今() - 前 < 予算) return false;
+    await 一拍(); 前 = 今(); f.回数++; return true;
+  };
+  f.回数 = 0;
+  return f;
+}
+
 async function gsiFetchArrayBuffer(url) {
   try {
     const res = await fetch(gsiResolveUrl(url));
@@ -1936,6 +1962,8 @@ async function gsiLoadBuildings(bounds, opts) {
   const 層数 = {};
   const 鍵 = new Set();
   let タイル総数 = 0;
+  // 【途中で画面へ譲る・2026-11-30】1つの仕事で続けて処理しない（gsiMakeYielder の説明を見よ）
+  const 譲る = gsiMakeYielder(o.譲る予算ms);
   // 【レイヤごとにズームが違う・2026-11-24】表の「ズーム」でまとめ、ズームごとにタイルを読む。
   //   ここに `if (レイヤ名 === "road")` を書かない＝レイヤを足しても変えない（SPEC §1）。
   const _既定z = gsiVectorZoom();
@@ -1987,6 +2015,7 @@ async function gsiLoadBuildings(bounds, opts) {
         //   旗 globalThis.__GSI_ROAD_FACES = false で従来（中心線の帯＋交差点の角）＝陽性対照
         const _面にする = !!(表.縁の範囲 && 縁線.length
           && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_FACES === false));
+        await 譲る();
         for (const f of L.feats) {
           // 【型の門はレイヤの表で決める】面（3）だけでなく線（2）も受ける
           if (f.gtype !== 表.型) continue;
@@ -2154,6 +2183,7 @@ async function gsiLoadBuildings(bounds, opts) {
         // 道路の面（縁の線で囲まれた領域）。面に入った中心線の帯と、面の中の交差点の角は出さない
         let _面ら = [], _島ら = [];
         if (_面にする && !上限超過) {
+          await 譲る();   // 道路の面は1タイルで最大 0.11 秒（実測）。その前に譲る
           const F = gsiRoadFacesInTile(道路の芯, 縁線, ext, 単位m, { 分離帯 });
           for (const f of F.面) {
             const ll = f.輪.map(pt => ({ lat: gsiTileYToLat(ty + pt.y / ext, z), lng: gsiTileXToLng(tx + pt.x / ext, z) }));
@@ -2194,7 +2224,9 @@ async function gsiLoadBuildings(bounds, opts) {
           }
         }
         if (上限超過) break;
+        await 譲る();
       }
+      await 譲る();
     }
     if (o.onProgress) o.onProgress(Math.min(i + 6, タイル.length), タイル.length, items.length);
   }
@@ -2203,6 +2235,7 @@ async function gsiLoadBuildings(bounds, opts) {
   // ★既定OFF（2026-11-24）: つなぎ方がまだ正しくない。実測で25点の建物が消えた（向きの扱いの誤り）。
   //   globalThis.__GSI_STITCH = true で試せる。直してから既定ONにする。
   // 【中心線を端点でつなぐ・2026-11-24】1本の道路が複数の地物に分かれて配信されるのを1本に戻す
+  await 譲る(true);
   const _繋 = !(typeof globalThis !== 'undefined' && globalThis.__GSI_JOIN_LINES === false)
     ? gsiJoinLines(items) : { items, つないだ: 0 };
   // ★items を空にしてから自分を push しない（つながなかったとき _繋.items === items なので全部消える。
@@ -2217,5 +2250,5 @@ async function gsiLoadBuildings(bounds, opts) {
   }
   return { items: _縫.items, 穴, 範囲外, 余白, 切れ, つないだ: _縫.つないだ,
     縫いの試行: _縫.試した || 0, 縫いの理由: _縫.理由 || {}, 枠で切った: _縫.枠で切った || 0, 含まれて捨てた: _縫.含まれて捨てた || 0,
-    層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島 };
+    層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島 };
 }

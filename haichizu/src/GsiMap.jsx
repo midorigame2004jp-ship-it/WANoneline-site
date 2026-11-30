@@ -143,14 +143,18 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     if (!b) { setMsg('図面の範囲が決まっていません（先に「3次元範囲を設定」）'); return; }
     if (typeof gsiLoadBuildings !== 'function') { setMsg('ベクトルタイルの読み取りが読み込まれていません'); return; }
     if (typeof geoToGrid !== 'function') { setMsg('座標の変換が読み込まれていません'); return; }
-    setBusy(true); setMsg('建物を取り寄せています…'); set取り込み確認(null);
+    // 【進み具合を見せる・2026-11-30】busy に true を入れると表示欄が空になり、タイルの進み具合（onProgress）が
+    //   一度も見えていなかった（表示欄は busy があれば busy を出す）。busy に文字を入れる。
+    setBusy('建物を取り寄せています…'); setMsg(''); set取り込み確認(null);
+    // 【途中で画面へ譲る・2026-11-30】形の変換（緯度経度→図面・範囲で切る）も1つの仕事で続けない
+    const 譲る = (typeof gsiMakeYielder === 'function') ? gsiMakeYielder() : (async () => false);
     try {
       // 【まず全部数える・2026-11-28 ユーザー要望「読み込み対象の数が上限よりも多いという趣旨と、すべて読み込むかどうかのボタンを出す」】
       //   上限で途中止めにすると「本当は何件あるか」が分からない。読み取りは上限なしで行い（安全のため1種類 10万件で止める）、
       //   取り込む前に上限と比べて、多ければ聞く。
       const r = await gsiLoadBuildings(b, {
         上限: 100000,
-        onProgress: (i, n, c) => setMsg('タイル ' + i + '/' + n + '…（' + c + '件）'),
+        onProgress: (i, n, c) => setBusy('建物を取り寄せています　タイル ' + i + '/' + n + '…（' + c + ' 件）'),
       });
       // 【ring 以外は機械的に運ぶ・2026-11-24】
       //   以前は { key, ftCode, 種別, points } と**書き写していた**ので、gsiTiles.js が
@@ -181,7 +185,11 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
       let 切り取った = 0;
       const _建物か = (it) => !it.塗る && Array.isArray(it.ring) && it.ring.length >= 3;
       const _中の = [];
+      setBusy('形を図面に合わせています… 0/' + r.items.length);
+      let _何件目 = 0;
       for (const it of r.items) {
+        if (await 譲る()) setBusy('形を図面に合わせています… ' + _何件目 + '/' + r.items.length);
+        _何件目++;
         if (_切る && _建物か(it)) {
           const G = _グ(it.ring);
           // ★頂点が全部中でも、凹んだ範囲（L字など）では辺がくぼみを横切ることがあるので、必ず重なりを計算する
@@ -221,9 +229,18 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
         setMsg('');
         return;
       }
+      await _置く前に知らせる(items.length);
       _取り込みを仕上げる(items, 情報, null);
     } catch (e) { setMsg('取り込みに失敗: ' + (e && e.message)); }
-    finally { setBusy(false); }
+    finally { setBusy(null); }
+  };
+  // 【図に置く前に知らせを描かせる・2026-11-30】図に置く（App の importMapBuildings → 建物の部品を作る）のは
+  //   途中で譲れない1つの仕事なので、その前に「図に置いています」を画面に出しておく（描かれてから始める）。
+  const _置く前に知らせる = async (n) => {
+    setBusy('図に置いています（' + n.toLocaleString() + ' 件）…');
+    // 窓が裏に回っていると requestAnimationFrame が来ないので、0.12 秒で見切る
+    await new Promise((ok) => { let 済 = false; const 次 = () => { if (!済) { 済 = true; setTimeout(ok, 0); } };
+      requestAnimationFrame(次); setTimeout(次, 120); });
   };
   // 層の名前（知らせに出す）
   const _層の名前 = (k) => ({ building: '建物', structurea: '構造物（タンクなど）', waterarea: '水面', road: '道路' })[k] || k;
@@ -238,12 +255,15 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     for (const k of Object.keys(層ごと)) { const a = 層ごと[k].sort((p, q) => p.d - q.d); a.slice(0, 上限).forEach(e => 残す.add(e.i)); }
     return items.filter((_, i) => 残す.has(i));
   };
-  const 確認に答える = (どれ) => {
+  const 確認に答える = async (どれ) => {
     const c = 取り込み確認; if (!c) return;
     set取り込み確認(null);
     if (どれ === 'やめる') { setMsg('取り込みをやめました（読み込み対象 ' + c.合計 + ' 件）'); return; }
     const 選んだ = どれ === 'すべて' ? c.items : _上限まで(c.items, c.上限);
-    _取り込みを仕上げる(選んだ, c.情報, どれ === 'すべて' ? null : { 上限: c.上限, 落とした: c.items.length - 選んだ.length });
+    try {
+      await _置く前に知らせる(選んだ.length);
+      _取り込みを仕上げる(選んだ, c.情報, どれ === 'すべて' ? null : { 上限: c.上限, 落とした: c.items.length - 選んだ.length });
+    } finally { setBusy(null); }
   };
   // 取り込んで知らせを作る（上限の確認の後もここ1か所）
   const _取り込みを仕上げる = (items, 情報, 上限で削った) => {

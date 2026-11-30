@@ -1808,7 +1808,11 @@ function BuildingEditor({
   const beHeader = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-        <select value={selBuildingId || ''} onChange={e => setSelBuildingId(e.target.value)} style={{ ...beSelectStyle, flex: 1 }}>
+        {/* 【数が変わったら作り直す・2026-11-30】建物を数千件取り込むと、既にある選択欄の中へ選択肢を1つずつ足すことになり、
+            React が足すたびに後ろの選択肢をたどり直す（数の2乗の手間＝約2,500件で約1.5秒止まっていた・実測）。
+            数が変わったときは選択欄ごと作り直す（新しい欄の中に並べるのは1回で済む）。旗 window.__REMOUNT_BIG_LISTS = false で従来 */}
+        <select key={(typeof window !== 'undefined' && window.__REMOUNT_BIG_LISTS === false) ? 'bsel' : 'bsel' + ホストら.length}
+          value={selBuildingId || ''} onChange={e => setSelBuildingId(e.target.value)} style={{ ...beSelectStyle, flex: 1 }}>
           {ホストら.length === 0 && <option value="">形がありません</option>}
           {ホストら.map(b => <option key={b.id} value={b.id}>
             {(Array.isArray(b.ops) ? "⬡ " : "") + b.label}</option>)}
