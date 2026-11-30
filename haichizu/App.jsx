@@ -2747,8 +2747,18 @@ window.App = function App() {
   const [cabSecMode, setCabSecMode] = useState(false); // 3次元図での矢視図追加モード
   const cabSecModeRef = useRef(false); cabSecModeRef.current = cabSecMode;
   const [bldEditMode, setBldEditMode] = useState(false);
-  const [hovBldId, setHovBldId] = useState(null); // hover building ID (non-edit mode)
-  const [hovBldView, setHovBldView] = useState(null); // hover building のビューID（'plan'|'elev'|'side'|sec.id）
+  // 【建物の上にマウスを乗せただけで App 全体を作り直さない・2026-11-30 ユーザー報告「建物をたくさん配置した時。それ以降各ウインドウを動かすのもパソコン操作も重い」】
+  //   乗せている建物は App の状態だったので、マウスが建物に出入りするたびに App 全体（建物を取り込んだ図では1回 80ms〜数百ms）を作り直していた。
+  //   国土地理院の窓をつかんで平面図の上を動かすと、30歩のうち30回が作り直し（検査で数えた）。
+  //   読むのは矢視図の建物の枠の色だけなので、別の箱（hovBldStore）に置き、そこだけが読む（カメラの camStore と同じ作り）。
+  //   旗 window.__HOV_BLD_STORE=false で従来（App の状態）
+  const hovBldStoreRef = useRef(null);
+  if (!hovBldStoreRef.current) hovBldStoreRef.current = _makeStore({ id: null, view: null });
+  const hovBldStore = hovBldStoreRef.current;
+  const [hovBldIdS, setHovBldIdS] = useState(null); // 従来（旗 __HOV_BLD_STORE=false のときだけ使う）
+  const _hovStoreOn = () => !(typeof window !== 'undefined' && window.__HOV_BLD_STORE === false);
+  const setHovBldId = useCallback((v) => { if (_hovStoreOn()) hovBldStore.set({ id: v }); else setHovBldIdS(v); }, []);
+  const setHovBldView = useCallback((v) => { if (_hovStoreOn()) hovBldStore.set({ view: v }); }, []); // 乗せているビュー（今は読む所が無い）
   const [hovNodeView, setHovNodeView] = useState(null); // hover node のビューID（'plan'|'elev'|'side'|'cab'|sec.id）
   const [selectedBldView, setSelectedBldView] = useState(null); // 建屋選択したビューID（'plan'|'elev'|'side'|sec.id）
   const [bldDraw, setBldDraw] = useState(null); // { startX, startY, curX, curY } (pixel coords for rect mode)
@@ -18343,7 +18353,7 @@ window.App = function App() {
                   const pts = b.points;
                   return `M${pts[0].x},${pts[0].y}` + pts.slice(1).map(p => `L${p.x},${p.y}`).join("") + "Z";
                 }).join(" ");
-                const _isBldSel = (bldEditMode ? selectedBld : hovBldId) === bid || (!bldEditMode && selectedBld === bid);
+                
                 return <g key={bid}
                   onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('plan'); } }}
                   onMouseLeave={() => { if (!bldEditMode) { setHovBldId(null); setHovBldView(null); } }}
@@ -23827,8 +23837,9 @@ window.App = function App() {
                       <text x={4/_sz2} y={_psy - 4/_sz2} fontSize={8/_sz2} fill="#1a1a1a" fontWeight={700}>{_pl}</text>
                     </g>);
                   })()}
-                  {/* 建物 */}
-                  {(() => {
+                  {/* 建物（乗せている建物の枠の色だけ hovBldStore を読む＝乗せ替えてもここだけ作り直す） */}
+                  <StoreScope store={hovBldStore} render={({ id: _hovStoreId }) => (() => {
+                    const hovBldId = _hovStoreOn() ? _hovStoreId : hovBldIdS;
                     const _secBldG = {};
                     bldgSecs.forEach(bs => { if (!_secBldG[bs.buildingId]) _secBldG[bs.buildingId] = []; _secBldG[bs.buildingId].push(bs); });
                     return Object.entries(_secBldG).map(([bid, blocks]) => {
@@ -23861,7 +23872,7 @@ window.App = function App() {
                         </g>
                       );
                     });
-                  })()}
+                  })()} />
                   {/* 配線 */}
                   {sProjs.map(sp => {
                     const secZ = secZooms[sec.id] || 1;
