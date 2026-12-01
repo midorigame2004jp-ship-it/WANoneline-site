@@ -3043,6 +3043,8 @@ window.App = function App() {
   const [selectedBldView, setSelectedBldView] = useState(null); // 建屋選択したビューID（'plan'|'elev'|'side'|sec.id）
   const [bldDraw, setBldDraw] = useState(null); // { startX, startY, curX, curY } (pixel coords for rect mode)
   const [selectedBld, setSelectedBld] = useState(null); // building id
+  // 観測の口（製品は読まない）: 検査が「図で建物を選んだ」状態を作る（2026-12-01 建物エディタの一覧を絞った件）
+  if (typeof window !== 'undefined') window.__selectBldForCheck = (id) => setSelectedBld(id);
   // 【既定は「輪郭を描く」・2026-10-14 ユーザー裁定】
   //   「そもそも掃引がその段階でいらないんじゃないの？まず平面を作ることに集中し…」
   //   旧: 'rect'（矩形ドラッグ）＝輪郭を描くには先に〔掃引〕を押す必要があった。
@@ -18908,6 +18910,7 @@ window.App = function App() {
           /* 他の窓で選んだもの（逆方向）と📷の寄せ先。エディタは映すだけで通知しない（2026-09-11） */
           extSel={{ part: selBldPart, panelId: selectedPlacedPanelId }}
           focusReq={bldFocusReq}
+          selBld={selectedBld}
           onDeletePlacedPanel={deletePlacedPanel}
           onFocusPlacedPanel={focusPlacedPanel}
           onFocusFloorIcon={focusFloorIcon}
