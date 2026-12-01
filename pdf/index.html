@@ -15274,6 +15274,12 @@ const ocrCancel = ocrForm.querySelector('[data-ocr-cancel]');
 const ocrStatus = ocrForm.querySelector('[role=status]');
 const ocrSelect = ocrForm.querySelector('[data-ocr-select]');
 const ocrResult = ocrForm.querySelector('[data-ocr-result]');
+const ocrWholePage = document.createElement('button');
+ocrWholePage.type = 'submit';
+ocrWholePage.dataset.ocrWholePage = '';
+ocrWholePage.textContent = 'ページ全体をOCR';
+ocrWholePage.hidden = true;
+ocrStart.after(ocrWholePage);
 const ocrEditButton = document.createElement('button');
 ocrEditButton.type = 'button';
 ocrEditButton.dataset.ocrEdit = '';
@@ -15288,6 +15294,12 @@ function clearOcrRegion() {
  ocrRegion = null;
  ocrSelect.setAttribute('aria-pressed', 'false');
  ocrSelect.textContent = '範囲を囲んでOCR';
+}
+
+function useCurrentPageOcr() {
+ ocrForm.elements.scope.value = 'current';
+ ocrWaitingForPage = false;
+ clearOcrRegion();
 }
 
 ocrSelect.addEventListener('click', () => {
@@ -15396,7 +15408,8 @@ async function beginOcrRegion(automatic = false) {
 
 function syncOcrControls() {
  const context = window.PakuribatOcr?.context();
- const regionScope = ocrForm.elements.scope.value === 'region';
+ const scope = ocrForm.elements.scope.value;
+ const regionScope = scope === 'region';
  if (ocrRegion && (!regionScope || active !== 'ocr' || ocrRegion.documentId !== context?.documentId ||
      ocrRegion.page !== context.currentPage || context.draft)) {
   ocrWaitingForPage = regionScope && active === 'ocr' && !ocrPending;
@@ -15404,7 +15417,11 @@ function syncOcrControls() {
  }
  const unavailable = ocrPending || !context || context.busy || context.draft;
  ocrStart.disabled = unavailable || (regionScope && !ocrRegion?.rect);
- ocrStart.textContent = regionScope ? '範囲OCRを実行' : 'OCRを実行';
+ ocrStart.textContent = {
+  current:'ページ全体をOCR', all:'全ページをOCR', range:'指定ページをOCR', region:'範囲OCRを実行'
+ }[scope];
+ ocrWholePage.hidden = !regionScope;
+ ocrWholePage.disabled = unavailable;
  ocrSelect.disabled = unavailable;
  ocrEditButton.disabled = unavailable;
  ocrForm.querySelector('[data-ocr-note]').textContent = regionScope
@@ -15437,6 +15454,7 @@ ocrForm.addEventListener('submit', async event => {
  if (ocrPending || !context || context.busy || context.draft) return;
  try {
   const {scope, range, language, strokeMode} = ocrForm.elements;
+  if (event.submitter === ocrWholePage) useCurrentPageOcr();
   const region = scope.value === 'region' ? ocrRegion?.rect : null;
   if (scope.value === 'region' && !region) return;
   const pages = region ? [context.currentPage] : parseToolPages(scope.value, range.value, context);
@@ -15452,7 +15470,7 @@ ocrForm.addEventListener('submit', async event => {
   if (chosen?.thicken) adjustmentNotes.push('文字線を太く補正 ' + chosen.thicken + 'ページ');
   if (chosen?.thin) adjustmentNotes.push('文字線を細く補正 ' + chosen.thin + 'ページ');
   if (region) {
-   clearOcrRegion();
+   useCurrentPageOcr();
    ocrResult.querySelector('textarea').value = summary.text;
    ocrResult.hidden = false;
    const adjustment = chosen?.thicken ? '文字線を太く補正しました。' : chosen?.thin ? '文字線を細く補正しました。' : '';
@@ -15600,6 +15618,8 @@ ocrStyle.textContent = `
  width: 100%;
  margin-top: 8px;
 }
+#pkOcrForm [data-ocr-whole-page] { margin-top: 8px; }
+#pkOcrForm button[data-ocr-whole-page][hidden] { display: none; }
 #pkOcrForm [data-ocr-edit] { width: 100%; margin-top: 8px; }
 #pkOcrForm button:not(:disabled):hover {
  background: #40536b;
@@ -15657,7 +15677,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261201-image-ocr-auto-192';mb.title='UI版 20261201-image-ocr-auto-192';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261201-ocr-whole-page-193';mb.title='UI版 20261201-ocr-whole-page-193';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
