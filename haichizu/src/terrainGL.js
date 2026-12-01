@@ -418,6 +418,7 @@ function groundPaintGLUpload(G, 口, built, 版) {
   gl.bindBuffer(gl.ARRAY_BUFFER, S.buf);
   gl.bufferData(gl.ARRAY_BUFFER, built.pos, gl.STATIC_DRAW);
   S.束 = built.束; S.切り = built.切り; S.版 = 版; S.箱 = built.箱;
+  S.点検 = null; S.点検回 = 0; S.点検の数 = null;   // 形が変わったら描けたかを点検し直す（groundPaintGLVerify）
   G.送った = true;
   return true;
 }
@@ -487,6 +488,80 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   gl.disable(gl.STENCIL_TEST);
   gl.stencilMask(0xFF);
   return S.束.length;
+}
+
+// ══ GPU の塗りが正しく描けたかを点検する・2026-12-01 ══
+// 【ユーザー報告】「熊本城近辺を選んだら3次元図が全部グレーになってしまった」（画像: 図面全体が道路の灰色・建物は輪郭だけ）。
+//   手元（ヘッドレス）では再現しない。型抜き（ステンシル）を効かなくする模擬で同じ絵になる＝そのPCの GPU で
+//   型抜きが崩れると、束ごとの「覆う箱」（外接箱）がまるごと塗られ、図面全体が灰色になる。
+// 【やり方】描いた直後に1回だけ、図面の上に格子状に点を取り、
+//   CPU で「その点は塗る面の中か」を判定（面ごとに外側の輪の中・穴の外）→ 画面の位置へ写して GPU の絵の画素を読む。
+//   縁の近く（画面で数画素以内）の点は判定が割れるので使わない。
+//   「塗らない所」の大半が塗られ、かつ「塗る所」もほとんど塗られていれば崩れ（＝全部塗った）と判定する。
+//   点が足りなければ「分からない」（次のコマでもう一度）。
+// 【入力】面ら … groundPaintGLBuild と同じ（輪ら[0] が外側・残りが穴、点は {x, y, z}）／切り … 範囲の輪（null 可）
+//   写す(x, y, z) → { px, py }（canvas の画素・左上が原点）／zAt(x, y) → その場所の地面の高さ（面の z と同じ単位）
+//   箱 … 点を取る範囲 [x0, y0, x1, y1]（図面の座標）／opts.n … 格子の数（既定 12×9）・opts.縁px … 縁から離す画素（既定 4）
+// 【出力】{ 判定: '良い'|'崩れ'|'分からない', 空: 塗らない点の数, 空なのに塗った, 塗る: 塗る点の数, 塗った, 画面外 }
+function groundPaintGLVerify(G, 面ら, 切り, 写す, zAt, 箱, opts) {
+  const o = opts || {};
+  const _t0 = (typeof performance !== 'undefined') ? performance.now() : 0;
+  const out = { 判定: '分からない', 空: 0, 空なのに塗った: 0, 塗る: 0, 塗った: 0, 画面外: 0, 縁: 0 };
+  if (!G || !G.gl || !Array.isArray(面ら) || !箱) return out;
+  const gl = G.gl, W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
+  // 面ごとの外接箱（点の判定を速くする）
+  const 箱ら = 面ら.map(f => { const R = f.輪ら && f.輪ら[0]; if (!R || R.length < 3) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const p of R) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+    return [x0, y0, x1, y1]; });
+  const 中 = (R, x, y) => { let c = false; for (let i = 0, j = R.length - 1; i < R.length; j = i++) { const a = R[i], b = R[j];
+    if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
+  // 束（同じ色が続く面のまとまり＝groundPaintGLBuild と同じ分け方）ごとの外接箱。
+  //   型抜きが崩れたときに塗られるのはこの箱の中だけなので、どの箱にも入らない点は判定に使わない
+  const 束の箱 = [];
+  for (let i = 0; i < 面ら.length;) { let j = i; const B = [Infinity, Infinity, -Infinity, -Infinity];
+    while (j < 面ら.length && 面ら[j].色 === 面ら[i].色) { const b = 箱ら[j]; if (b) { B[0] = Math.min(B[0], b[0]); B[1] = Math.min(B[1], b[1]); B[2] = Math.max(B[2], b[2]); B[3] = Math.max(B[3], b[3]); } j++; }
+    if (Number.isFinite(B[0])) 束の箱.push(B); i = j; }
+  const 箱の中 = (x, y) => 束の箱.some(B => x >= B[0] && x <= B[2] && y >= B[1] && y <= B[3]);
+  // 点から輪の辺までの最短距離（図面の座標）
+  const 辺まで = (R, x, y) => { let m = Infinity; for (let i = 0, j = R.length - 1; i < R.length; j = i++) { const a = R[j], b = R[i];
+    const ex = b.x - a.x, ey = b.y - a.y, L2 = ex * ex + ey * ey; let t = L2 ? ((x - a.x) * ex + (y - a.y) * ey) / L2 : 0; t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(a.x + ex * t - x, a.y + ey * t - y); if (d < m) m = d; } return m; };
+  const nx = o.nx || 12, ny = o.ny || 9, 縁px = o.縁px || 4;
+  const 画素 = new Uint8Array(4);
+  for (let iy = 0; iy < ny; iy++) for (let ix = 0; ix < nx; ix++) {
+    const x = 箱[0] + (箱[2] - 箱[0]) * (ix + 0.5) / nx, y = 箱[1] + (箱[3] - 箱[1]) * (iy + 0.5) / ny;
+    if (切り && !中(切り, x, y)) continue;
+    if (!箱の中(x, y)) { out.箱の外 = (out.箱の外 || 0) + 1; continue; }
+    const z = zAt(x, y);
+    const p = 写す(x, y, z), q = 写す(x + 1, y, z), r = 写す(x, y + 1, z);
+    if (!p || !Number.isFinite(p.px) || !Number.isFinite(p.py)) continue;
+    const px = Math.round(p.px), py = Math.round(p.py);
+    if (px < 縁px || py < 縁px || px >= W - 縁px || py >= H - 縁px) { out.画面外++; continue; }
+    // 図面の 1 単位が画面で何画素か（縁から離す距離を図面の座標へ直す）
+    const 画素毎 = Math.max(1e-6, Math.min(Math.hypot(q.px - p.px, q.py - p.py), Math.hypot(r.px - p.px, r.py - p.py)) || 1e-6);
+    const 余白 = 縁px / 画素毎;
+    if (切り && 辺まで(切り, x, y) < 余白) { out.縁++; continue; }
+    let 塗る = false, 近い = false;
+    for (let k = 0; k < 面ら.length && !近い; k++) {
+      const B = 箱ら[k]; if (!B || x < B[0] - 余白 || x > B[2] + 余白 || y < B[1] - 余白 || y > B[3] + 余白) continue;
+      const Rs = 面ら[k].輪ら;
+      for (const R of Rs) if (R && R.length >= 3 && 辺まで(R, x, y) < 余白) { 近い = true; break; }
+      if (近い) break;
+      if (中(Rs[0], x, y) && !Rs.slice(1).some(Q => Q && Q.length >= 3 && 中(Q, x, y))) 塗る = true;
+    }
+    if (近い) { out.縁++; continue; }
+    const _r0 = performance.now(); gl.readPixels(px, H - 1 - py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, 画素); out.読みms = (out.読みms || 0) + performance.now() - _r0;
+    const 塗った = 画素[3] > 0;
+    if (塗る) { out.塗る++; if (塗った) out.塗った++; } else { out.空++; if (塗った) out.空なのに塗った++; }
+  }
+  const 最少 = o.最少 || 12;
+  if (out.空 >= 最少) {
+    const 空率 = out.空なのに塗った / out.空, 塗率 = out.塗る ? out.塗った / out.塗る : 1;
+    out.判定 = (空率 >= 0.6 && 塗率 >= 0.8) ? '崩れ' : '良い';
+    out.空率 = +空率.toFixed(2); out.塗率 = +塗率.toFixed(2);
+  }
+  if (typeof performance !== 'undefined') out.ms = +(performance.now() - _t0).toFixed(1);
+  return out;
 }
 
 function groundPaintGLClear(G) {

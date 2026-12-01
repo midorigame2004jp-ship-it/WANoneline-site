@@ -1638,6 +1638,18 @@ const GSI_IMPORT_LAYERS = {
                 型: 2, ズーム: 16, 名: '水部の構造物（線）', 既定幅m: 1.5, 色: '#5B6472', 塗る: true, 旗: '__GSI_WATER_STRUCT', 分類: '水部の構造物（線）' },
   wstructurea: { ft: { 5401: 'ダム（面）', 5411: '桟橋（面）' },
                 型: 3, ズーム: 16, 名: '水部の構造物（面）', 色: '#A8A29E', 塗る: true, 枠で切る: true, 旗: '__GSI_WATER_STRUCT', 分類: '水部の構造物（面）' },
+  // 【道路の縁（道路縁の線）を描く・2026-12-01 ユーザー指摘「この縁取りみたいな機能も受けるなら道路にも縁取りできるべきじゃないのか」】
+  //   水面の縁に見えているのは地理院の「水際の線」（データの線）。道路にも同じく **22xx＝道路縁**（道路の両側の線）が road レイヤに入っている
+  //   （これまでは道路の幅を測る物差し・道路の面の辺にだけ使い、図には描いていなかった）。
+  //   種類の名前は標準地図スタイル（std.json）の「道路／通常部・庭園路 ／ 通常部・橋・高架」で確認した（2026-12-01）:
+  //     2201・2204・2241・2244＝道路縁（通常部）／2203・2243＝道路縁（橋・高架）／2221・2224・2251＝庭園路の縁／2223＝庭園路の縁（橋・高架）。
+  //     24xx（トンネル内の道路の線・分離帯）は地上に見えないので取らない。
+  //   元: 'road' ＝読むタイルのレイヤは道路と同じ（1つのレイヤから表の2行が取る。下の取り込みのループが 元 を見る）。
+  //   幅は表示用（データに幅は無い）。旗 globalThis.__GSI_ROAD_EDGES = false で取らない（従来）。
+  roadedge:   { 元: 'road', ft: { 2201: '道路の縁', 2204: '道路の縁', 2241: '道路の縁', 2244: '道路の縁',
+                                  2203: '道路の縁（橋・高架）', 2243: '道路の縁（橋・高架）',
+                                  2221: '庭園路の縁', 2224: '庭園路の縁', 2251: '庭園路の縁', 2223: '庭園路の縁（橋・高架）' },
+                型: 2, ズーム: 16, 名: '道路の縁', 既定幅m: 0.5, 色: '#5F6672', 塗る: true, 旗: '__GSI_ROAD_EDGES', 分類: '道路の縁' },
   // 道路は線。幅は rnkWidth（無ければ既定）。高さは薄い板。色は灰色
   // 【中心線だけ取り込む・2026-11-27 ユーザー報告「なぜ幅を3つに分割するのか」】
   //   road レイヤには **27xx＝道路中心線**（区分 rdCtg・幅員 rnkWidth を持つ）のほかに
@@ -1677,6 +1689,7 @@ const GSI_GROUND_KINDS = [
   { 分類: '海岸線' },
   { 分類: '水部の構造物（線）' },
   { 分類: '道路' },
+  { 分類: '道路の縁' },   // 道路の上に描く（2026-12-01）。最後に足す＝前に保存した「隠す」の印の番号はずれない
 ];
 // 地面に塗る物の分類（取り込みの表の 分類。文字なら層ごと・表なら ftCode ごと）。分からなければ null
 //   層は item.layer（無ければ key の先頭＝取り込みの key は「層の名前:…」。2026-11-30 より前に保存した図の道路・水面もこれで分かる）
@@ -2268,6 +2281,7 @@ async function gsiLoadBuildings(bounds, opts) {
   const items = []; let 穴 = 0, 範囲外 = 0, 余白 = 0, 切れ = 0, 上限超過 = false;
   let 範囲外の種類 = 0;   // ft範囲の外で取らなかった地物（道路の縁の線など）
   let 交差点の角 = 0;
+  let 短すぎる線 = 0;   // 長さ0の切れ端として落とした線の数（2026-12-01）
   let 道路の面 = 0, 面に置き換えた線 = 0, 道路の島 = 0, 水面の島 = 0;   // 縁の線から作った道路の面の数・面に置き換えた中心線の数     // 道路縁の線から角の形を取った交差点の数
   // 【上限はレイヤごと・2026-11-24】建物と道路で枠を分ける。混ぜると道路が枠を食って建物が途中で止まる
   //   opts.上限（数）を渡せば全レイヤ共通でそれを使う（Infinity で止めない）。渡さなければ従来（表の上限か GSI_IMPORT_MAX）
@@ -2280,6 +2294,14 @@ async function gsiLoadBuildings(bounds, opts) {
   // 【レイヤごとにズームが違う・2026-11-24】表の「ズーム」でまとめ、ズームごとにタイルを読む。
   //   ここに `if (レイヤ名 === "road")` を書かない＝レイヤを足しても変えない（SPEC §1）。
   const _既定z = gsiVectorZoom();
+  // タイルのレイヤ名 → それを読む表の行（元 を持つ行は元のレイヤから読む・2026-12-01）
+  const _元から = new Map();
+  for (const k of Object.keys(GSI_IMPORT_LAYERS)) { const 元 = GSI_IMPORT_LAYERS[k].元 || k;
+    if (!_元から.has(元)) _元から.set(元, []); _元から.get(元).push(k); }
+  const _別の行が取る = (元, 自分, c) => (_元から.get(元) || []).some(k => {
+    if (k === 自分) return false; const t = GSI_IMPORT_LAYERS[k];
+    if (t.旗 && typeof globalThis !== 'undefined' && globalThis[t.旗] === false) return false;
+    return !!(t.ft && t.ft[c]); });
   const _ズーム列 = [...new Set(Object.values(GSI_IMPORT_LAYERS).map(v => v.ズーム || _既定z))];
   for (const z of _ズーム列) {
   const _対象 = new Set(Object.keys(GSI_IMPORT_LAYERS)
@@ -2306,7 +2328,10 @@ async function gsiLoadBuildings(bounds, opts) {
       const tx = 組[k][0], ty = 組[k][1];
       const 緯 = gsiTileYToLat(ty + 0.5, z);
       const タイル幅m = 40075016.686 * Math.cos(緯 * Math.PI / 180) / Math.pow(2, z);
-      for (const L of gsiDecodeVectorTile(buf)) {
+      // 【1つのレイヤから表の複数行が取る・2026-12-01】道路の縁（roadedge）は道路（road）と同じレイヤ。
+      //   L は表の行の名前に読み替えた見方（地物は同じ物を使う）＝下の key・layer・上限の数は表の行ごとになる。
+      for (const L0 of gsiDecodeVectorTile(buf)) { for (const _名 of (_元から.get(L0.name) || [])) {
+        const L = _名 === L0.name ? L0 : Object.assign({}, L0, { name: _名 });
         const 表 = GSI_IMPORT_LAYERS[L.name]; if (!表 || !_対象.has(L.name)) continue;
         // 旗を持つレイヤは false で止める（レイヤが増えても ここに if を足さない）
         if (表.旗 && typeof globalThis !== 'undefined' && globalThis[表.旗] === false) continue;
@@ -2345,7 +2370,11 @@ async function gsiLoadBuildings(bounds, opts) {
           //   （道路は中心線 27xx だけ。縁の線 22xx・構成線 24xx を帯にしない）。旗が false なら絞らない。
           if (表.ft範囲 && !(表.ft範囲の旗 && typeof globalThis !== 'undefined' && globalThis[表.ft範囲の旗] === false)) {
             const _c = Number(f.props && f.props.ftCode);
-            if (!(_c >= 表.ft範囲[0] && _c <= 表.ft範囲[1])) { 範囲外の種類++; continue; }
+            if (!(_c >= 表.ft範囲[0] && _c <= 表.ft範囲[1])) {
+              // 同じレイヤを読む別の行（道路の縁）が取る物は「取り込んでいない」に数えない（2026-12-01）
+              if (!_別の行が取る(L0.name, L.name, _c)) 範囲外の種類++;
+              continue;
+            }
           }
           // 種別名: ft の表があればそれで絞る（無い ftCode は捨てる）。
           //   表が null のレイヤ（道路）は ftCode で絞らず、区分（rdCtg）があれば名前に添える。
@@ -2367,6 +2396,13 @@ async function gsiLoadBuildings(bounds, opts) {
                 // 間引きは幅の 0.6 倍（描く側が地面の格子で刻み直すので、ここは粗くてよい）
                 const 細 = gsiThinLine(片, 単位m, Math.max(GSI_MIN_EDGE_M, _幅m * 0.6));
                 if (細.length < 2) continue;
+                // 【長さ0の切れ端は落とす・2026-12-01】タイルの枠で切ると、枠にかすっただけの線が長さ0（2点が同じ位置）の切れ端になる。
+                //   帯にできず平面図・3次元図のどちらにも描けない（実測: 道路の縁 171本のうち1本）。辺の最短（GSI_MIN_EDGE_M）より短い線は取らない。
+                //   旗 globalThis.__GSI_DROP_ZERO_LINES = false で従来（取る）
+                if (!(typeof globalThis !== 'undefined' && globalThis.__GSI_DROP_ZERO_LINES === false)) {
+                  let _長 = 0; for (let q = 1; q < 細.length; q++) _長 += Math.hypot(細[q].x - 細[q - 1].x, 細[q].y - 細[q - 1].y);
+                  if (_長 * 単位m < GSI_MIN_EDGE_M) { 短すぎる線 = (短すぎる線 || 0) + 1; continue; }
+                }
                 // 【実際の幅を縁の線から測る・2026-11-27】測れなければ幅員区分の幅（従来）。
                 //   上限＝区分の上限の半分＋1.5m（隣の道路の縁を拾わない）。端の余白＝上限（交差点で横道の縁まで伸びない）。
                 const _上m = ((表.区分の上限m && 表.区分の上限m[_rw] != null) ? 表.区分の上限m[_rw]
@@ -2548,6 +2584,8 @@ async function gsiLoadBuildings(bounds, opts) {
         if (上限超過) break;
         await 譲る();
       }
+        if (上限超過) break;
+      }
       await 譲る();
     }
     if (o.onProgress) o.onProgress(Math.min(i + 6, タイル.length), タイル.length, items.length);
@@ -2572,5 +2610,5 @@ async function gsiLoadBuildings(bounds, opts) {
   }
   return { items: _縫.items, 穴, 範囲外, 余白, 切れ, つないだ: _縫.つないだ,
     縫いの試行: _縫.試した || 0, 縫いの理由: _縫.理由 || {}, 枠で切った: _縫.枠で切った || 0, 含まれて捨てた: _縫.含まれて捨てた || 0,
-    層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島 };
+    層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島, 短すぎる線 };
 }

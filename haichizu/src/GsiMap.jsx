@@ -293,7 +293,10 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
         + ' 本ぶん）。縁の線で閉じない道路だけ中心線の帯です');
       if (r.交差点の角) 行.push('交差点の角 ' + r.交差点の角 + ' か所は道路の縁の線から隅切りの形を取りました');
       if (r.道路の島 || r.水面の島) 行.push('島 ' + ((r.道路の島 || 0) + (r.水面の島 || 0)) + ' か所（道路の中 ' + (r.道路の島 || 0) + '・水面の中 ' + (r.水面の島 || 0) + '）は塗らずに抜きました');
-      if (r.範囲外の種類 && !r.道路の面) 行.push('道路の縁の線など ' + r.範囲外の種類 + ' 本は取り込んでいません（道路は中心線だけを帯にします）');
+      // 【道路の縁は「道路の縁」として取り込む・2026-12-01】旗 __GSI_ROAD_EDGES=false（取らない）なら従来の言い方
+      if (r.範囲外の種類 && !r.道路の面) 行.push(((typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_EDGES === false)
+        ? '道路の縁の線など ' + r.範囲外の種類 + ' 本は取り込んでいません（道路は中心線だけを帯にします）'
+        : 'トンネル内の道路の線・分離帯など ' + r.範囲外の種類 + ' 本は取り込んでいません（地上に見えない線です）'));
       if (r.切れ) 行.push('タイルの境目で切れた形 ' + r.切れ + ' 件（端がまっすぐに見えます）');
       if (res && res.交差) 行.push('形が自分と交わっていた ' + res.交差 + ' 件は落としました');
       if (r.上限超過) 行.push('読み取りの安全上限（1種類 10万件）に達したので途中で止めました（範囲を狭めてください）');
@@ -307,7 +310,10 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
       // 道路は幅員**区分**からの推定（実幅員は配信されていない）。ずれる幅を数で言う
       // 【幅の出所を分けて言う・2026-11-27】道路の縁の線から実際の幅を測れた道路と、測れず幅員区分の幅を使った道路
       const _実測 = items.filter(it => it.srcAdd && it.srcAdd.幅の出所 === '道路の縁の線から実測').length;
-      const _幅推定 = items.filter(it => it.srcAdd && it.srcAdd.幅m && it.srcAdd.幅の出所 !== '道路の縁の線から実測').length;
+      // 幅員区分（幅の表）を持つ層だけ数える（2026-12-01: 水際の線・道路の縁などは幅が表示用の決め打ちなので「推定」に入れない。
+      //   2026-11-30 に水の線を足したときから、それらまで「縁の線が無いので推定」に数えていた）
+      const _幅の表あり = (it) => !!(typeof GSI_IMPORT_LAYERS !== 'undefined' && GSI_IMPORT_LAYERS[it.layer] && GSI_IMPORT_LAYERS[it.layer].幅の表);
+      const _幅推定 = items.filter(it => it.srcAdd && it.srcAdd.幅m && it.srcAdd.幅の出所 !== '道路の縁の線から実測' && _幅の表あり(it)).length;
       if (_実測) 行.push('道路 ' + _実測 + ' 件は道路の縁の線から実際の幅を測りました');
       if (_幅推定) 行.push('道路 ' + _幅推定 + ' 件は縁の線が無いので幅員区分からの推定です（区分の幅は最大 13m 幅なので±数mずれます）');
       行.push('出典: 国土地理院ベクトルタイル提供実験');

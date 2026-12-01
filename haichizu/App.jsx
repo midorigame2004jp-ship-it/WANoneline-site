@@ -1421,6 +1421,8 @@ window.App = function App() {
   // 【道路・水面の塗りも WebGL（型抜き）で描く・2026-11-30】canvas は地面と別にする（合成を今までと同じ「地面の上に 0.7 で重ねる」にするため）
   const groundPaintGLCanvasRef = useRef(null);
   const groundPaintGLRef = useRef(null);
+  // GPU の塗りが崩れて canvas 2D に切り替えたか（3次元図の左下に出す・2026-12-01 熊本城の「全部グレー」）
+  const [paintGLFallback, setPaintGLFallback] = useState(null);
   const groundDrapeRef = useRef(null);      // 起伏に乗せた塗る面（道路・水面）の控え。地面・塗る面・細かさが変わったときだけ作り直す
   const groundDrapeFineRef = useRef(null);  // 同じ控えの「止まっているときの細かい地形」用（粗い方と行き来しても作り直さない・2026-11-30）
   const cabMovingNowRef = useRef(false);    // 3次元図をいま動かしているか（_useCabMoving が控える。止まっているときだけ細かい地形を描く）
@@ -10909,14 +10911,35 @@ window.App = function App() {
             groundPaintGLDraw(PG, 口, _Mp, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
               { 縁: !_旗('__GROUND_AREA_SEAM_STROKE'),   // 継ぎ目隠しの縁取りは canvas 2D と同じ旗
                 切りなし: typeof window !== 'undefined' && window.__GROUND_PAINT_GL_NO_CLIP === true });   // 検査の陽性対照だけが立てる
-            if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length } : null; };
+            // 【描けたかを点検する・2026-12-01 ユーザー報告「熊本城近辺を選んだら3次元図が全部グレーになってしまった」】
+            //   そのPCの GPU で型抜きが崩れると、束の外接箱がまるごと塗られて図面全体が灰色になる（手元では型抜きを止める模擬で同じ絵）。
+            //   形を送り直したあと1回だけ、図面の格子の点で「塗らない所が塗られていないか」を読み返し、崩れていたら
+            //   GPU の塗りをやめて canvas 2D（以前の描き方）で描く。判定は terrainGL.js の groundPaintGLVerify 1か所。
+            //   点が足りない（図面がほとんど画面の外など）ときは次のコマでもう一度（10回まで）。
+            //   旗 window.__GROUND_PAINT_GL_VERIFY = false で点検しない（従来）
+            if (!_旗('__GROUND_PAINT_GL_VERIFY') && typeof groundPaintGLVerify === 'function' && S.点検 !== '良い' && (S.点検回 || 0) < 10) {
+              const _sc = Math.min(b.cw / CAB_W, b.ch / CAB_H), _ox = (b.cw - CAB_W * _sc) / 2, _oy = (b.ch - CAB_H * _sc) / 2;
+              const _倍 = PG.gl.drawingBufferWidth / Math.max(1, b.cw);
+              const _写す = (x, y, z) => { const q = _Pp(x, y, z * _塗りの高さ倍); return { px: (_ox + q.x * _sc) * _倍, py: (_oy + q.y * _sc) * _倍 }; };
+              const _zAt = (x, y) => (typeof terrainZAt === 'function') ? terrainZAt(terrainDraw, TW, TH, x, y, terrainExag, _terrainMToPx(), _div) : 0;
+              const V = groundPaintGLVerify(PG, 乗.面ら, 乗.切り, _写す, _zAt, [0, 0, TW, TH]);
+              S.点検回 = (S.点検回 || 0) + 1; S.点検 = V.判定; S.点検の数 = V;
+              if (V.判定 === '崩れ') {
+                if (typeof groundPaintGLClear === 'function') groundPaintGLClear(PG);
+                const _e = new Error('GPU の型抜きが崩れた（塗らない所 ' + V.空 + ' 点のうち ' + V.空なのに塗った + ' 点が塗られた）ので canvas 2D で描く');
+                _e.点検 = V;
+                throw _e;
+              }
+            }
+            if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length, 点検: T2.点検の数 } : null; };
             _塗りGL描いた = true;
             for (const f of 乗.面ら) 穴数 += f.穴;
             塗数 = 乗.面ら.length;
             _塗りGL観測 = { 口, 束: S.束.length, 三角形: S.三角形, 作った時間ms: S.作った時間ms, 送った: !!PG.送った };
           }
         } catch (e) {
-          groundPaintGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) };
+          groundPaintGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120), 点検: (e && e.点検) || null };
+          if (e && e.点検) setPaintGLFallback(String(e.message).slice(0, 120));
           _塗りGL描いた = false; 塗数 = 0; 穴数 = 0;
         }
       }
@@ -10968,6 +10991,8 @@ window.App = function App() {
         塗りは細かい地形に乗せた: !!_塗りの細かさ,
         塗りGL: _塗りGL描いた, 塗りGL詳細: _塗りGL観測,
         塗りGL失敗: (groundPaintGLRef.current && groundPaintGLRef.current.失敗) || null,
+        塗りGL点検: (groundPaintGLRef.current && (groundPaintGLRef.current.点検
+          || (groundPaintGLRef.current.口 && Object.values(groundPaintGLRef.current.口).map(T2 => T2 && T2.点検の数).find(Boolean)))) || null,
         細かい塗りを作った時間ms: groundDrapeFineRef.current ? groundDrapeFineRef.current.ms : null,
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
@@ -21419,6 +21444,9 @@ window.App = function App() {
             右クリック=ルート選択 / ✏作図=直交スナップ連続作図
             {terrain && <span style={{ marginLeft: 8, color: "#16A34A" }}>
               地形: {terrain.minElevation.toFixed(1)}m〜{terrain.maxElevation.toFixed(1)}m
+            </span>}
+            {paintGLFallback && <span data-paint-gl-fallback="1" title={paintGLFallback} style={{ marginLeft: 8, color: "#B45309" }}>
+              道路・水面の塗り: 以前の描き方（GPU の型抜きが崩れたため）
             </span>}
           </div>
           <svg viewBox={`0 0 ${CAB_W} ${CAB_H}`} preserveAspectRatio="xMidYMid meet" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
