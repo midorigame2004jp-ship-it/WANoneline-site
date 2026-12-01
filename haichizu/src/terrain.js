@@ -474,6 +474,31 @@ function terrainColor(t) {
   return `rgb(${Math.round(220 - s * 20)},${Math.round(100 - s * 30)},${Math.round(30 + s * 20)})`;
 }
 
+// 細かい地形の升（nc×nr 点の間の (nc-1)×(nr-1) 升）のうち、真ん中が形の中にある升を行ごとの区間で返す（形が無ければ全部）。
+//   行 j の区間は [[i0, i1], …]（両端を含む）。terrainFineMesh・terrainFineChunks・terrainFineShadeTex が同じ決め方を使う（3つで食い違わない）
+function _fineRowSpans(nc, nr, 升W, 升H, 形) {
+  let 面 = 0;
+  const 区間 = new Array(Math.max(0, nr - 1));
+  for (let j = 0; j < nr - 1; j++) {
+    if (!形) { 区間[j] = [[0, nc - 2]]; 面 += nc - 1; continue; }
+    const yc = (j + 0.5) * 升H;
+    const xs = [];
+    for (let a = 0, b = 形.length - 1; a < 形.length; b = a++) {
+      const P = 形[a], Q = 形[b];
+      if ((P.y > yc) !== (Q.y > yc)) xs.push(P.x + (yc - P.y) * (Q.x - P.x) / (Q.y - P.y));
+    }
+    xs.sort((u, w) => u - w);
+    const R = [];
+    for (let q = 0; q + 1 < xs.length; q += 2) {
+      // 升の真ん中 (i+0.5)*升W が [xs[q], xs[q+1]] の中にある i
+      const i0 = Math.max(0, Math.ceil(xs[q] / 升W - 0.5)), i1 = Math.min(nc - 2, Math.floor(xs[q + 1] / 升W - 0.5));
+      if (i1 >= i0) { R.push([i0, i1]); 面 += i1 - i0 + 1; }
+    }
+    区間[j] = R;
+  }
+  return { 区間, 面 };
+}
+
 // ══ 止まっているときの細かい地形・2026-11-30 ユーザー指示「止まっているときは範囲によらず5mで描き、動かしている間は今の粗さで描く」══
 // 【なぜ別に作るか】terrainToMesh は面ごとに入れ物（JS のオブジェクト）を作る。範囲によらず5mにすると数百万面になり持てない。
 //   ここでは頂点を共有した数値の列（位置・明るさ・高さの割合）と三角形の番号だけを作る（GPU に送る形そのまま）。
@@ -521,28 +546,11 @@ function terrainFineMesh(terrain, worldW, worldH, exaggeration = 1, mToPx = 1, o
       明[k] = Math.max(0, Math.min(1, 0.5 + (v - 平) / (2 * 幅)));
     }
   }
-  // 三角形の番号。形が四角でなければ、行ごとに「升の真ん中の高さの横線」と形の辺の交わりから内側の区間を出す
+  // 三角形の番号。形が四角でなければ、行ごとに「升の真ん中の高さの横線」と形の辺の交わりから内側の区間を出す（_fineRowSpans）
   const 形 = Array.isArray(opts.形) && opts.形.length >= 3 ? opts.形 : null;
-  const 升W = cellW * st, 升H = cellH * st;
-  let 面 = 0;
-  const 区間 = new Array(nr - 1);
-  for (let j = 0; j < nr - 1; j++) {
-    if (!形) { 区間[j] = [[0, nc - 2]]; 面 += nc - 1; continue; }
-    const yc = (j + 0.5) * 升H;
-    const xs = [];
-    for (let a = 0, b = 形.length - 1; a < 形.length; b = a++) {
-      const P = 形[a], Q = 形[b];
-      if ((P.y > yc) !== (Q.y > yc)) xs.push(P.x + (yc - P.y) * (Q.x - P.x) / (Q.y - P.y));
-    }
-    xs.sort((u, w) => u - w);
-    const R = [];
-    for (let q = 0; q + 1 < xs.length; q += 2) {
-      // 升の真ん中 (i+0.5)*升W が [xs[q], xs[q+1]] の中にある i
-      const i0 = Math.max(0, Math.ceil(xs[q] / 升W - 0.5)), i1 = Math.min(nc - 2, Math.floor(xs[q + 1] / 升W - 0.5));
-      if (i1 >= i0) { R.push([i0, i1]); 面 += i1 - i0 + 1; }
-    }
-    区間[j] = R;
-  }
+  const { 区間, 面 } = _fineRowSpans(nc, nr, cellW * st, cellH * st, 形);
+  // opts.番号なし … 三角形の番号を作らない（呼ぶ側が terrainFineChunks で段ごとの番号を作るとき。同じ大きさの番号を2つ持たない）
+  if (opts.番号なし) return { pos, 明, t: tA, idx: null, nc, nr, step: st, z範囲: [Number.isFinite(zlo) ? zlo : 0, Number.isFinite(zhi) ? zhi : 0], 頂点: n, 面 };
   const idx = new Uint32Array(面 * 6);
   let o = 0;
   for (let j = 0; j < nr - 1; j++) for (const [i0, i1] of 区間[j]) for (let i = i0; i <= i1; i++) {
@@ -552,5 +560,264 @@ function terrainFineMesh(terrain, worldW, worldH, exaggeration = 1, mToPx = 1, o
     idx[o++] = a; idx[o++] = c2; idx[o++] = d;
   }
   return { pos, 明, t: tA, idx, nc, nr, step: st, z範囲: [Number.isFinite(zlo) ? zlo : 0, Number.isFinite(zhi) ? zhi : 0], 頂点: n, 面 };
+}
+
+// ══ 細かい地形を「画面で見分けられる細かさ」で描くための番号・2026-12-01 ユーザー指示「回転してないときの画質でかつ重くならないようにしろ」══
+// 【なぜ】3次元図は平行投影なので、地面の1マスは画面のどこでも同じ大きさに写る。範囲全体を見ているとき 5m のマスは画面で1画素より小さく、
+//   全部の点を描いても見た目は変わらないのに GPU の仕事だけ増える（広い範囲で 157万点）。
+// 【作り】頂点は細かい地形のまま（GPU に置いたまま）。三角形の番号だけを「s 点おき」で作る（s = 1, 2, 4, …）。
+//   さらに範囲を 64×64 マスの塊に分け、塊ごとに番号の位置と外接箱を持つ（画面の外の塊は描かない）。
+//   どの塊も同じ s で描くので、塊の境目に隙間はできない（細かさの違う塊が隣り合わない）。
+//   形（範囲の形）の内外は terrainFineMesh と同じ決め方（升の真ん中の高さの横線と形の辺の交わり）。s=1 なら terrainFineMesh の番号と同じ三角形になる。
+// 戻り: { idx: Uint32Array（詰めた並びの番号）, 塊: [{ s0, n, 箱: [x0,y0,z0,x1,y1,z1] }], s, 面, src: Uint32Array（詰めた並び → 元の番号） }
+// opts.覆う … 細かい升（真ん中が形の中）を1つでも含む粗い升を全部入れる（形の縁は描く側が細かい升ごとに切る＝terrainFineShadeTex の印。
+//   陰影を画像で描くときに使う。粗い升の真ん中だけで決めると、縁で細かい升が描けずに欠ける）
+function terrainFineChunks(M, 形, s, CH, opts) {
+  if (!M || !M.pos || !(M.nc >= 2) || !(M.nr >= 2)) return null;
+  const nc = M.nc, nr = M.nr, P = M.pos;
+  s = Math.max(1, Math.round(s || 1));
+  const 塊の辺 = Math.max(1, Math.round(CH || 64));
+  const 升W = P[3] - P[0], 升H = P[nc * 3 + 1] - P[1];
+  const NC = Math.ceil((nc - 1) / s), NR = Math.ceil((nr - 1) / s);
+  const 列0 = (I) => I * s, 列1 = (I) => Math.min(I * s + s, nc - 1);
+  const 行0 = (J) => J * s, 行1 = (J) => Math.min(J * s + s, nr - 1);
+  const 形あり = Array.isArray(形) && 形.length >= 3;
+  const 区間 = new Array(NR);
+  let 面 = 0;
+  const 覆う = !!(opts && opts.覆う) && 形あり && s > 1;
+  const 細区間 = 覆う ? _fineRowSpans(nc, nr, 升W, 升H, 形).区間 : null;
+  const 印I = 覆う ? new Uint8Array(NC) : null;
+  for (let J = 0; J < NR; J++) {
+    if (!形あり) { 区間[J] = [[0, NC - 1]]; 面 += NC; continue; }
+    if (覆う) {
+      印I.fill(0);
+      for (let j = 行0(J); j < 行1(J); j++) for (const [i0, i1] of 細区間[j]) for (let I = Math.floor(i0 / s), I1 = Math.min(NC - 1, Math.floor(i1 / s)); I <= I1; I++) 印I[I] = 1;
+      const R = [];
+      for (let I = 0; I < NC; I++) if (印I[I]) { let I1 = I; while (I1 + 1 < NC && 印I[I1 + 1]) I1++; R.push([I, I1]); 面 += I1 - I + 1; I = I1; }
+      区間[J] = R; continue;
+    }
+    const yc = (行0(J) + 行1(J)) / 2 * 升H;
+    const xs = [];
+    for (let a = 0, b = 形.length - 1; a < 形.length; b = a++) {
+      const A = 形[a], B = 形[b];
+      if ((A.y > yc) !== (B.y > yc)) xs.push(A.x + (yc - A.y) * (B.x - A.x) / (B.y - A.y));
+    }
+    xs.sort((u, w) => u - w);
+    const R = [];
+    for (let q = 0; q + 1 < xs.length; q += 2) {
+      // 升の真ん中 (列0+列1)/2 × 升W が [xs[q], xs[q+1]] の中にある I（s=1 なら terrainFineMesh と同じ式）
+      let I0 = Math.max(0, Math.ceil((xs[q] / 升W - s / 2) / s)), I1 = Math.min(NC - 1, Math.floor((xs[q + 1] / 升W - s / 2) / s));
+      // 端の升は幅が狭いことがあるので、真ん中で確かめ直す
+      while (I0 <= I1 && (列0(I0) + 列1(I0)) / 2 * 升W < xs[q]) I0++;
+      while (I1 >= I0 && (列0(I1) + 列1(I1)) / 2 * 升W > xs[q + 1]) I1--;
+      if (I1 >= I0) { R.push([I0, I1]); 面 += I1 - I0 + 1; }
+    }
+    区間[J] = R;
+  }
+  const 塊 = [];
+  const cs = Math.max(1, Math.round(塊の辺 / s));
+  // opts.裾 … 塊の縁（範囲の外周でない所）に、下へ垂らす帯（裾）を足す。塊ごとに違う段で描くと塊の境目で高さがずれて隙間が開くので、
+  //   隙間を裾で隠す（地形の描き方の定石）。裾の点は元の点と同じ位置で、裾印 が 1（描く側が下へずらす）
+  const 裾 = !!(opts && opts.裾);
+  const 塊の数 = Math.ceil(NR / cs) * Math.ceil(NC / cs);
+  const idx = new Uint32Array(面 * 6 + (裾 ? 塊の数 * 4 * cs * 6 : 0));
+  let o = 0;
+  // 【塊ごとに頂点を並べ直す（詰める）】番号が飛び飛びの頂点を指すと、番号の最小〜最大の間の頂点を全部処理する GPU・ドライバがある。
+  //   塊で使う頂点を塊ごとに続けて並べ直し（塊の境目の頂点は両方の塊に入る＝少し増える）、番号を新しい並びで振る。
+  //   src[新しい番号] = 元の番号（呼ぶ側が位置・色を src で拾い直す）
+  const 詰める = true;
+  const 印 = 詰める ? new Int32Array(nc * nr).fill(-1) : null, 新番 = 詰める ? new Int32Array(nc * nr) : null;
+  const src = 詰める ? new Uint32Array(Math.min(nc * nr * 2, 面 * 4 + 16) + (裾 ? 塊の数 * 8 * (cs + 1) : 0)) : null;
+  const 裾印 = 裾 ? new Uint8Array(src.length) : null;
+  const 印2 = 裾 ? new Int32Array(nc * nr).fill(-1) : null, 新番2 = 裾 ? new Int32Array(nc * nr) : null;
+  let nv = 0, 塊番 = 0;
+  const 番 = 詰める ? ((k) => { if (印[k] !== 塊番) { 印[k] = 塊番; 新番[k] = nv; src[nv++] = k; } return 新番[k]; }) : ((k) => k);
+  const 番裾 = (k) => { if (印2[k] !== 塊番) { 印2[k] = 塊番; 新番2[k] = nv; 裾印[nv] = 1; src[nv++] = k; } return 新番2[k]; };
+  const 含む = (J, I) => { for (const [r0, r1] of 区間[J]) if (I >= r0 && I <= r1) return true; return false; };
+  const 裾の辺 = (pA, pB) => { const a = 番(pA), b = 番(pB), a2 = 番裾(pA), b2 = 番裾(pB);
+    idx[o++] = a; idx[o++] = b; idx[o++] = b2; idx[o++] = a; idx[o++] = b2; idx[o++] = a2; };
+  const KCn = Math.ceil(NC / cs), KRn = Math.ceil(NR / cs);
+  // opts.Z順 … 塊を Z 字の順（行と列の番号のビットを交互に並べた順）に並べる。4分割の木の1つの枝に入る塊が番号の続いた範囲になる
+  //   （描く側が枝ごとに1回で描ける）。塊の鍵は Z 字の番号。位置[z] … Z 字の番号 z より前の塊の番号の数（枝の範囲を引く表）
+  const Z順 = !!(opts && opts.Z順);
+  let Zの辺 = 1; while (Zの辺 < Math.max(KRn, KCn)) Zの辺 *= 2;
+  const 順 = [];
+  if (Z順) { for (let z = 0; z < Zの辺 * Zの辺; z++) { let r = 0, c = 0; for (let b = 0; (1 << (2 * b)) <= z; b++) { c |= ((z >> (2 * b)) & 1) << b; r |= ((z >> (2 * b + 1)) & 1) << b; } if (r < KRn && c < KCn) 順.push([r, c, z]); } }
+  else for (let r = 0; r < KRn; r++) for (let c = 0; c < KCn; c++) 順.push([r, c, r * KCn + c]);
+  const 位置 = Z順 ? new Uint32Array(Zの辺 * Zの辺 + 1) : null;
+  let 前のz = 0;
+  for (const [KR, KC, 鍵z] of 順) {
+    if (位置) { for (let z = 前のz; z <= 鍵z; z++) 位置[z] = o; 前のz = 鍵z + 1; }
+    塊番++;
+    const s0 = o, Ja = KR * cs, Jb = Math.min(NR, Ja + cs), Ia = KC * cs, Ib = Math.min(NC - 1, Ia + cs - 1);
+    let zlo = Infinity, zhi = -Infinity;
+    const zz = (k) => { const z = P[k * 3 + 2]; if (z < zlo) zlo = z; if (z > zhi) zhi = z; };
+    for (let J = Ja; J < Jb; J++) {
+      const j0 = 行0(J), j1 = 行1(J);
+      for (const [r0, r1] of 区間[J]) {
+        const i0s = Math.max(r0, Ia), i1s = Math.min(r1, Ib);
+        for (let I = i0s; I <= i1s; I++) {
+          const c0 = 列0(I), c1 = 列1(I);
+          const a = j0 * nc + c0, b = j0 * nc + c1, d = j1 * nc + c0, c2 = j1 * nc + c1;
+          zz(a); zz(b); zz(c2); zz(d);
+          const na = 番(a), nb = 番(b), nc2 = 番(c2), nd = 番(d);
+          idx[o++] = na; idx[o++] = nb; idx[o++] = nc2;
+          idx[o++] = na; idx[o++] = nc2; idx[o++] = nd;
+        }
+      }
+    }
+    if (裾 && o > s0) {
+      const jt = 行0(Ja), jb = 行1(Jb - 1), il = 列0(Ia), ir = 列1(Ib);
+      if (jt > 0) for (let I = Ia; I <= Ib; I++) if (含む(Ja, I)) 裾の辺(jt * nc + 列0(I), jt * nc + 列1(I));
+      if (jb < nr - 1) for (let I = Ia; I <= Ib; I++) if (含む(Jb - 1, I)) 裾の辺(jb * nc + 列0(I), jb * nc + 列1(I));
+      if (il > 0) for (let J = Ja; J < Jb; J++) if (含む(J, Ia)) 裾の辺(行0(J) * nc + il, 行1(J) * nc + il);
+      if (ir < nc - 1) for (let J = Ja; J < Jb; J++) if (含む(J, Ib)) 裾の辺(行0(J) * nc + ir, 行1(J) * nc + ir);
+    }
+    if (o > s0) 塊.push({ 鍵: 鍵z, s0, n: o - s0, 箱: [P[列0(Ia) * 3], P[行0(Ja) * nc * 3 + 1], zlo, P[列1(Ib) * 3], P[行1(Jb - 1) * nc * 3 + 1], zhi] });
+  }
+  if (位置) for (let z = 前のz; z < 位置.length; z++) 位置[z] = o;
+  return { idx: o === idx.length ? idx : idx.subarray(0, o), 塊, s, 面, src: src ? src.subarray(0, nv) : null, 裾印: 裾印 ? 裾印.subarray(0, nv) : null, 位置, Zの辺 };
+}
+// terrainFineChunks の src で頂点の位置・色を並べ直す（詰めた並びにする）。幅 w は1点あたりの要素の数（位置 3・色 4）
+function terrainGatherBySrc(arr, src, w) {
+  if (!src) return arr;
+  const out = new arr.constructor(src.length * w);
+  for (let k = 0; k < src.length; k++) { const a = src[k] * w, b = k * w; for (let q = 0; q < w; q++) out[b + q] = arr[a + q]; }
+  return out;
+}
+
+// 裾つきの位置（x, y, z, 裾印）を並べる（terrainFineChunks の src・裾印）。裾印が 1 の点は描く側が下へずらす
+function terrainGatherPos4(P, src, 裾印) {
+  const out = new Float32Array(src.length * 4);
+  for (let k = 0; k < src.length; k++) { const a = src[k] * 3, b = k * 4; out[b] = P[a]; out[b + 1] = P[a + 1]; out[b + 2] = P[a + 2]; out[b + 3] = 裾印 ? 裾印[k] : 0; }
+  return out;
+}
+// ══ 細かい地形の陰影を画像（GPU のテクスチャ）にする・2026-12-01 ユーザー指示「回転してないときの画質でかつ重くならないようにしろ」══
+// 【なぜ】止まっているときの絵は、5m の升の三角形ごとの傾きで陰影をつける（土手の筋がはっきり出る・§59）。
+//   網目を間引くと三角形が大きくなり、土手の筋が消える（実測: 1マス 1画素にそろえて間引いても細い筋が欠けた）。
+//   陰影は光の向き（固定）と地面の傾きだけで決まり、カメラに依らないので、三角形ごとの明るさを1回だけ画像にして GPU に置けば、
+//   形を描く網目を間引いても、画素ごとに「その画素が乗っている 5m の三角形の明るさ」を引いて塗れる（＝止まっているときと同じ陰影）。
+// 【画像の中身】升 (i, j) ごとに1画素: R＝三角形1（(i,j)(i+1,j)(i+1,j+1)＝升の中で x ≥ y の側）の明るさ m・G＝三角形2（x < y の側）の明るさ m・
+//   A＝升の真ん中が形の中なら 255（外は 0＝描く側が切る）。m は terrainGL.js の面ごとの陰影と同じ式（強さを掛ける前の 0〜1）。
+//   幅＝陰影の基準（呼ぶ側が面ごとの陰影に渡す 幅 と同じ値）
+// 戻り: { data: Uint8Array((nc-1)*(nr-1)*4), w: nc-1, h: nr-1, 外あり }
+function terrainFineShadeTex(M, 形, 幅) {
+  if (!M || !M.pos || !(M.nc >= 2) || !(M.nr >= 2)) return null;
+  const nc = M.nc, nr = M.nr, P = M.pos, w = nc - 1, h = nr - 1;
+  const 升W = P[3] - P[0], 升H = P[nc * 3 + 1] - P[1];
+  const data = new Uint8Array(w * h * 4);
+  const 平 = LIGHT[2], W2 = 2 * Math.max(1e-6, 幅 || 1e-6), Lx = LIGHT[0], Ly = LIGHT[1], Lz = LIGHT[2];
+  // 三角形 (p,q,r) の明るさ: 法線＝(q−p)×(r−p) を上向きにそろえ、光との内積から m
+  const 明 = (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+    const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1; if (nz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    const b = Math.max(0, (nx * Lx + ny * Ly + nz * Lz) / l);
+    const m = 0.5 + (b - 平) / W2;
+    return m <= 0 ? 0 : m >= 1 ? 255 : Math.round(m * 255);
+  };
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const a = (j * nc + i) * 3, b = a + 3, d = a + nc * 3, c = d + 3, o = (j * w + i) * 4;
+    data[o] = 明(P[a], P[a + 1], P[a + 2], P[b], P[b + 1], P[b + 2], P[c], P[c + 1], P[c + 2]);
+    data[o + 1] = 明(P[a], P[a + 1], P[a + 2], P[c], P[c + 1], P[c + 2], P[d], P[d + 1], P[d + 2]);
+  }
+  const 形あり = Array.isArray(形) && 形.length >= 3;
+  let 外あり = false;
+  if (!形あり) { for (let k = 3; k < data.length; k += 4) data[k] = 255; }
+  else {
+    const { 区間 } = _fineRowSpans(nc, nr, 升W, 升H, 形);
+    let 中 = 0;
+    for (let j = 0; j < h; j++) for (const [i0, i1] of 区間[j]) for (let i = i0; i <= i1; i++) { data[(j * w + i) * 4 + 3] = 255; 中++; }
+    外あり = 中 < w * h;
+  }
+  return { data, w, h, 外あり };
+}
+// 間引いた網目（s 点おき）の高さの誤差: 細かい点の高さと、その点を含む粗い三角形（割り方は細かい網目と同じ）で補間した高さの差。
+//   CH … 塊の辺（細かい升の数。terrainFineChunks と同じ値）。塊ごとの一番大きい誤差も返す（塊の境目の点は両側の塊に数える）。
+//   戻り: { 最大, 上位, 塊: Float32Array(KR×KC), KR, KC }（z の単位＝細かい網目の z と同じ。上位＝大きい方から 0.1% の点の誤差＝観測用）
+function terrainLodError(M, s, CH) {
+  const nc = M && M.nc, nr = M && M.nr, P = M && M.pos;
+  const C = Math.max(1, Math.round(CH || 64));
+  const KC = Math.max(1, Math.ceil(((nc || 2) - 1) / C)), KR = Math.max(1, Math.ceil(((nr || 2) - 1) / C));
+  const 塊 = new Float32Array(KR * KC);
+  if (!M || !P || !(s > 1)) return { 最大: 0, 上位: 0, 塊, KR, KC };
+  let 最大 = 0; const 誤差 = new Float32Array(nc * nr); let n = 0;
+  for (let j = 0; j < nr; j++) {
+    const J0 = Math.min(Math.floor(j / s) * s, nr - 2), J1 = Math.min(J0 + s, nr - 1), fy = (j - J0) / (J1 - J0);
+    const r0 = J0 * nc, r1 = J1 * nc, rj = j * nc;
+    const kr = Math.min(KR - 1, Math.floor(j / C)), kr2 = (j % C === 0 && j > 0) ? kr - 1 : -1;
+    for (let i = 0; i < nc; i++) {
+      const I0 = Math.min(Math.floor(i / s) * s, nc - 2), I1 = Math.min(I0 + s, nc - 1), fx = (i - I0) / (I1 - I0);
+      const za = P[(r0 + I0) * 3 + 2], zb = P[(r0 + I1) * 3 + 2], zc = P[(r1 + I1) * 3 + 2], zd = P[(r1 + I0) * 3 + 2];
+      // 三角形1（x ≥ y）: a + fx(b−a) + fy(c−b) ／ 三角形2（x < y）: a + fy(d−a) + fx(c−d)
+      const zi = fx >= fy ? za + fx * (zb - za) + fy * (zc - zb) : za + fy * (zd - za) + fx * (zc - zd);
+      const e = Math.abs(P[(rj + i) * 3 + 2] - zi);
+      誤差[n++] = e; if (e > 最大) 最大 = e;
+      if (e > 0) {
+        const kc = Math.min(KC - 1, Math.floor(i / C)), kc2 = (i % C === 0 && i > 0) ? kc - 1 : -1;
+        let q = kr * KC + kc; if (e > 塊[q]) 塊[q] = e;
+        if (kc2 >= 0) { q = kr * KC + kc2; if (e > 塊[q]) 塊[q] = e; }
+        if (kr2 >= 0) { q = kr2 * KC + kc; if (e > 塊[q]) 塊[q] = e; if (kc2 >= 0) { q = kr2 * KC + kc2; if (e > 塊[q]) 塊[q] = e; } }
+      }
+    }
+  }
+  let 上位 = 0;
+  if (最大 > 0) {
+    const B = 1024, cnt = new Uint32Array(B + 1);
+    for (let k = 0; k < n; k++) cnt[Math.min(B, Math.floor(誤差[k] / 最大 * B))]++;
+    let 残 = Math.ceil(n * 0.001), k = B;
+    for (; k > 0; k--) { 残 -= cnt[k]; if (残 <= 0) break; }
+    上位 = k / B * 最大;
+  }
+  return { 最大, 上位, 塊, KR, KC };
+}
+// ══ 地形の4分割の木・2026-12-01 ══
+// 枝（細かい升で一辺 N＝B×2^d の正方形）ごとに、外接箱と「s 点おきで描いたときの高さの誤差の最大」を持つ。
+//   段 s の網目の塊は一辺 CH_s＝max(B, k×s) 升（terrainFineChunks の Z順＋裾）。枝の誤差は塊の誤差の最大を2×2ずつまとめて上へ作る
+//   （段 s は一辺 CH_s 以上の枝でだけ使える＝枝の中に s 点おきの升がちょうど収まる）。段 1 は誤差 0。
+//   k … 塊の一辺に入る s 点おきの升の最小の数（既定 4）。小さいと平らな所を大きな升で描けるが、塊ごとの裾の三角形の割合が増える
+// 戻り: { B, D, 段の最大, 行: [d → 枝の行数], 列: [...], 箱: [d → Float32Array(行×列×6)], 誤差: { s: [d → Float32Array(行×列) か null] } }
+function terrainLodTree(M, B, 段の最大, k) {
+  const nc = M.nc, nr = M.nr;
+  B = Math.max(1, Math.round(B || 16));
+  k = Math.max(1, Math.round(k || 4));   // 段 s の塊の一辺は s 点おきの升 k 個以上（裾の割合を抑える）
+  let D = 0; while (B * (1 << D) < Math.max(nc - 1, nr - 1)) D++;
+  const 行 = [], 列 = [];
+  for (let d = 0; d <= D; d++) { const N = B * (1 << d); 行[d] = Math.max(1, Math.ceil((nr - 1) / N)); 列[d] = Math.max(1, Math.ceil((nc - 1) / N)); }
+  // 2×2 をまとめる（max・箱は min/max）
+  const まとめる = (A, d0, f) => { const out = [A]; for (let d = d0 + 1; d <= D; d++) { const P = out[out.length - 1], pr = 行[d - 1], pc = 列[d - 1], R = 行[d], C = 列[d];
+      const Q = new Float32Array(R * C * f.w); Q.fill(f.初);
+      for (let r = 0; r < pr; r++) for (let c = 0; c < pc; c++) f.足す(Q, ((r >> 1) * C + (c >> 1)) * f.w, P, (r * pc + c) * f.w);
+      out.push(Q); } return out; };
+  const b0 = terrainChunkBoxes(M, B).箱;
+  const 箱列 = まとめる(b0, 0, { w: 6, 初: NaN, 足す: (Q, q, P, p) => { if (Number.isNaN(Q[q])) { for (let k = 0; k < 6; k++) Q[q + k] = P[p + k]; return; }
+    Q[q] = Math.min(Q[q], P[p]); Q[q + 1] = Math.min(Q[q + 1], P[p + 1]); Q[q + 2] = Math.min(Q[q + 2], P[p + 2]);
+    Q[q + 3] = Math.max(Q[q + 3], P[p + 3]); Q[q + 4] = Math.max(Q[q + 4], P[p + 4]); Q[q + 5] = Math.max(Q[q + 5], P[p + 5]); } });
+  const 箱 = 箱列;
+  const 誤差 = {};
+  let smax = 1;
+  for (let sv = 2; sv <= (段の最大 || 64) && nc / sv >= 8 && nr / sv >= 8; sv *= 2) {
+    const CH = Math.max(B, k * sv); let ds = 0; while (B * (1 << ds) < CH) ds++;
+    if (ds > D) break;
+    const e = terrainLodError(M, sv, CH).塊;
+    const 列s = まとめる(e, ds, { w: 1, 初: 0, 足す: (Q, q, P, p) => { if (P[p] > Q[q]) Q[q] = P[p]; } });
+    誤差[sv] = new Array(ds).fill(null).concat(列s);
+    smax = sv;
+  }
+  return { B, D, k, 段の最大: smax, 行, 列, 箱, 誤差 };
+}
+// 塊ごとの外接箱（細かい網目の点から。どの段で描いても塊の中身はこの箱に入る）。戻り: { KR, KC, 箱: Float32Array(KR×KC×6)＝[x0,y0,z0,x1,y1,z1]… }
+function terrainChunkBoxes(M, CH) {
+  const nc = M.nc, nr = M.nr, P = M.pos, C = Math.max(1, Math.round(CH || 64));
+  const KC = Math.max(1, Math.ceil((nc - 1) / C)), KR = Math.max(1, Math.ceil((nr - 1) / C));
+  const 箱 = new Float32Array(KR * KC * 6);
+  for (let kr = 0; kr < KR; kr++) for (let kc = 0; kc < KC; kc++) {
+    const i0 = kc * C, i1 = Math.min(nc - 1, i0 + C), j0 = kr * C, j1 = Math.min(nr - 1, j0 + C);
+    let lo = Infinity, hi = -Infinity;
+    for (let j = j0; j <= j1; j++) for (let i = i0, k = (j * nc + i0) * 3 + 2; i <= i1; i++, k += 3) { const z = P[k]; if (z < lo) lo = z; if (z > hi) hi = z; }
+    const o = (kr * KC + kc) * 6;
+    箱[o] = P[i0 * 3]; 箱[o + 1] = P[j0 * nc * 3 + 1]; 箱[o + 2] = lo; 箱[o + 3] = P[i1 * 3]; 箱[o + 4] = P[j1 * nc * 3 + 1]; 箱[o + 5] = hi;
+  }
+  return { KR, KC, C, 箱 };
 }
 

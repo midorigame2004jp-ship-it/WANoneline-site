@@ -10711,6 +10711,7 @@ window.App = function App() {
     let _gl描いた = 0;
     let _塗りの細かさ = null;   // 止まっていて細かい地形を描いたときの網目の数（道路・水面の塗りも同じ細かさの高さに乗せる）
     let _細の面陰 = false;     // 細かい地形を面ごとの傾きで陰影するか（2026-12-01）
+    let _細段 = null;         // 細かい地形を何点おきに描くか（段）と、その番号（2026-12-01）
     const _GLon = !(typeof window !== 'undefined' && window.__TERRAIN_WEBGL === false)
       && typeof terrainGLCreate === 'function' && typeof makeProjMatrix === 'function';
     if (_GLon && _面あり) {
@@ -10780,37 +10781,107 @@ window.App = function App() {
           // 【動かしている間も細かい地形で描く旗・2026-11-30 ユーザー報告「地面の高さも出ないんだったら…」】
           //   既定は前回のご判断どおり「動かしている間は今の粗さ」。window.__TERRAIN_FINE_WHILE_MOVING = true で動かしている間も5m
           //   （形は止まったときに作って GPU に置いたまま＝作り直しは無い。重さは GPU が描く点の数だけ）。自己診断の行で重さを比べられる
-          const _動いても細 = typeof window !== 'undefined' && window.__TERRAIN_FINE_WHILE_MOVING === true;
+          // 【動かしている間も細かい地形・2026-12-01 ユーザー指示「回転してないときの画質でかつ重くならないようにしろ」】
+          //   重さは「画面で見分けられる細かさ」だけ描くことで抑える（下の _細段・terrain.js の terrainFineChunks）。
+          //   旗 window.__TERRAIN_FINE_ALWAYS = false で従来（動かしている間は粗い網目）
+          const _動いても細 = (typeof window !== 'undefined' && window.__TERRAIN_FINE_WHILE_MOVING === true)
+            || !(typeof window !== 'undefined' && window.__TERRAIN_FINE_ALWAYS === false);
+          const _段ごと = !(typeof window !== 'undefined' && window.__TERRAIN_FINE_LOD === false) && typeof terrainFineChunks === 'function';
           const _細st = (cabMovingNowRef.current && !_動いても細) ? null : _terrainFineStep();
           if (_細st && typeof terrainGLUploadFine === 'function') {
+            // 【陰影を画像で引く・2026-12-01 ユーザー指示「回転してないときの画質でかつ重くならないようにしろ」】
+            //   細かい升（5m）の三角形ごとの明るさと点ごとの色を画像にして GPU に置き、形は高さの誤差が画面で1画素未満になる所まで間引いた網目で描く
+            //   （terrain.js の terrainFineShadeTex・terrainLodError、terrainGL.js の TGL_TEX_FS）。陰影は止まっているときと同じ 5m の三角形ごと。
+            //   旗 window.__TERRAIN_FINE_TEX = false で従来（点の色を網目に持たせ、1マスが1画素になる所まで間引く）。画像が大きすぎる・高い精度の小数が無いときも従来
+            const _ncF = Math.floor((terrainDraw.cols - 1) / _細st) + 1, _nrF = Math.floor((terrainDraw.rows - 1) / _細st) + 1;
+            const _画像 = _段ごと && !(typeof window !== 'undefined' && window.__TERRAIN_FINE_TEX === false)
+              && typeof terrainFineShadeTex === 'function' && typeof terrainGLTexOk === 'function' && terrainGLTexOk(G, _ncF, _nrF);
             // 【面ごとの陰影・2026-12-01】使えるなら点の色に陰影を掛けず、GPU で面の傾きから掛ける（terrainGL.js の TGL_FS の説明）。
-            //   明るさの絶対基準（__TERRAIN_SHADE_ABS）を切っているときは従来の点ごと
-            const _面陰 = 陰 && !!G.面陰 && !(typeof window !== 'undefined' && window.__TERRAIN_SHADE_ABS === false);
-            const _鍵細 = [_版, _細st, TW, TH, _面陰 ? '面' : '点'].join('|');
+            //   画像で引く描き方は面の傾きを画像に持つので、画面上の変化を取る拡張が無くても面ごと。明るさの絶対基準（__TERRAIN_SHADE_ABS）を切っているときは従来の点ごと
+            const _面陰 = 陰 && (_画像 || !!G.面陰) && !(typeof window !== 'undefined' && (window.__TERRAIN_SHADE_ABS === false || window.__TERRAIN_FINE_FACE_SHADE === false));
+            const _陰幅 = Math.max(1e-6, ((typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_SHADE_SLOPE)) ? Math.max(0.01, window.__TERRAIN_SHADE_SLOPE) : SHADE_REF_SLOPE) * Math.hypot(LIGHT[0], LIGHT[1]));
+            const _鍵細 = [_版, _細st, TW, TH, _面陰 ? '面' : '点', _段ごと ? '段' : '全', _画像 ? '画' : '頂'].join('|');
             let F = terrainFineRef.current;
+            // 細かい地形の点の色（粗い地形の _色隅 と同じ決め方: 高さの割合で段の色・明るさで陰影＝_shade と同じ式）。段ごとの網目も同じ関数を通す
+            const _細の色 = (M) => {
+              const 帯 = [];
+              for (let k = 0; k < (_pal.単色 ? 1 : 段); k++) { const g = /rgb\(([0-9]+),\s*([0-9]+),\s*([0-9]+)\)/.exec(_pal.fn((k + 0.5) / 段)); 帯.push(g ? [+g[1], +g[2], +g[3]] : [128, 128, 128]); }
+              const col = new Uint8Array(M.頂点 * 4);
+              for (let v = 0; v < M.頂点; v++) {
+                const kc = _pal.単色 ? 0 : Math.max(0, Math.min(段 - 1, Math.floor(M.t[v] * 段)));
+                const c = 帯[kc]; let r0 = c[0], g0 = c[1], b0 = c[2];
+                if (陰 && !_面陰) { const f = 1 + (M.明[v] - 0.5) * 2 * 強; r0 = Math.max(0, Math.min(255, Math.round(r0 * f))); g0 = Math.max(0, Math.min(255, Math.round(g0 * f))); b0 = Math.max(0, Math.min(255, Math.round(b0 * f))); }
+                col[v * 4] = r0; col[v * 4 + 1] = g0; col[v * 4 + 2] = b0; col[v * 4 + 3] = 255;
+              }
+              return col;
+            };
             if (!F || F.mesh !== terrainMesh || F.鍵 !== _鍵細) {
               const _t0 = performance.now();
-              const M = terrainFineMesh(terrainDraw, TW, TH, terrainExag, _terrainMToPx(), { step: _細st, 形: _fieldPolyClip() });
-              let col = null;
-              if (M) {
-                // 色は粗い地形（_色隅）と同じ決め方: 高さの割合で段の色・明るさで陰影（_shade と同じ式）
-                const 帯 = [];
-                for (let k = 0; k < (_pal.単色 ? 1 : 段); k++) { const g = /rgb\(([0-9]+),\s*([0-9]+),\s*([0-9]+)\)/.exec(_pal.fn((k + 0.5) / 段)); 帯.push(g ? [+g[1], +g[2], +g[3]] : [128, 128, 128]); }
-                col = new Uint8Array(M.頂点 * 4);
-                for (let v = 0; v < M.頂点; v++) {
-                  const kc = _pal.単色 ? 0 : Math.max(0, Math.min(段 - 1, Math.floor(M.t[v] * 段)));
-                  const c = 帯[kc]; let r0 = c[0], g0 = c[1], b0 = c[2];
-                  if (陰 && !_面陰) { const f = 1 + (M.明[v] - 0.5) * 2 * 強; r0 = Math.max(0, Math.min(255, Math.round(r0 * f))); g0 = Math.max(0, Math.min(255, Math.round(g0 * f))); b0 = Math.max(0, Math.min(255, Math.round(b0 * f))); }
-                  col[v * 4] = r0; col[v * 4 + 1] = g0; col[v * 4 + 2] = b0; col[v * 4 + 3] = 255;
+              const M = terrainFineMesh(terrainDraw, TW, TH, terrainExag, _terrainMToPx(), { step: _細st, 形: _fieldPolyClip(), 番号なし: _段ごと });
+              F = terrainFineRef.current = { mesh: terrainMesh, 鍵: _鍵細, M, col: M ? _細の色(M) : null, 影: (M && _画像) ? terrainFineShadeTex(M, _fieldPolyClip(), _陰幅) : null,
+                誤差: {}, ms: 0, 段: {} };
+              // 段ごと・塊ごとの高さの誤差と塊の外接箱は地形を作ったときにまとめて出す（動かしている途中で出さない＝拡大縮小の最中に固まらない）
+              // 【4分割の木】枝（一辺 B×2^d 升）ごとに外接箱と段ごとの高さの誤差を持つ（terrain.js の terrainLodTree）。B＝window.__TERRAIN_LOD_CHUNK（既定 16）。
+              //   描くとき、枝ごとに誤差が許せる一番粗い段を選び、升が一辺 B 個を超えるなら子へ降りる＝平らな広い所は大きな枝を少ない三角形で、崖のそばだけ細かく。
+              F.塊辺 = (typeof window !== 'undefined' && [8, 16, 32, 64].includes(window.__TERRAIN_LOD_CHUNK)) ? window.__TERRAIN_LOD_CHUNK : 16;
+              if (M && _画像) {
+                F.木 = terrainLodTree(M, F.塊辺, 64, 4);
+                // 段 s の網目（Z 字の順・裾つき）を作る。描くときに要る段だけ作り（terrainGL.js の 用意）、残りは手が空いたときに作り置く（下）
+                const _形 = _fieldPolyClip(), FF = F;
+                F.用意 = (s2) => {
+                  if (FF.段[s2] !== undefined) return FF.段[s2];
+                  const _t1 = performance.now();
+                  const ch = terrainFineChunks(FF.M, _形, s2, Math.max(FF.塊辺, (FF.木.k || 1) * s2), { 覆う: true, 裾: true, Z順: true });
+                  FF.段[s2] = ch ? { pos4: terrainGatherPos4(FF.M.pos, ch.src, ch.裾印), idx: ch.idx, 位置: ch.位置, ms: +(performance.now() - _t1).toFixed(0) } : null;
+                  return FF.段[s2];
+                };
+                // 【作り置き】拡大した瞬間に細かい段を作ると、その1コマが重くなる（全体で約0.2秒）。地面を作った後、粗い段から順に
+                //   1つずつ間を空けて作っておく（地面が変わったらやめる）。旗 window.__TERRAIN_LOD_PREBUILD = false で作り置かない
+                if (!(typeof window !== 'undefined' && window.__TERRAIN_LOD_PREBUILD === false)) {
+                  const 段ら = []; for (let s2 = F.木.段の最大; s2 >= 1; s2 = s2 / 2) 段ら.push(s2);
+                  const 次 = () => { if (terrainFineRef.current !== FF || !段ら.length) return; FF.用意(段ら.shift()); setTimeout(次, 30); };
+                  setTimeout(次, 200);
                 }
               }
-              F = terrainFineRef.current = { mesh: terrainMesh, 鍵: _鍵細, M, col, ms: +(performance.now() - _t0).toFixed(0) };
+              F.ms = +(performance.now() - _t0).toFixed(0);
             }
-            if (F.M && F.col && terrainGLUploadFine(G, F.M.pos, F.col, F.M.idx, _鍵細)) { _細 = F; _細の面陰 = _面陰; }
+            // 【段（何点おきに描くか）・2026-12-01】平行投影なので1マスは画面のどこでも同じ大きさ。1マスが画面で window.__TERRAIN_LOD_PX 画素（既定 1）より
+            //   小さいときは 2・4・8… 点おきの網目で描く（見分けられない細かさを描かない）。段ごとに頂点・色・番号を持ち、画面の外の塊は描かない
+            //   （terrain.js の terrainFineChunks・terrainGL.js の _tglDrawFineLod）
+            if (_段ごと && F.M && _画像 && F.影 && F.木 && F.用意 && terrainGLUploadFineTex(G, _鍵細, F.M.nc, F.M.nr, F.col, F.影)) {
+              // 塊ごとに段（何点おきか）を選ぶ（4分割の木を上からたどる）: s 点おきの網目で補間した高さと 5m の高さの差（塊の中で一番大きい差）が、
+              //   画面で window.__TERRAIN_LOD_ERR_PX 画素（既定 1）以下になる一番粗い段（terrainGL.js の _tglDrawFineTexChunks）。
+              //   陰影・色は画像から引くので、マスの大きさでは選ばない。塊の境目の隙間は裾（下へ垂らす帯）で隠す。裾の長さは
+              //   両側の塊の誤差の和の上限（2 × 許した誤差）＋少し。z の単位はグリッドpx（細かい網目の z と同じ）
+              const _c5l = _camNow(), _許 = (typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_LOD_ERR_PX) && window.__TERRAIN_LOD_ERR_PX > 0) ? window.__TERRAIN_LOD_ERR_PX : 1;
+              const _Pl = makeProjector(_c5l[0], _c5l[1], _c5l[2], _c5l[3], _c5l[4]);
+              const _pz = Math.max(1e-6, Math.abs(_Pl(0, 0, _mpp).y - _Pl(0, 0, 0).y) * (b.sc || 1) * (b.dpr || 1) * _cabGLScale());   // z（グリッドpx）1 が画面で何画素か
+              const _許z = _許 / _pz;
+              _細段 = { 基: _鍵細, 画像: { 升W: F.M.pos[3] - F.M.pos[0], 升H: F.M.pos[F.M.nc * 3 + 1] - F.M.pos[1], 強: _面陰 ? 強 : 0,
+                  下地: _地形を不透明に() ? [..._地形の下地色(), 0.7] : [0, 0, 0, 0] },
+                // 裾の長さ 0（旗 window.__TERRAIN_LOD_SKIRT = false）は検査の陽性対照用（継ぎ目の隙間が見える）
+                塊ごと: { 木: F.木, 許z: _許z, 裾z: (typeof window !== 'undefined' && window.__TERRAIN_LOD_SKIRT === false) ? 0 : 2 * _許z * 1.05 + 1e-3, 用意: F.用意 } };
+              _細 = F; _細の面陰 = _面陰;
+            } else if (_段ごと && F.M) {
+              const _c5l = _camNow(), _目標 = (typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_LOD_PX) && window.__TERRAIN_LOD_PX > 0) ? window.__TERRAIN_LOD_PX : 1;
+              const _升px = (TW / Math.max(1, terrainDraw.cols - 1)) * F.M.step * _c5l[2] * (b.sc || 1) * (b.dpr || 1) * _cabGLScale();
+              let _s = 1; while (_s < 64 && _升px * _s < _目標 && F.M.nc / (_s * 2) >= 8 && F.M.nr / (_s * 2) >= 8) _s *= 2;
+              if (!F.段[_s]) {
+                const _t1 = performance.now();
+                const Ms = _s === 1 ? F.M : terrainFineMesh(terrainDraw, TW, TH, terrainExag, _terrainMToPx(), { step: _細st * _s, 形: _fieldPolyClip(), 番号なし: true });
+                const ch = Ms ? terrainFineChunks(Ms, _fieldPolyClip(), 1, Math.max(8, Math.round(64 / _s))) : null;
+                // 頂点・色は塊ごとに詰めた並びにする（terrain.js の terrainFineChunks の src）
+                F.段[_s] = ch ? { pos: terrainGatherBySrc(Ms.pos, ch.src, 3), col: terrainGatherBySrc(_s === 1 ? F.col : _細の色(Ms), ch.src, 4), ch, ms: +(performance.now() - _t1).toFixed(0) } : null;
+              }
+              const Ls = F.段[_s];
+              _細段 = Ls ? { 基: _鍵細, 鍵: _鍵細 + '|' + _s, pos: Ls.pos, col: Ls.col, idx: Ls.ch.idx, 塊: Ls.ch.塊, s: _s } : null;
+              if (_細段) { _細 = F; _細の面陰 = _面陰; }
+            } else if (F.M && F.col && terrainGLUploadFine(G, F.M.pos, F.col, F.M.idx, _鍵細)) { _細 = F; _細の面陰 = _面陰; }
           }
           _塗りの細かさ = _細 ? Math.round((Math.max(terrainDraw.cols, terrainDraw.rows) - 1) / _細.M.step) + 1 : null;
           if (typeof window !== 'undefined') window.__terrainFineInfo = _細
-            ? { 使った: true, 頂点: _細.M.頂点, 面: _細.M.面, 何点おき: _細.M.step, 作った時間ms: _細.ms, 粗い面: terrainMesh.quads.length, 面ごとの陰影: _細の面陰 }
+            ? { 使った: true, 頂点: _細.M.頂点, 面: _細.M.面, 何点おき: _細.M.step, 作った時間ms: _細.ms, 粗い面: terrainMesh.quads.length, 面ごとの陰影: _細の面陰,
+                段: _細段 ? (_細段.s || null) : null, 画像: !!(_細段 && _細段.画像), 塊ごと: !!(_細段 && _細段.塊ごと), 描いた: (G && G.細描いた) || null, 動いている: !!cabMovingNowRef.current }
             : { 使った: false, 理由: cabMovingNowRef.current ? '動かしている' : (_細st ? 'GPU に送れない' : '粗い網目と同じ細かさ（または旗で切）'), 粗い面: terrainMesh.quads.length };
           const _c5g = _camNow();
           // depth の範囲は地形の外接箱の8隅から（固定値だと拡大時に切れる）
@@ -10864,6 +10935,7 @@ window.App = function App() {
           //   canvas の CSS opacity はこのとき 1（下の JSX）。旗 window.__TERRAIN_OPAQUE = false で従来（0.7 で透かす）
           else _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
             Object.assign({}, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
+              (_細 && _細段) ? { 細段: _細段 } : null,
               (_細 && _細の面陰 && typeof LIGHT !== 'undefined') ? { 面陰: { 強, 平: LIGHT[2], 光: LIGHT,
                 幅: Math.max(1e-6, ((typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_SHADE_SLOPE)) ? Math.max(0.01, window.__TERRAIN_SHADE_SLOPE) : SHADE_REF_SLOPE) * Math.hypot(LIGHT[0], LIGHT[1])) } } : null,
               _地形を不透明に() ? { 下地: [..._地形の下地色(), 0.7] } : null));
