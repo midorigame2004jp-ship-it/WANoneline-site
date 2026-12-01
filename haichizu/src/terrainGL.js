@@ -31,10 +31,22 @@ const TGL_VS = [
   '}',
 ].join('\n');
 
+// 【地形を不透明に描く・2026-12-01 ユーザー報告「地面を取り込むと半分透けた地面のようなものが見えるからおかしい」】
+//   従来は canvas に CSS opacity 0.7 を掛けて「下の板（背面SVG の明るい灰色）が3割透ける」見た目にしていた。そのため地形が
+//   板の輪郭より上にはみ出した所（山・強調した丘）は、後ろの空が透けて幽霊のように見えた。
+//   uUnder（下の板の色 p と地形の割合 k＝0.7）を渡すと、色は「板の色と混ぜた色」になり、canvas は不透明で重ねる。
+//   式は1つ: 出力 = (mix(p·a, c, k), a)（c は不透明度 a を掛けた色）。
+//     面（a=1）… k·c + (1−k)·p を不透明に＝板の上では従来の「0.7 で透かして板に重ねた色」と同じ。はみ出した所は透けない。
+//     等高線（a<1・乗算済みで重ね塗り）… 地面の色 D=k·t+(1−k)·p に重ねると k·a·L + k·(1−a)·t + (1−k)·p＝従来と同じ色。
+//   uUnder.a が 0 なら従来どおり（そのままの色）。
 const TGL_FS = [
   'precision mediump float;',
   'varying vec4 vCol;',
-  'void main() { gl_FragColor = vCol; }',
+  'uniform vec4 uUnder;',
+  'void main() {',
+  '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * vCol.a, vCol.rgb, uUnder.a), vCol.a);',
+  '  else gl_FragColor = vCol;',
+  '}',
 ].join('\n');
 
 function _tglShader(gl, 種, src) {
@@ -82,6 +94,7 @@ function terrainGLCreate(canvas) {
     aPos: gl.getAttribLocation(prog, 'aPos'),
     aCol: gl.getAttribLocation(prog, 'aCol'),
     uMVP: gl.getUniformLocation(prog, 'uMVP'),
+    uUnder: gl.getUniformLocation(prog, 'uUnder'),
     bufPos: gl.createBuffer(),
     bufCol: gl.createBuffer(),
     数: 0, 版: null,
@@ -140,6 +153,8 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
   gl.disable(gl.CULL_FACE);
   gl.useProgram(G.prog);
   gl.uniformMatrix4fv(G.uMVP, false, mat);
+  // opts.下地 … [r, g, b, 地形の割合]（0〜1）。渡さなければ従来（そのままの色・canvas の CSS opacity で透かす）
+  { const u = (opts && opts.下地) || [0, 0, 0, 0]; if (G.uUnder) gl.uniform4f(G.uUnder, u[0], u[1], u[2], u[3]); }
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos);
   gl.enableVertexAttribArray(G.aPos);
   gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);

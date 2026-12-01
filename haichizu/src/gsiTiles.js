@@ -302,6 +302,18 @@ async function gsiLoadElevationReader(bounds, z, kind, onProgress) {
 //   0m の真っ平らな面になっていた（実測: 福知山で 4/6 枚・残り2枚ぶんが平ら）。
 // 【どうする】精度の高い順に全部の reader を作り、**画素ごとに**上から順に引く。
 //   dem5a が無い画素は dem（10mメッシュ）から取る。
+// 今までに読んだ層で、範囲の中に1点でも欠けた所があるか（格子状に引いて確かめる。全部の層の上から順に引くのと同じ規則）
+function gsiDemStackHasGap(層, bounds, n) {
+  const N = n || 240;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const lat = bounds.north + (bounds.south - bounds.north) * (i + 0.5) / N;
+    const lng = bounds.west + (bounds.east - bounds.west) * (j + 0.5) / N;
+    let 有 = false;
+    for (const l of 層) { const v = l.r.read(lat, lng); if (v !== null && v !== undefined && Number.isFinite(v)) { 有 = true; break; } }
+    if (!有) return true;
+  }
+  return false;
+}
 async function gsiLoadElevationStack(bounds, kinds, onProgress) {
   const 層 = [];
   const 全体 = [];
@@ -313,7 +325,14 @@ async function gsiLoadElevationStack(bounds, kinds, onProgress) {
     全体.push({ kind: k.kind, note: k.note, z, tiles: r.tileCount, got: r.got });
     if (r.got) 層.push({ k, r });
     // 全部のタイルが取れたなら、精度の低い方は要らない
-    if (r.got && r.got === r.tileCount) break;
+    // 【タイルが全部取れても欠けた画素が残るなら下も読む・2026-12-01 ユーザー報告「熊本城付近で取り込むと糸のようになる」】
+    //   5mメッシュはタイルの中でも**川・お堀・池など水面の画素が空**（レーザー測量で水面は取れない）。タイルが全部取れたら打ち切っていたので
+    //   その点は10mメッシュで補われず、0m（海面）で埋まって地面に穴があいた（熊本城の範囲で 66,000点中 1,572点・その全部が10mメッシュで取れる）。
+    //   範囲を格子状に引いてみて、今までの層で1点でも欠けていれば下の層も読む。旗 globalThis.__GSI_DEM_FILL_GAPS = false で従来（打ち切る）
+    if (r.got && r.got === r.tileCount) {
+      if (typeof globalThis !== 'undefined' && globalThis.__GSI_DEM_FILL_GAPS === false) break;
+      if (!gsiDemStackHasGap(層, bounds)) break;
+    }
   }
   if (!層.length) return null;
   return {

@@ -490,6 +490,13 @@ function _bldZM(zPx) { return _bldZUnitOn() ? (zPx || 0) * _bldZMpp() : (zPx || 
 function _terrainZUnitOn() { return !(typeof window !== 'undefined' && window.__TERRAIN_Z_METERS === false); }
 function _terrainMToPx() { return _terrainZUnitOn() ? _bldZPx(1) : 1; }
 function _terrainExagDefault() { return _terrainZUnitOn() ? 1 : 3; }
+// 地形の面を不透明に描くか（2026-12-01・TGL_FS の説明）。旗 window.__TERRAIN_OPAQUE = false で従来（CSS opacity 0.7 で透かす）
+function _地形を不透明に() { return !(typeof window !== 'undefined' && window.__TERRAIN_OPAQUE === false); }
+// 3次元図の地面の板（背面SVG の gnd-base）と、範囲の薄い黄色（gnd）の色。板の描画と地形の下地色が同じここを読む（2か所に数を書かない）
+const _GND_BASE_RGB = [224, 228, 234], _GND_BASE_A = 0.96;
+const _FIELD_TINT_RGB = [255, 220, 50], _FIELD_TINT_A = 0.08;
+// 地形の下に見えていた色（板に範囲の黄色を重ねた色・0〜1）。地形を不透明に描くときに混ぜる（TGL_FS の説明）
+function _地形の下地色() { return _GND_BASE_RGB.map((c, i) => ((1 - _FIELD_TINT_A) * c + _FIELD_TINT_A * _FIELD_TINT_RGB[i]) / 255); }
 
 // ══ ブロックの親子（増築棟）を壊さずに消すための述語 ・2026-09-22 Codex監査で発覚 ══
 // ブロックは「同じ建屋の中の、親の壁をその範囲だけくり抜いて生やした棟」で、
@@ -1086,7 +1093,9 @@ const SETTING_DEFS = [
       ? TERRAIN_PALETTES.map(p => ({ v: p.id, label: p.label }))
       : [{ v: 0, label: '段彩（緑→茶）' }],
     note: '既定はグレー濃淡。白・土色・地面色は標高で色を変えず陰影だけで形を見せる（すぐ効く）' },
-  { id: 'terrainShade', label: '陰影の強さ', 既定: 4, min: 0, max: 10, step: 1,
+  // 【既定は真ん中・2026-12-01 ユーザー指示「デフォルトでは標高の強調は最小、陰影の強さは中央」】従来の既定は 4。
+  //   0（陰影なし）だと地面が白い板のようになり、建物や道路が透けて見える原因になった（ユーザー実機）。
+  { id: 'terrainShade', label: '陰影の強さ', 既定: 5, min: 0, max: 10, step: 1,
     note: '0＝陰影なし。上げるほど傾きの明暗がはっきりする（すぐ効く）' },
   // 等高線（2026-11-23 ユーザー要望）。色や陰影は相対的で絶対値が読めないが、
   //   等高線なら「線と線の間が 50cm」と数で分かる。0＝描かない。
@@ -1154,11 +1163,30 @@ function 設定が使えるか() { return !(typeof window !== 'undefined' && win
 // 保存しない項目（開くたびに既定から始める）。旗 window.__CONTOUR_SAVE = true で従来（全部保存する）
 const _保存する項目か = (d) => !(d.保存しない && !(typeof window !== 'undefined' && window.__CONTOUR_SAVE === true));
 // 覚えているのは「変えた項目」だけ（既定は書かない）
+// 【一度だけ「標高の強調」「陰影の強さ」を既定へ戻す・2026-12-01 ユーザー報告「透明になるのと、飛び出るのは赤で囲った2点が原因だった。
+//   デフォルトでは標高の強調は最小、陰影の強さは中央になるようにしてくれ」】
+//   覚えている値（強調10・陰影0など）は既定を変えても残るので、この2つだけ一度消す。消した印を残し、その後に変えた値は従来どおり覚える。
+//   旗 window.__SETTINGS_RESET_1201 = false で消さない（従来）
+const SETTINGS_RESET_KEY = 'wanol_layout_ui_reset_20261201';
+function _設定を一度戻す(s) {
+  if (typeof window !== 'undefined' && window.__SETTINGS_RESET_1201 === false) return s;
+  try {
+    if (localStorage.getItem(SETTINGS_RESET_KEY)) return s;
+    localStorage.setItem(SETTINGS_RESET_KEY, '1');
+    if (s && ('terrainExag' in s || 'terrainShade' in s)) {
+      const t = Object.assign({}, s); delete t.terrainExag; delete t.terrainShade;
+      if (Object.keys(t).length) localStorage.setItem(SETTINGS_KEY, JSON.stringify(t)); else localStorage.removeItem(SETTINGS_KEY);
+      console.log('[設定] 標高の強調・陰影の強さを既定に戻した（一度だけ・覚えていた値 ' + JSON.stringify({ 強調: s.terrainExag, 陰影: s.terrainShade }) + '）');
+      return t;
+    }
+  } catch (_) {}
+  return s;
+}
 function 設定を読む() {
   if (!設定が使えるか()) return {};
   const o = {};
   try {
-    const s = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    const s = _設定を一度戻す(JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}'));
     for (const d of SETTING_DEFS) { if (!_保存する項目か(d)) continue; const v = Number(s[d.id]); if (Number.isFinite(v)) o[d.id] = v; }
   } catch (_) {}
   return o;
@@ -1452,7 +1480,8 @@ window.App = function App() {
     図: { terrainShade: 1, terrainBands: 7, terrainCellM: 20,
           terrainContour: (typeof window !== 'undefined' && window.__TERRAIN_LOOK_CONTOUR === true) ? 2 : 0 },
     // 実: 細部まで陰影で描く（従来の既定）
-    実: { terrainShade: 4, terrainBands: 12, terrainCellM: 0, terrainContour: 0 },
+    //   陰影は既定と同じ値（2026-12-01 に既定を 4 → 5 にしたのに合わせる）
+    実: { terrainShade: uiSettingDefault(uiSettingDef('terrainShade')), terrainBands: 12, terrainCellM: 0, terrainContour: 0 },
   };
   const _applyTerrainLook = useCallback((名) => {
     const v = 地面の見た目[名]; if (!v) return;
@@ -1716,6 +1745,11 @@ window.App = function App() {
   // 【2026-09-29】立体（bodies）も同じ1つの stack で戻す。別の stack にすると
   //   Ctrl+Z の順序が2つに割れる（Codex監査）。csgSolids は bodies から作り直すので控えない。
   const bldUndoRef = useRef([]);
+  // 観測の口（製品は読まない）: 元に戻す控えの数と、控え1つの建物・塗りの数。2026-12-01 取り込んだ建物を消すと固まる件の切り分け
+  if (typeof window !== 'undefined') window.__bldUndoInfoForCheck = (大きさも) => ({ 数: bldUndoRef.current.length, 中身: bldUndoRef.current.map(e => (e && e.bld) ? [e.bld.length, (e.areas || []).length, e.sol ? (Array.isArray(e.sol) ? e.sol.length : Object.keys(e.sol).length) : 0] : null),
+    大きさMB: 大きさも ? bldUndoRef.current.slice(-1).map(e => e && e.bld ? { 建物: +(JSON.stringify(e.bld).length / 1048576).toFixed(1), 立体: +(JSON.stringify(e.sol || null).length / 1048576).toFixed(1), 塗り: +(JSON.stringify(e.areas || []).length / 1048576).toFixed(1) } : null) : null,
+    合計MB: +(bldUndoRef.current.reduce((t, e) => t + ((e && e.大きさ) || 0), 0) / 1048576).toFixed(3),
+    最後MB: +(((bldUndoRef.current[bldUndoRef.current.length - 1] || {}).大きさ || 0) / 1048576).toFixed(3) });
   const bldRedoRef = useRef([]);
   const bldPrevRef = useRef({ bld: buildings, bodies: [] });
   const bldSnapRef = useRef(null);
@@ -1738,12 +1772,58 @@ window.App = function App() {
   };
   // 【控えに「地面に塗る面」も入れる・2026-11-24】別の山にすると Ctrl+Z の順序が割れる
   //   （bodies を足したときと同じ作法）。足す所は5つ: ここ・下の効果・bldUndo・bldRedo・bldPushUndo
-  const _makeEntry = (bld, sol, bodies2, areas2) => ({
-    bld: JSON.parse(JSON.stringify(bld)),
-    sol: sol ? JSON.parse(JSON.stringify(sol)) : null,
-    bodies: bodies2 ? JSON.parse(JSON.stringify(bodies2)) : [],
-    areas: areas2 ? JSON.parse(JSON.stringify(areas2)) : [],
-  });
+  // 【控えの大きさを数える・2026-12-01 ユーザー報告「取り込んだ建物を消すを押すととんでもない処理が始まりパソコンが固まる」】
+  //   中身は従来と同じ（JSON で丸ごと複製）。複製のついでに文字数を「大きさ」として持ち、合計に上限を設ける（_控えを詰める）。
+  //   実測（熊本城・建物 5704件）: 控え1つ＝建物 2.9MB・立体 20.6MB・塗り 1.6MB（JSON の文字数）
+  const _makeEntry = (bld, sol, bodies2, areas2) => {
+    const s1 = JSON.stringify(bld), s2 = sol ? JSON.stringify(sol) : null;
+    const s3 = bodies2 ? JSON.stringify(bodies2) : '[]', s4 = areas2 ? JSON.stringify(areas2) : '[]';
+    return { bld: JSON.parse(s1), sol: s2 ? JSON.parse(s2) : null, bodies: JSON.parse(s3), areas: JSON.parse(s4),
+      大きさ: s1.length + (s2 ? s2.length : 0) + s3.length + s4.length };
+  };
+  // 【複製しない控え・2026-12-01】この後 state から外れて誰も書き換えない物は、複製せずそのまま控えに入れる。
+  //   写すid … 複製する建物の id の集合（この後も state に残る物）。null なら建物・立体は全部そのまま。立体（bodies）はいつも複製（小さい）。
+  //   大きさは複製しない分を点の数から見積もる（_控えを詰める に使う。JSON の文字数とおおむね同じ桁）
+  const _参照の控え = (bld0, sol0, bodies0, areas0, 写すid) => {
+    let 大 = 0;
+    const 写す = (v) => { const t = JSON.stringify(v); 大 += t.length; return JSON.parse(t); };
+    const 写すか = (id) => !!(写すid && 写すid.has(id));
+    const bld = (bld0 || []).map(b => {
+      if (b && 写すか(b.id)) return 写す(b);
+      let n = 10; for (const k of ((b && b.blocks) || [])) n += ((k && k.points) || []).length + 8;
+      大 += n * 45; return b;
+    });
+    const sol = Array.isArray(sol0) ? sol0.map(o => {
+      if (o && 写すか(o.buildingId)) return 写す(o);
+      let n = 0; for (const f of ((o && o.faces) || [])) n += ((f && f.vertices) || []).length + 4;
+      大 += n * 45; return o;
+    }) : (sol0 ? 写す(sol0) : null);
+    const areas = (areas0 || []).slice();
+    for (const a of areas) { let n = ((a && a.輪) || (a && a.中心線) || []).length + 6; for (const Q of ((a && a.穴) || [])) n += (Q || []).length; 大 += n * 45; }
+    const bodies = 写す(bodies0 || []);
+    return { bld, sol, bodies, areas, 大きさ: 大 };
+  };
+  // 元に戻す・やり直すとき、今の状態は控えの物に丸ごと置き換わる（state から外れる）ので、複製せずそのまま控えに入れる。
+  //   旗 window.__UNDO_SWAP_BY_REF = false で従来（丸ごと複製）
+  //   戻す控えに立体（sol）が無いときは今の立体が state に残るので、立体だけは複製する
+  const _入れ替える前の控え = (戻す) => {
+    if (typeof window !== 'undefined' && window.__UNDO_SWAP_BY_REF === false)
+      return _makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current);
+    const e = _参照の控え(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current, null);
+    if (!(戻す && 戻す.sol) && solidsRef.current) { const t = JSON.stringify(solidsRef.current); e.sol = JSON.parse(t); e.大きさ += t.length; }
+    return e;
+  };
+  // 控えの山の合計の大きさ（文字数）が上限を超えたら古い物から捨てる（一番新しい1つは必ず残す）。
+  //   取り込んだ建物が数千件あると控え1つが数十MBになり、従来の「100回分」だと数GBまで膨らんで画面が止まる。
+  //   小さな図（手で描いた建屋だけ）は1つが数KBなので、従来どおり100回分たまる。
+  //   window.__UNDO_SIZE_BUDGET_MB で上限（既定 120・0 で上限なし＝従来）
+  const _控えを詰める = (山) => {
+    const v = (typeof window !== 'undefined') ? window.__UNDO_SIZE_BUDGET_MB : undefined;
+    const 上限 = (Number.isFinite(v) ? v : 120) * 1048576;
+    if (!(上限 > 0)) return;
+    let 計 = 0; for (const e of 山) 計 += (e && e.大きさ) || 0;
+    while (山.length > 1 && 計 > 上限) { const e = 山.shift(); 計 -= (e && e.大きさ) || 0; }
+  };
   const _restoreEntry = (entry) => {
     // legacy形式(配列)とnew形式({bld,sol})の両方に対応
     if (Array.isArray(entry)) return { bld: entry, sol: null };
@@ -1753,6 +1833,7 @@ window.App = function App() {
     if (bldSnapRef.current !== null) {
       bldUndoRef.current.push(bldSnapRef.current);
       if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
+      _控えを詰める(bldUndoRef.current);
       bldSnapRef.current = null;
     }
     if (bldMouseUpRef.current) {
@@ -1794,8 +1875,9 @@ window.App = function App() {
     if (bldUndoRef.current.length === 0) { _undoLog('UNDO_EMPTY', {}); return; }
     const raw = bldUndoRef.current.pop();
     const entry = _restoreEntry(raw);
-    // 現在の状態（solids・立体を含む）をredoに保存
-    bldRedoRef.current.push(_makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current));
+    // 現在の状態（solids・立体を含む）をredoに保存（この後置き換わるので複製しない・_入れ替える前の控え）
+    bldRedoRef.current.push(_入れ替える前の控え(entry));
+    _控えを詰める(bldRedoRef.current);
     _undoLog('UNDO', { restored: `${entry.bld.length}bld${entry.sol ? '+sol' : ''}` });
     bldIsUndoRedoRef.current = true;
     _solidSyncBlockedForRef.current = null;
@@ -1818,8 +1900,9 @@ window.App = function App() {
     if (bldRedoRef.current.length === 0) { _undoLog('REDO_EMPTY', {}); return; }
     const raw = bldRedoRef.current.pop();
     const entry = _restoreEntry(raw);
-    // 現在の状態（solids・立体を含む）をundoに保存
-    bldUndoRef.current.push(_makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current));
+    // 現在の状態（solids・立体を含む）をundoに保存（この後置き換わるので複製しない・_入れ替える前の控え）
+    bldUndoRef.current.push(_入れ替える前の控え(entry));
+    _控えを詰める(bldUndoRef.current);
     _undoLog('REDO', { restored: `${entry.bld.length}bld${entry.sol ? '+sol' : ''}` });
     bldIsUndoRedoRef.current = true;
     _solidSyncBlockedForRef.current = null;
@@ -1835,10 +1918,22 @@ window.App = function App() {
   }, [bldCommitSnap]);
 
   // 削り出し等の操作前にundo snapshotを明示的に保存する関数（solids・立体つき）
-  const bldPushUndo = useCallback(() => {
+  // 【控えは1つ・2026-12-01】従来はここで控えを積んだ直後の変更（setBuildings など）で、上の効果が**同じ中身の控えをもう1つ**積んでいた
+  //   （取り込んだ建物を消すたびに数十MB×2・元に戻すも2回押さないと戻らない）。ここで作った控えを「ひとまとまりの変更（バースト）」の
+  //   控えとして持ち、続く変更は同じまとまりとして扱う（0.2秒後に1つだけ積む）。旗 window.__UNDO_ONE_ENTRY = false で従来。
+  // 引数 _控え … 呼ぶ側が作った控え（取り込んだ建物を消すとき・下の _消す前の控え）。無ければ従来どおり丸ごと複製
+  const bldPushUndo = useCallback((_控え) => {
     bldCommitSnap();
-    bldUndoRef.current.push(_makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current));
-    if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
+    const _e = (_控え && _控え.bld) ? _控え : _makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current);
+    if (typeof window !== 'undefined' && window.__UNDO_ONE_ENTRY === false) {
+      bldUndoRef.current.push(_e);
+      if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
+      _控えを詰める(bldUndoRef.current);
+    } else {
+      bldSnapRef.current = _e;
+      clearTimeout(bldTimerRef.current);
+      bldTimerRef.current = setTimeout(() => bldCommitSnap(), 200);
+    }
     bldRedoRef.current = [];
     _undoLog('PUSH_CARVE', {});
   }, [bldCommitSnap]);
@@ -2288,6 +2383,15 @@ window.App = function App() {
       地面に乗せた: 乗せた数, 地面に乗せなかった: 乗せた棟.length - 乗せた数 };
   };
   // 取り込んだ分を全部消す（付ける入口だけ作らない・SHAPE_MODEL_SPEC §3.7）
+  // 【消す物は複製しない・2026-12-01 ユーザー指示「建物を消すときに重くなるのは改善しろ」】
+  //   元に戻す控えは JSON で丸ごと複製していた（熊本城・建物 5,704件で約25MB）。複製と、その後に捨てる時の掃除（ガベージコレクション）で
+  //   押してから約1.1秒止まった（実測: 複製 約0.27秒・掃除 約0.8秒）。
+  //   消す建物・その立体・地面の塗りは、この後 state から外れて**誰も書き換えない**ので、控えには元の物をそのまま入れる（複製しない）。
+  //   残る物（手で描いた建屋など・少ない）は従来どおり複製する（この後書き換わるかもしれないので）。
+  //   元に戻すと控えの物が state に戻り、以後は普通の建物として扱われる（控えは山から出ているので他に持ち主はいない）。
+  //   大きさは複製しない分を点の数から見積もる（控えの上限 _控えを詰める に使う）。旗 window.__UNDO_CLEAR_BY_REF = false で従来（丸ごと複製）
+  const _消す前の控え = (今, 残) => _参照の控え(今, solidsRef.current, bodiesRef.current, groundAreasRef.current,
+    new Set(残.map(b => b && b.id)));
   const removeMapBuildings = () => {
     const 今 = buildingsRef.current || [];
     const 残 = 今.filter(b => !(b.blocks || []).some(_取込の印));
@@ -2296,7 +2400,7 @@ window.App = function App() {
     //   道路を立体から外した分をここで消さないと**消えなくなる**（Codex監査の指摘）
     const 面 = (groundAreasRef.current || []).length;
     if (!消 && !面) return 0;
-    bldPushUndo();
+    bldPushUndo((typeof window !== 'undefined' && window.__UNDO_CLEAR_BY_REF === false) ? undefined : _消す前の控え(今, 残));
     if (消) setBuildings(残);
     if (面) setGroundAreas([]);
     return 消 + 面;
@@ -10728,8 +10832,11 @@ window.App = function App() {
           }
           // 自己診断の切り分け用（製品は立てない）: 地面を GPU で描く仕事そのものを止める
           if (typeof window !== 'undefined' && window.__PROBE_SKIP_TERRAIN_GL === true) { if (typeof terrainGLClear === 'function') terrainGLClear(G); _gl描いた = true; }
+          // 【地形を不透明に描く・2026-12-01】下に見えていた色（板＋範囲の黄色＝_地形の下地色）と 3:7 で混ぜた色を不透明で描く（terrainGL.js の TGL_FS の説明）。
+          //   canvas の CSS opacity はこのとき 1（下の JSX）。旗 window.__TERRAIN_OPAQUE = false で従来（0.7 で透かす）
           else _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
-            _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null);
+            Object.assign({}, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
+              _地形を不透明に() ? { 下地: [..._地形の下地色(), 0.7] } : null));
           if (typeof window !== 'undefined') window.__terrainGLLines = G.線数 || 0;   // 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
         }
       } catch (e) { terrainGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) }; }
@@ -21624,8 +21731,8 @@ window.App = function App() {
                 const _gGX = Math.max(2, Math.round(TW * mpp / 10));
                 const _gGY = Math.max(2, Math.round(TH * mpp / 10));
                 const els = [
-                  <polygon key="gnd-base" points={_twPts.map(p=>`${p.x},${p.y}`).join(" ")} fill="rgba(224,228,234,0.96)" />,
-                  <polygon key="gnd" points={fieldPts.map(p=>`${p.x},${p.y}`).join(" ")} fill="rgba(255,220,50,0.08)" stroke="#EAB308" strokeWidth={1.5} />,
+                  <polygon key="gnd-base" points={_twPts.map(p=>`${p.x},${p.y}`).join(" ")} fill={`rgba(${_GND_BASE_RGB.join(",")},${_GND_BASE_A})`} />,
+                  <polygon key="gnd" points={fieldPts.map(p=>`${p.x},${p.y}`).join(" ")} fill={`rgba(${_FIELD_TINT_RGB.join(",")},${_FIELD_TINT_A})`} stroke="#EAB308" strokeWidth={1.5} />,
                 ];
                 // 地上グリッド（ズームイン時のみ表示）
                 if (camZoom >= 1) {
@@ -21664,10 +21771,11 @@ window.App = function App() {
               層: 背面SVG（地下・遮蔽板・グリッド）→ この canvas（地形の面）→ 前面SVG（等高線・崖・建屋…）。
               半透明は要素の CSS opacity で1回だけ（1面ずつ globalAlpha にすると重なりが濃くなる）。 */}
           {/* 地面の面（WebGL）。2D の canvas より**下**＝地面の上に道路の塗りが乗る。
-              半透明は今までと同じ CSS opacity 0.7（下の背面SVG が透ける作りを変えない）。 */}
+              【2026-12-01】不透明に描く（下に見えていた色をあらかじめ混ぜる＝板の上は従来と同じ色・板からはみ出した山は透けない）。
+              旗 window.__TERRAIN_OPAQUE = false で従来（CSS opacity 0.7 で下の背面SVG を透かす）。 */}
           <canvas ref={terrainGLCanvasRef} data-terrain-gl="1"
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
-              pointerEvents: 'none', opacity: 0.7 }} />
+              pointerEvents: 'none', opacity: _地形を不透明に() ? 1 : 0.7 }} />
           {/* 道路・水面の塗り（WebGL の型抜き・2026-11-30）。地面の上・2D の canvas の下。半透明は同じ 0.7 */}
           <canvas ref={groundPaintGLCanvasRef} data-ground-paint-gl="1"
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
