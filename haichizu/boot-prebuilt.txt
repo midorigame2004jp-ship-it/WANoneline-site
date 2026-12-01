@@ -1,4 +1,4 @@
-3144998-pfancy
+3146190-1kro4pb
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;// ===== models/equipmentMaster.js =====
 /**
  * equipmentMaster.js
@@ -8630,7 +8630,11 @@ let 乗せた数=乗せた棟.length;if(乗せた数&&!(typeof window!=='undefin
 //   大きさは複製しない分を点の数から見積もる（控えの上限 _控えを詰める に使う）。旗 window.__UNDO_CLEAR_BY_REF = false で従来（丸ごと複製）
 const _消す前の控え=(今,残)=>_参照の控え(今,solidsRef.current,bodiesRef.current,groundAreasRef.current,new Set(残.map(b=>b&&b.id)));const removeMapBuildings=()=>{const 今=buildingsRef.current||[];const 残=今.filter(b=>!(b.blocks||[]).some(_取込の印));const 消=今.length-残.length;// 【塗る面も同じボタンで消す・2026-11-24】blocks の印で消す作りなので、
 //   道路を立体から外した分をここで消さないと**消えなくなる**（Codex監査の指摘）
-const 面=(groundAreasRef.current||[]).length;if(!消&&!面)return 0;bldPushUndo(typeof window!=='undefined'&&window.__UNDO_CLEAR_BY_REF===false?undefined:_消す前の控え(今,残));if(消)setBuildings(残);if(面)setGroundAreas([]);return 消+面;};// 〔⌁ 掃引〕の確定。通り（経路）＋ 欄の値 → ブロック1つ・2026-10-04
+const 面=(groundAreasRef.current||[]).length;if(!消&&!面)return 0;bldPushUndo(typeof window!=='undefined'&&window.__UNDO_CLEAR_BY_REF===false?undefined:_消す前の控え(今,残));if(消)setBuildings(残);// 【立体も同じ時に外す・2026-12-01 ユーザー報告「消す処理がまだ重いんじゃないのか」】
+//   立体は建物が変わった後の効果（SOLID_SYNC）で作り直すので、消した直後の1回の描き直しでは立体が 5,704件ぶん残っていた。
+//   その1回は「取り込んだ建物が無い＝3次元図を GPU で描かない」扱いになり、残った立体の面を全部 SVG の部品として作っていた（実測: 消した直後の止まる時間の大半）。
+//   消す建物の立体を同じ時に外せば、最初の描き直しから正しい数になる。旗 window.__CLEAR_SOLIDS_TOGETHER = false で従来
+if(消&&!(typeof window!=='undefined'&&window.__CLEAR_SOLIDS_TOGETHER===false)){const 残る=new Set(残.map(b=>b&&b.id));setSolids(prev=>Array.isArray(prev)?prev.filter(o=>o&&残る.has(o.buildingId)):prev);}if(面)setGroundAreas([]);return 消+面;};// 〔⌁ 掃引〕の確定。通り（経路）＋ 欄の値 → ブロック1つ・2026-10-04
 // 【形ごとの処理を書かない】ここがやるのは「欄の値を makeSweptBlock へ渡す」だけ。
 //   ケーブルラックか配管か梁か切妻屋根かは、**断面と経路の違いでしかない**。
 //   形が増えても、ここには1行も足さない
@@ -11056,7 +11060,10 @@ const _面あり=!!(terrainMesh&&_terrainCanvasOn());const _塗るか=!(typeof w
 //   式は geometry.js の makeProjector 1本（project3D もこれを使う）＝別の投影を作らない。
 //   旗 window.__TERRAIN_FAST_PROJ = false で従来（proj をそのまま呼ぶ）＝陽性対照。
 const _速proj=!(typeof window!=='undefined'&&window.__TERRAIN_FAST_PROJ===false)&&typeof makeProjector==='function';const _c5=_速proj?_camNow():null;const _P=_速proj?makeProjector(_c5[0],_c5[1],_c5[2],_c5[3],_c5[4]):null;// proj と同じ約束（pz はグリッドpx で受け、中でメートルに直す）
-const _地面の投影=_速proj?(x,y,z)=>_P(x,y,(z||0)*_mpp):proj;if(!_面あり&&!_塗りあり){ctx.restore();if(typeof window!=='undefined')window.__terrainCanvasInfo={面:0,塗り:0,ms:0,回:((window.__terrainCanvasInfo||{}).回||0)+1};return;}let 面数=0;const 束=new Map();// 【色の式は if の外・2026-11-24】WebGL と canvas 2D が**同じ式**を使う。
+const _地面の投影=_速proj?(x,y,z)=>_P(x,y,(z||0)*_mpp):proj;if(!_面あり&&!_塗りあり){ctx.restore();// 【描く物が無くなったら GPU の絵も消す・2026-12-01 ユーザー報告「消した後道路とかの残骸が残ってる」】
+//   地面も塗りも無いときはここで戻るが、地面と道路・水面の WebGL の canvas は前の絵を持ったままだった
+//   （地面を作らずに建物を取り込んで消すと、道路の絵だけ残って、カメラを動かすとずれて見えた）。旗 window.__CLEAR_GL_WHEN_EMPTY = false で従来
+if(!(typeof window!=='undefined'&&window.__CLEAR_GL_WHEN_EMPTY===false)){if(terrainGLRef.current&&terrainGLRef.current.gl&&typeof terrainGLClear==='function')terrainGLClear(terrainGLRef.current);if(groundPaintGLRef.current&&groundPaintGLRef.current.gl&&typeof groundPaintGLClear==='function')groundPaintGLClear(groundPaintGLRef.current);}if(typeof window!=='undefined')window.__terrainCanvasInfo={面:0,塗り:0,ms:0,回:((window.__terrainCanvasInfo||{}).回||0)+1};return;}let 面数=0;const 束=new Map();// 【色の式は if の外・2026-11-24】WebGL と canvas 2D が**同じ式**を使う。
 //   中に置くと WebGL 側から見えず「段 is not defined」で地面が描かれない（実際に踏んだ）。
 const 段=uiSettingValue(uiSettings,'terrainBands');const _pal=terrainPalette(uiSettingValue(uiSettings,'terrainPalette'));const 強=uiSettingValue(uiSettings,'terrainShade')/10;const 陰=強>0&&!(typeof window!=='undefined'&&window.__TERRAIN_SHADE===false);const _shade=(css,m)=>{const g=/rgb\((\d+),\s*(\d+),\s*(\d+)\)/.exec(css);if(!g)return css;const f=1+(m-0.5)*2*強;const v=x=>Math.max(0,Math.min(255,Math.round(Number(x)*f)));return'rgb('+v(g[1])+','+v(g[2])+','+v(g[3])+')';};// ══ 地面の面を WebGL で描く・2026-11-24 ══
 //   使えなければ（旗OFF・WebGL 無し・失敗）下の canvas 2D へ落ちる。分岐はここ1か所。

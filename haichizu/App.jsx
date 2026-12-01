@@ -2402,6 +2402,14 @@ window.App = function App() {
     if (!消 && !面) return 0;
     bldPushUndo((typeof window !== 'undefined' && window.__UNDO_CLEAR_BY_REF === false) ? undefined : _消す前の控え(今, 残));
     if (消) setBuildings(残);
+    // 【立体も同じ時に外す・2026-12-01 ユーザー報告「消す処理がまだ重いんじゃないのか」】
+    //   立体は建物が変わった後の効果（SOLID_SYNC）で作り直すので、消した直後の1回の描き直しでは立体が 5,704件ぶん残っていた。
+    //   その1回は「取り込んだ建物が無い＝3次元図を GPU で描かない」扱いになり、残った立体の面を全部 SVG の部品として作っていた（実測: 消した直後の止まる時間の大半）。
+    //   消す建物の立体を同じ時に外せば、最初の描き直しから正しい数になる。旗 window.__CLEAR_SOLIDS_TOGETHER = false で従来
+    if (消 && !(typeof window !== 'undefined' && window.__CLEAR_SOLIDS_TOGETHER === false)) {
+      const 残る = new Set(残.map(b => b && b.id));
+      setSolids(prev => Array.isArray(prev) ? prev.filter(o => o && 残る.has(o.buildingId)) : prev);
+    }
     if (面) setGroundAreas([]);
     return 消 + 面;
   };
@@ -10666,6 +10674,13 @@ window.App = function App() {
     const _地面の投影 = _速proj ? ((x, y, z) => _P(x, y, (z || 0) * _mpp)) : proj;
     if (!_面あり && !_塗りあり) {
       ctx.restore();
+      // 【描く物が無くなったら GPU の絵も消す・2026-12-01 ユーザー報告「消した後道路とかの残骸が残ってる」】
+      //   地面も塗りも無いときはここで戻るが、地面と道路・水面の WebGL の canvas は前の絵を持ったままだった
+      //   （地面を作らずに建物を取り込んで消すと、道路の絵だけ残って、カメラを動かすとずれて見えた）。旗 window.__CLEAR_GL_WHEN_EMPTY = false で従来
+      if (!(typeof window !== 'undefined' && window.__CLEAR_GL_WHEN_EMPTY === false)) {
+        if (terrainGLRef.current && terrainGLRef.current.gl && typeof terrainGLClear === 'function') terrainGLClear(terrainGLRef.current);
+        if (groundPaintGLRef.current && groundPaintGLRef.current.gl && typeof groundPaintGLClear === 'function') groundPaintGLClear(groundPaintGLRef.current);
+      }
       if (typeof window !== 'undefined') window.__terrainCanvasInfo = { 面: 0, 塗り: 0, ms: 0, 回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1 };
       return;
     }
