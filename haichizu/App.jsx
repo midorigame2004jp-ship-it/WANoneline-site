@@ -21143,8 +21143,10 @@ window.App = function App() {
             })()}
             {/* 【地面の見た目・2026-11-26 ユーザー指示「図で描いたような形にならないか」】
                 既にある設定を束ねて切り替えるだけ（歯車から個別に変えられる）。
-                旗 window.__TERRAIN_LOOK_BTN = false で出さない＝従来。 */}
-            {!(typeof window !== 'undefined' && window.__TERRAIN_LOOK_BTN === false) && (
+                【消した・2026-12-01 ユーザー指示「いらんから消せ一本化しろ」】図と実の違いは陰影 3/5・段 7/12 だけになり（単色の配色では陰影だけ）、
+                押すと歯車で決めた値（1マスの大きさなど）を黙って上書きしていた。地面の見た目は歯車の設定に一本化する。
+                旗 window.__TERRAIN_LOOK_BTN = true で出す（従来）。 */}
+            {(typeof window !== 'undefined' && window.__TERRAIN_LOOK_BTN === true) && (
               <span data-terrain-look="1"
                 style={{ display: 'inline-flex', gap: 2, alignItems: 'center', marginLeft: 4 }}
                 title="地面の見た目（図＝陰影を弱く段をはっきり／実＝細部まで陰影）。等高線は歯車の「等高線の間隔」で出す">
