@@ -385,8 +385,18 @@ function clipPolygonByPolygon(A, B) {
   const 段 = [];
   const 入れる = (P) => { for (let i = 0; i < P.length; i++) 段.push({ a: P[i], b: P[(i + 1) % P.length], t: [0, 1] }); };
   入れる(A); 入れる(B);
+  // 【A と B が触れていないときは面をたどらない・2026-12-01 ユーザー報告「熊本城近辺で3次元図が全部グレー」】
+  //   A の辺と B の辺がどこでも交わらない・触れないと、2つの輪は別々の塊になる。面をたどると B の輪がそのまま1つの面になり
+  //   （中の A は穴として見えない）、その面の「中の1点」を B の角の近くに打つ。A が B の角のすぐそばにあると、その点が A の中に落ち、
+  //   **B（範囲）全体を A∩B と答えていた**（実測: 範囲の左上の角から数mの建物 1033 グリッド² → 範囲と同じ大きさの建物）。
+  //   触れていなければ答えは「A が B の中なら A／B が A の中なら B／どちらでもなければ無し」で決まる。
+  //   旗 window.__CLIP_DISJOINT_FIX = false で従来（面をたどる）＝陽性対照。
+  const _触れない時 = !(typeof window !== 'undefined' && window.__CLIP_DISJOINT_FIX === false);
+  let _触れた = false;
+  const _nA = A.length;
   // 交点（重なって平行な辺は、相手の端点を割り点にする）
   for (let i = 0; i < 段.length; i++) for (let j = i + 1; j < 段.length; j++) {
+    const _AとB = (i < _nA) !== (j < _nA);
     const s = 段[i], u = 段[j];
     const rx = s.b.x - s.a.x, ry = s.b.y - s.a.y, qx = u.b.x - u.a.x, qy = u.b.y - u.a.y;
     const den = rx * qy - ry * qx, wx = u.a.x - s.a.x, wy = u.a.y - s.a.y;
@@ -394,14 +404,22 @@ function clipPolygonByPolygon(A, B) {
     if (Math.abs(den) <= eps * Math.sqrt(L1 * L2)) {
       // 平行: 同じ直線上なら端点を相手の上に割り点として足す
       if (Math.abs(wx * ry - wy * rx) > eps * Math.sqrt(L1) * 10) continue;
-      for (const p of [u.a, u.b]) { const t = ((p.x - s.a.x) * rx + (p.y - s.a.y) * ry) / L1; if (t > 0 && t < 1) s.t.push(t); }
-      for (const p of [s.a, s.b]) { const t = ((p.x - u.a.x) * qx + (p.y - u.a.y) * qy) / L2; if (t > 0 && t < 1) u.t.push(t); }
+      let _重 = false;
+      for (const p of [u.a, u.b]) { const t = ((p.x - s.a.x) * rx + (p.y - s.a.y) * ry) / L1; if (t > 0 && t < 1) s.t.push(t); if (t >= -1e-12 && t <= 1 + 1e-12) _重 = true; }
+      for (const p of [s.a, s.b]) { const t = ((p.x - u.a.x) * qx + (p.y - u.a.y) * qy) / L2; if (t > 0 && t < 1) u.t.push(t); if (t >= -1e-12 && t <= 1 + 1e-12) _重 = true; }
+      if (_AとB && _重) _触れた = true;
       continue;
     }
     const t = (wx * qy - wy * qx) / den, v = (wx * ry - wy * rx) / den;
     const tol = 1e-12;
     if (t < -tol || t > 1 + tol || v < -tol || v > 1 + tol) continue;
     s.t.push(Math.max(0, Math.min(1, t))); u.t.push(Math.max(0, Math.min(1, v)));
+    if (_AとB) _触れた = true;
+  }
+  if (_触れない時 && !_触れた) {
+    if (中(B, A[0])) return [A];
+    if (中(A, B[0])) return [B];
+    return [];
   }
   // 頂点を作る（近い点は1つにまとめる）
   const 頂 = [], 鍵 = new Map(), g = eps * 1e3 || 1e-6;
