@@ -1477,7 +1477,13 @@ window.App = function App() {
     // 図: 陰影を弱め、段をはっきりさせる。細かさを落とすので**軽い**
     //   等高線は出さない（2026-11-29 ユーザー指示「初めての時に等高線がないのだから2回目も等高線はデフォルトで非表示でよい」）。
     //   出すときは歯車の「等高線の間隔」で選ぶ。旗 window.__TERRAIN_LOOK_CONTOUR === true で従来（図で等高線2＝1m間隔）。
-    図: { terrainShade: 1, terrainBands: 7, terrainCellM: 20,
+    // 【凹凸が見えるように・2026-12-01 ユーザー報告「図にしたときに確かに図っぽくはあるんだが凹凸が見て取れないのは問題ではないのか」】
+    //   従来は陰影 1・1マス 20m。細かい地形も同じ 20m になるので土手が消え、白い配色では陰影もほぼ無く平らな板に見えた。
+    //   陰影は 3（実の 5 より弱い）・1マスは自動（標高データの細かさ）にする。段の数（7）は図のまま。
+    //   旗 window.__TERRAIN_LOOK_ZU_OLD = true で従来（陰影 1・20m）
+    図: (typeof window !== 'undefined' && window.__TERRAIN_LOOK_ZU_OLD === true)
+        ? { terrainShade: 1, terrainBands: 7, terrainCellM: 20, terrainContour: 0 }
+        : { terrainShade: 3, terrainBands: 7, terrainCellM: 0,
           terrainContour: (typeof window !== 'undefined' && window.__TERRAIN_LOOK_CONTOUR === true) ? 2 : 0 },
     // 実: 細部まで陰影で描く（従来の既定）
     //   陰影は既定と同じ値（2026-12-01 に既定を 4 → 5 にしたのに合わせる）
@@ -7317,10 +7323,11 @@ window.App = function App() {
       return b ? JSON.parse(JSON.stringify(b)) : null; };
     // 【観測の口・2026-11-26】その場所の地面の高さ（メートル）。製品は読まない。
     //   「建物が地面に埋まる」を数値で切り分けるのに要る（絵だけでは原因が決まらない）。
-    window.__terrainZAt = (x, y) => {
+    window.__terrainZAt = (x, y, 細かさ) => {
       if (!terrainDraw || typeof terrainZAt !== 'function') return null;
-      const _d = _terrainDiv();
-      return { m: terrainZAt(terrainDraw, TW, TH, x, y, 1, 1, _d),
+      // 細かさ（網目の数）を渡すとその網目で読む（'元' なら取り込んだ点そのまま）。検査が粗い網目と細かい網目を比べる
+      const _d = 細かさ === '元' ? Math.max(terrainDraw.cols || 0, terrainDraw.rows || 0) : (細かさ || _terrainDiv());
+      return { m: terrainZAt(terrainDraw, TW, TH, x, y, 1, 1, _d), 網目: _d, 格子: [terrainDraw.cols, terrainDraw.rows],
                px: terrainZAt(terrainDraw, TW, TH, x, y, terrainExag, _terrainMToPx(), _d) };
     };
     // 地面メッシュの z（px）の範囲＝**実際に描かれる高さ**
@@ -10703,6 +10710,7 @@ window.App = function App() {
     //   使えなければ（旗OFF・WebGL 無し・失敗）下の canvas 2D へ落ちる。分岐はここ1か所。
     let _gl描いた = 0;
     let _塗りの細かさ = null;   // 止まっていて細かい地形を描いたときの網目の数（道路・水面の塗りも同じ細かさの高さに乗せる）
+    let _細の面陰 = false;     // 細かい地形を面ごとの傾きで陰影するか（2026-12-01）
     const _GLon = !(typeof window !== 'undefined' && window.__TERRAIN_WEBGL === false)
       && typeof terrainGLCreate === 'function' && typeof makeProjMatrix === 'function';
     if (_GLon && _面あり) {
@@ -10775,7 +10783,10 @@ window.App = function App() {
           const _動いても細 = typeof window !== 'undefined' && window.__TERRAIN_FINE_WHILE_MOVING === true;
           const _細st = (cabMovingNowRef.current && !_動いても細) ? null : _terrainFineStep();
           if (_細st && typeof terrainGLUploadFine === 'function') {
-            const _鍵細 = [_版, _細st, TW, TH].join('|');
+            // 【面ごとの陰影・2026-12-01】使えるなら点の色に陰影を掛けず、GPU で面の傾きから掛ける（terrainGL.js の TGL_FS の説明）。
+            //   明るさの絶対基準（__TERRAIN_SHADE_ABS）を切っているときは従来の点ごと
+            const _面陰 = 陰 && !!G.面陰 && !(typeof window !== 'undefined' && window.__TERRAIN_SHADE_ABS === false);
+            const _鍵細 = [_版, _細st, TW, TH, _面陰 ? '面' : '点'].join('|');
             let F = terrainFineRef.current;
             if (!F || F.mesh !== terrainMesh || F.鍵 !== _鍵細) {
               const _t0 = performance.now();
@@ -10789,17 +10800,17 @@ window.App = function App() {
                 for (let v = 0; v < M.頂点; v++) {
                   const kc = _pal.単色 ? 0 : Math.max(0, Math.min(段 - 1, Math.floor(M.t[v] * 段)));
                   const c = 帯[kc]; let r0 = c[0], g0 = c[1], b0 = c[2];
-                  if (陰) { const f = 1 + (M.明[v] - 0.5) * 2 * 強; r0 = Math.max(0, Math.min(255, Math.round(r0 * f))); g0 = Math.max(0, Math.min(255, Math.round(g0 * f))); b0 = Math.max(0, Math.min(255, Math.round(b0 * f))); }
+                  if (陰 && !_面陰) { const f = 1 + (M.明[v] - 0.5) * 2 * 強; r0 = Math.max(0, Math.min(255, Math.round(r0 * f))); g0 = Math.max(0, Math.min(255, Math.round(g0 * f))); b0 = Math.max(0, Math.min(255, Math.round(b0 * f))); }
                   col[v * 4] = r0; col[v * 4 + 1] = g0; col[v * 4 + 2] = b0; col[v * 4 + 3] = 255;
                 }
               }
               F = terrainFineRef.current = { mesh: terrainMesh, 鍵: _鍵細, M, col, ms: +(performance.now() - _t0).toFixed(0) };
             }
-            if (F.M && F.col && terrainGLUploadFine(G, F.M.pos, F.col, F.M.idx, _鍵細)) _細 = F;
+            if (F.M && F.col && terrainGLUploadFine(G, F.M.pos, F.col, F.M.idx, _鍵細)) { _細 = F; _細の面陰 = _面陰; }
           }
           _塗りの細かさ = _細 ? Math.round((Math.max(terrainDraw.cols, terrainDraw.rows) - 1) / _細.M.step) + 1 : null;
           if (typeof window !== 'undefined') window.__terrainFineInfo = _細
-            ? { 使った: true, 頂点: _細.M.頂点, 面: _細.M.面, 何点おき: _細.M.step, 作った時間ms: _細.ms, 粗い面: terrainMesh.quads.length }
+            ? { 使った: true, 頂点: _細.M.頂点, 面: _細.M.面, 何点おき: _細.M.step, 作った時間ms: _細.ms, 粗い面: terrainMesh.quads.length, 面ごとの陰影: _細の面陰 }
             : { 使った: false, 理由: cabMovingNowRef.current ? '動かしている' : (_細st ? 'GPU に送れない' : '粗い網目と同じ細かさ（または旗で切）'), 粗い面: terrainMesh.quads.length };
           const _c5g = _camNow();
           // depth の範囲は地形の外接箱の8隅から（固定値だと拡大時に切れる）
@@ -10853,6 +10864,8 @@ window.App = function App() {
           //   canvas の CSS opacity はこのとき 1（下の JSX）。旗 window.__TERRAIN_OPAQUE = false で従来（0.7 で透かす）
           else _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
             Object.assign({}, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
+              (_細 && _細の面陰 && typeof LIGHT !== 'undefined') ? { 面陰: { 強, 平: LIGHT[2], 光: LIGHT,
+                幅: Math.max(1e-6, ((typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_SHADE_SLOPE)) ? Math.max(0.01, window.__TERRAIN_SHADE_SLOPE) : SHADE_REF_SLOPE) * Math.hypot(LIGHT[0], LIGHT[1])) } } : null,
               _地形を不透明に() ? { 下地: [..._地形の下地色(), 0.7] } : null));
           if (typeof window !== 'undefined') window.__terrainGLLines = G.線数 || 0;   // 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
         }
@@ -21140,7 +21153,8 @@ window.App = function App() {
                     onClick={(e) => { e.stopPropagation(); _applyTerrainLook(n); }}
                     style={{ padding: '1px 5px', border: 'none', borderRadius: 3, cursor: 'pointer',
                       fontSize: 8, fontWeight: 600, color: '#FFF',
-                      background: (uiSettingValue(uiSettings, 'terrainShade') <= 2 ? (n === '図') : (n === '実'))
+                      // 【どちらを選んでいるか・2026-12-01】陰影・段・1マスが見た目の値と同じ方を光らせる（図の陰影を 3 にしたので、陰影2以下で決める従来の判定は使えない）
+                      background: (['terrainShade', 'terrainBands', 'terrainCellM'].every(k => uiSettingValue(uiSettings, k) === 地面の見た目[n][k]))
                         ? '#0F766E' : 'rgba(255,255,255,0.15)' }}>{n}</button>
                 ))}
               </span>

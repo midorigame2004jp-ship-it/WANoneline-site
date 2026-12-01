@@ -25,9 +25,11 @@ const TGL_VS = [
   'attribute vec4 aCol;',
   'uniform mat4 uMVP;',
   'varying vec4 vCol;',
+  'varying vec3 vPos;',
   'void main() {',
   '  gl_Position = uMVP * vec4(aPos, 1.0);',
   '  vCol = aCol;',
+  '  vPos = aPos;',
   '}',
 ].join('\n');
 
@@ -39,15 +41,37 @@ const TGL_VS = [
 //     面（a=1）… k·c + (1−k)·p を不透明に＝板の上では従来の「0.7 で透かして板に重ねた色」と同じ。はみ出した所は透けない。
 //     等高線（a<1・乗算済みで重ね塗り）… 地面の色 D=k·t+(1−k)·p に重ねると k·a·L + k·(1−a)·t + (1−k)·p＝従来と同じ色。
 //   uUnder.a が 0 なら従来どおり（そのままの色）。
-const TGL_FS = [
-  'precision mediump float;',
+// 【細かい地形は面ごとの傾きで陰影をつける・2026-12-01 ユーザー報告「見る場所を広くすると土手が小さく見える」】
+//   細かい地形（止まっているとき・広い範囲で使う）は点ごとに明るさを決め、面の中は補間していた。点の明るさは
+//   両隣の点（5mメッシュなら10m先）の差から出すので、幅1〜2マスの土手は頂上で左右の傾きが打ち消し合い、平らな所と同じ明るさになった。
+//   狭い範囲（粗い網目）は面ごとに自分の傾きで塗るので、同じ高さの土手がはっきり出ていた（高さそのものは同じ・実測）。
+//   uShade.x > 0 のとき、面の傾きを画面上の位置の変化（dFdx・dFdy）から出し、terrain.js と同じ式で明るさを決めて色に掛ける。
+//   uShade = (使う, 強さ, 平らな面の明るさ, 幅)・uLight = 光の向き（terrain.js の LIGHT）。位置の単位は x・y・z ともグリッドpx（傾きは強調込み）。
+//   使えない（拡張が無い・高い精度が無い）ときは従来の点ごとの明るさのまま（呼ぶ側が G.面陰 を見て色を決める）。
+const _TGL_FS_BODY = [
   'varying vec4 vCol;',
+  'varying vec3 vPos;',
   'uniform vec4 uUnder;',
+  'uniform vec4 uShade;',
+  'uniform vec3 uLight;',
   'void main() {',
-  '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * vCol.a, vCol.rgb, uUnder.a), vCol.a);',
-  '  else gl_FragColor = vCol;',
+  '  vec4 c = vCol;',
+  '  #ifdef FACE_SHADE',
+  '  if (uShade.x > 0.5) {',
+  '    vec3 n = normalize(cross(dFdx(vPos), dFdy(vPos)));',
+  '    if (n.z < 0.0) n = -n;',
+  '    float b = max(0.0, dot(n, uLight));',
+  '    float m = clamp(0.5 + (b - uShade.z) / (2.0 * uShade.w), 0.0, 1.0);',
+  '    float f = 1.0 + (m - 0.5) * 2.0 * uShade.y;',
+  '    c = vec4(clamp(c.rgb * f, 0.0, c.a), c.a);',
+  '  }',
+  '  #endif',
+  '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * c.a, c.rgb, uUnder.a), c.a);',
+  '  else gl_FragColor = c;',
   '}',
-].join('\n');
+];
+const TGL_FS = ['precision mediump float;', ..._TGL_FS_BODY].join('\n');
+const TGL_FS_FACE = ['#extension GL_OES_standard_derivatives : enable', 'precision highp float;', '#define FACE_SHADE 1', ..._TGL_FS_BODY].join('\n');
 
 function _tglShader(gl, 種, src) {
   const sh = gl.createShader(種);
@@ -74,9 +98,18 @@ function terrainGLCreate(canvas) {
   } catch (e) { return null; }
   if (!gl) return null;
   let prog;
+  // 面ごとの陰影が使えるか（画面上の変化を取る拡張と、高い精度の小数）。旗 window.__TERRAIN_FINE_FACE_SHADE = false で使わない
+  let 面陰 = false;
+  try {
+    const hp = gl.getShaderPrecisionFormat && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
+    面陰 = !(typeof window !== 'undefined' && window.__TERRAIN_FINE_FACE_SHADE === false)
+      && !!gl.getExtension('OES_standard_derivatives') && !!(hp && hp.precision > 0);
+  } catch (e) { 面陰 = false; }
   try {
     const vs = _tglShader(gl, gl.VERTEX_SHADER, TGL_VS);
-    const fs = _tglShader(gl, gl.FRAGMENT_SHADER, TGL_FS);
+    let fs;
+    if (面陰) { try { fs = _tglShader(gl, gl.FRAGMENT_SHADER, TGL_FS_FACE); } catch (e) { 面陰 = false; } }
+    if (!fs) fs = _tglShader(gl, gl.FRAGMENT_SHADER, TGL_FS);
     prog = gl.createProgram();
     gl.attachShader(prog, vs); gl.attachShader(prog, fs);
     gl.linkProgram(prog);
@@ -95,6 +128,9 @@ function terrainGLCreate(canvas) {
     aCol: gl.getAttribLocation(prog, 'aCol'),
     uMVP: gl.getUniformLocation(prog, 'uMVP'),
     uUnder: gl.getUniformLocation(prog, 'uUnder'),
+    uShade: gl.getUniformLocation(prog, 'uShade'),
+    uLight: gl.getUniformLocation(prog, 'uLight'),
+    面陰,
     bufPos: gl.createBuffer(),
     bufCol: gl.createBuffer(),
     数: 0, 版: null,
@@ -155,6 +191,7 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
   gl.uniformMatrix4fv(G.uMVP, false, mat);
   // opts.下地 … [r, g, b, 地形の割合]（0〜1）。渡さなければ従来（そのままの色・canvas の CSS opacity で透かす）
   { const u = (opts && opts.下地) || [0, 0, 0, 0]; if (G.uUnder) gl.uniform4f(G.uUnder, u[0], u[1], u[2], u[3]); }
+  if (G.uShade) gl.uniform4f(G.uShade, 0, 0, 0, 1);
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos);
   gl.enableVertexAttribArray(G.aPos);
   gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
@@ -169,7 +206,11 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
     gl.bindBuffer(gl.ARRAY_BUFFER, F.bufPos); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
     gl.bindBuffer(gl.ARRAY_BUFFER, F.bufCol); gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, F.bufIdx);
+    // opts.面陰 = { 強, 平, 幅, 光:[x,y,z] } … 細かい地形だけ面ごとの傾きで陰影（色は陰影を掛けていない地の色で送ってある）
+    const _面陰 = !!(opts.面陰 && G.面陰 && G.uShade);
+    if (_面陰) { const o = opts.面陰; gl.uniform4f(G.uShade, 1, o.強, o.平, o.幅); gl.uniform3f(G.uLight, o.光[0], o.光[1], o.光[2]); }
     gl.drawElements(gl.TRIANGLES, F.数, gl.UNSIGNED_INT, 0);
+    if (_面陰) gl.uniform4f(G.uShade, 0, 0, 0, 1);
     if (opts.壁数 > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
