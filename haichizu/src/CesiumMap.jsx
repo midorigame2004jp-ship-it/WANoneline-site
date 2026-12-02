@@ -359,17 +359,26 @@ function _cesiumStartOwnLoop(viewer, el, mode) {
 function _cesiumVertPointsOn() {
   return !(typeof window !== 'undefined' && window.__CESIUM_VERT_POINTS_PRIMITIVE === false);
 }
+// 【普段は見えない印の縁の色・2026-12-02 ユーザー要望「カーソルを当てた時だけ水色の点が出るようにできないのか」】
+//   印は「大きさ1・不透明度 0.01」で見えないつもりだったが、縁の色が不透明の水色のままだったので、Cesium の点の描き方
+//   （縁の色と中の色を混ぜる）で縁の水色が出て、実際には見えていた（実測: 約650件で水色の画素 9,980 → 縁も透明にすると 76。
+//   印を消したときは 51）。縁も透明にする。カーソルで拾えるのは変わらない（30個中30個）。光らせた後に戻すときも同じ色へ戻す。
+//   旗 window.__CESIUM_VERT_MARKER_HIDDEN = false で従来（縁は不透明の水色＝点が見える）＝陽性対照
+function _cesiumVertMarkerOutline() {
+  return (typeof window !== 'undefined' && window.__CESIUM_VERT_MARKER_HIDDEN === false)
+    ? Cesium.Color.CYAN : Cesium.Color.CYAN.withAlpha(0.01);
+}
 function _cesiumAddVertMarker(v, position, info) {
   if (!_cesiumVertPointsOn()) {
     return v.entities.add({
       position,
-      point: { pixelSize: 1, color: Cesium.Color.CYAN.withAlpha(0.01), outlineColor: Cesium.Color.CYAN, outlineWidth: 0, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      point: { pixelSize: 1, color: Cesium.Color.CYAN.withAlpha(0.01), outlineColor: _cesiumVertMarkerOutline(), outlineWidth: 0, disableDepthTestDistance: Number.POSITIVE_INFINITY },
       _vertexInfo: info,
     });
   }
   if (!v._vertPoints || v._vertPoints.isDestroyed()) v._vertPoints = v.scene.primitives.add(new Cesium.PointPrimitiveCollection());
   const M = { _vertexInfo: info, _isVertMarker: true, point: null };
-  M.point = v._vertPoints.add({ position, pixelSize: 1, color: Cesium.Color.CYAN.withAlpha(0.01), outlineColor: Cesium.Color.CYAN,
+  M.point = v._vertPoints.add({ position, pixelSize: 1, color: Cesium.Color.CYAN.withAlpha(0.01), outlineColor: _cesiumVertMarkerOutline(),
     outlineWidth: 0, disableDepthTestDistance: Number.POSITIVE_INFINITY, id: M });
   return M;
 }
@@ -392,15 +401,95 @@ function _cesiumRemoveBldExtra(v, e) {
 //   ・面ごとに「押したら何の面か」（_faceInfo）を持たせる＝クリックで面を選ぶ処理はそのまま動く
 //   ・押し出しの下見で建物を隠す（e.show = false）も面ごとの表示の切り替えで同じに動く
 //   ・見た目は entity と同じ: 色は不透明度 0.6、陰の付け方も同じ部品（PerInstanceColorAppearance）、壁は表と裏の2枚
-//   ・取り込んだ建物には名前の文字と頂点の印を出さない（2D の真上から見ると全部重なって読めず、重くなるだけ）
-//   旗 window.__CESIUM_IMPORTED_BATCH = false で従来（entity）＝陽性対照。
-//   名前だけ出したいときは window.__CESIUM_IMPORTED_LABELS = true。
+//   ・取り込んだ建物には頂点の印を作らない（カーソルを当てた建物の一番近い頂点に1つだけ出す＝_cesiumImpHover）
+//   ・名前は塊ごとの LabelCollection（文字をまとめて描く部品）に置き、カメラが近づいたときだけ出す（2026-12-02 ユーザー要望
+//     「建物の名前は出てほしい。ただしそれなりに近づいてからでよい」）。近さは歯車の設定（App の cesiumImpLabelDist）
+//   旗 window.__CESIUM_IMPORTED_BATCH = false で従来（entity・名前はいつも出る）＝陽性対照。
 const _IMP_CHUNK = 256;
+const _IMP_LABEL_DIST_DEFAULT = 300;   // m。App の設定が届く前の既定（設定の既定と同じ）
 function _cesiumImpBatchOn() {
   return !(typeof window !== 'undefined' && window.__CESIUM_IMPORTED_BATCH === false);
 }
-function _cesiumImpLabelsOn() {
-  return (typeof window !== 'undefined' && window.__CESIUM_IMPORTED_LABELS === true);
+// 名前を出す近さ（m）。0＝出さない・Infinity＝いつも
+function _cesiumImpLabelDist(v) {
+  const d = v && v._impLabelDistM;
+  return (typeof d === 'number' && !Number.isNaN(d)) ? d : _IMP_LABEL_DIST_DEFAULT;
+}
+function _cesiumImpLabelDDC(d) {
+  return (d > 0 && Number.isFinite(d)) ? new Cesium.DistanceDisplayCondition(0, d) : undefined;
+}
+// 塊の名前を、200m 四方の区画ごとの LabelCollection にする。置き場所は上面の真ん中（面積の重心）＝建物の上に名前が乗る。
+// 【区画に分ける理由】名前は距離の条件（DistanceDisplayCondition）で遠いと出ないが、それだけでは文字の板を毎コマ GPU に
+//   送り続ける（1,899件で約1万1千枚。GPU の無い検査環境では開いたあとの描画が 9秒→22秒に増えた）。区画ごとに分け、
+//   カメラから区画までが出す近さより遠い区画は丸ごと描かない（_cesiumImpLabelCull・毎コマ区画の数だけ距離を比べる）。
+//   文字の板は、その区画を初めて描くときに作る（開いた直後は遠いので1枚も作らない＝開くときの固まりを増やさない）
+const _IMP_LABEL_CELL_M = 200;
+const _IMP_LABEL_MAKE_PER_FRAME = 4;   // 1コマで作る区画の数（一度に近づいたときに固まらないように）
+function _cesiumImpChunkLabels(v, part) {
+  const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+  const 区 = _IMP_LABEL_CELL_M / mpp;
+  const d = _cesiumImpLabelDist(v);
+  const ddc = _cesiumImpLabelDDC(d);
+  const cells = new Map();
+  for (const it of part) {
+    const s = it.solid;
+    if (!s.label) continue;
+    const top = (s.faces || []).find(f => f.type === 'top');
+    if (!top || !top.vertices || top.vertices.length < 3) continue;
+    const vs = top.vertices; let A = 0, cx = 0, cy = 0, zt = -Infinity;
+    for (let i = 0; i < vs.length; i++) { const a = vs[i], b = vs[(i + 1) % vs.length]; const cr = a.x * b.y - b.x * a.y; A += cr; cx += (a.x + b.x) * cr; cy += (a.y + b.y) * cr; if (a.z > zt) zt = a.z; }
+    if (Math.abs(A) < 1e-9) { cx = vs.reduce((t, p) => t + p.x, 0) / vs.length; cy = vs.reduce((t, p) => t + p.y, 0) / vs.length; }
+    else { cx /= (3 * A); cy /= (3 * A); }
+    const k = Math.floor(cx / 区) + ',' + Math.floor(cy / 区);
+    let c = cells.get(k); if (!c) { c = { items: [] }; cells.set(k, c); }
+    const g = gridToGeo(cx, cy);
+    c.items.push({ pos: Cesium.Cartesian3.fromDegrees(g.lng, g.lat, it.base + zt), text: s.label });
+  }
+  const out = [];
+  for (const c of cells.values()) out.push({ L: null, items: c.items, sphere: Cesium.BoundingSphere.fromPoints(c.items.map(q => q.pos)) });
+  return out;
+}
+function _cesiumImpLabelMake(v, ls) {
+  const ddc = _cesiumImpLabelDDC(_cesiumImpLabelDist(v));
+  const L = new Cesium.LabelCollection();
+  for (const q of ls.items) L.add({ position: q.pos, text: q.text, font: '13px sans-serif',
+    style: Cesium.LabelStyle.FILL_AND_OUTLINE, fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+    horizontalOrigin: Cesium.HorizontalOrigin.CENTER, verticalOrigin: Cesium.VerticalOrigin.CENTER,
+    disableDepthTestDistance: Number.POSITIVE_INFINITY, distanceDisplayCondition: ddc });
+  ls.L = v.scene.primitives.add(L);
+}
+// 毎コマ: 区画ごとに、カメラから区画（の球）までが出す近さより近ければ描く
+function _cesiumImpLabelCull(v) {
+  const B = v && v._impBatch; if (!B) return;
+  const d = _cesiumImpLabelDist(v);
+  const cam = v.camera.positionWC;
+  let 作った = 0, 残り = false;
+  for (const ch of B.chunks) for (const ls of (ch.labelSets || [])) {
+    let show = d > 0;
+    if (show && Number.isFinite(d)) show = (Cesium.Cartesian3.distance(cam, ls.sphere.center) - ls.sphere.radius) < d;
+    if (show && !ls.L) {
+      if (作った >= _IMP_LABEL_MAKE_PER_FRAME) { 残り = true; continue; }
+      _cesiumImpLabelMake(v, ls); 作った++;
+    }
+    if (ls.L && !ls.L.isDestroyed() && ls.L.show !== show) ls.L.show = show;
+  }
+  if (残り) setTimeout(() => { try { if (!v.isDestroyed()) v.scene.requestRender(); } catch (e) {} }, 0);   // 続きは次のコマ
+}
+function _cesiumImpLabelsRemove(v, ch) {
+  for (const ls of (ch && ch.labelSets) || []) { try { if (ls.L && !ls.L.isDestroyed()) v.scene.primitives.remove(ls.L); } catch (e) {} }
+}
+// 設定が変わったら、作り直さずに名前の出る近さだけ変える
+function _cesiumImpLabelDistApply(v, d) {
+  if (!v || v.isDestroyed()) return;
+  v._impLabelDistM = d;
+  const B = v._impBatch; if (!B) return;
+  const ddc = _cesiumImpLabelDDC(_cesiumImpLabelDist(v));
+  for (const ch of B.chunks) for (const ls of (ch.labelSets || [])) {
+    const L = ls.L; if (!L || L.isDestroyed()) continue;
+    for (let i = 0; i < L.length; i++) L.get(i).distanceDisplayCondition = ddc;
+  }
+  _cesiumImpLabelCull(v);
+  v.scene.requestRender();
 }
 // 面1つを三角形に割る。verts は {x,y（グリッド）,z（m）}。面の向きで一番大きい軸を落として平面に写し、
 // Cesium の耳切り（earcut）にかける＝L字の壁・穴のある屋根もそのまま割れる
@@ -493,8 +582,12 @@ function _cesiumImpSolidInstances(it, mpp, proxies) {
 function _cesiumImpBatchClear(v) {
   const B = v && v._impBatch;
   if (!B) return;
-  for (const ch of B.chunks) { try { if (ch.prim && !ch.prim.isDestroyed()) v.scene.primitives.remove(ch.prim); } catch (e) {} }
+  for (const ch of B.chunks) {
+    try { if (ch.prim && !ch.prim.isDestroyed()) v.scene.primitives.remove(ch.prim); } catch (e) {}
+    _cesiumImpLabelsRemove(v, ch);
+  }
   v._impBatch = null;
+  _cesiumImpHoverHide(v);
 }
 // items: [{ solid, solidIdx, fp, base }]（currentSolids の順）。塊ごとに「中の建物の指紋がすべて同じ」なら作り直さない
 function _cesiumImpBatchSync(v, items) {
@@ -508,6 +601,7 @@ function _cesiumImpBatchSync(v, items) {
     if (old && old.fps.length === part.length && old.fps.every((f, i) => f === part[i].fp)
         && old.idx.every((s, i) => s === part[i].solidIdx)) { 新.push(old); 使++; continue; }
     if (old && old.prim && !old.prim.isDestroyed()) v.scene.primitives.remove(old.prim);
+    _cesiumImpLabelsRemove(v, old);
     const proxies = [], inst = [];
     for (const it of part) { const a = _cesiumImpSolidInstances(it, mpp, proxies); for (const g of a) inst.push(g); }
     let prim = null;
@@ -519,16 +613,83 @@ function _cesiumImpBatchSync(v, items) {
       v.scene.primitives.add(prim);
       for (const p of proxies) p._impPrim = prim;
     }
-    新.push({ fps: part.map(it => it.fp), idx: part.map(it => it.solidIdx), prim, proxies });
+    const labelSets = _cesiumImpChunkLabels(v, part);
+    新.push({ fps: part.map(it => it.fp), idx: part.map(it => it.solidIdx), prim, proxies, labelSets });
     作++;
   }
   for (let c = 新.length; c < B.chunks.length; c++) {
     const old = B.chunks[c];
     if (old && old.prim && !old.prim.isDestroyed()) v.scene.primitives.remove(old.prim);
+    _cesiumImpLabelsRemove(v, old);
   }
   B.chunks = 新; B.作った塊 = 作; B.使い回した塊 = 使;
   if (!items.length) v._impBatch = null;
+  // 名前の区画を毎コマ選ぶ（1つの窓に1回だけ登録）
+  if (!v._impLabelCullOn) { v._impLabelCullOn = true; v.scene.preRender.addEventListener(() => { try { _cesiumImpLabelCull(v); } catch (e) {} }); }
+  _cesiumImpLabelCull(v);
   return B;
+}
+// ══ 取り込んだ建物: カーソルを当てたときだけ、一番近い頂点に水色の点を1つ出す・2026-12-02 ══
+// 【ユーザー要望】「カーソルを当てた時だけ水色の点が出るようにできないのか」
+//   取り込んだ建物には頂点の印を作らない（作ると件数×頂点数の点になり、見えて邪魔になるうえ重い）。代わりに、
+//   カーソルの下の建物（押した結果がまとめた絵の面）の頂点を画面に写し、14px 以内で一番近い頂点に点を1つだけ出す。
+//   建物の縁の少し外にカーソルが出ても、直前に当たっていた建物の頂点は探す（角に寄ったときに消えないように）。
+//   頂点の選び方は印と同じ（壁の下端・途中の高さの頂点は出さない）。押すと印と同じく _vertexInfo が分かる。
+//   旗 window.__CESIUM_IMP_HOVER_VERT = false で出さない＝陽性対照
+const _IMP_HOVER_PX = 14;
+function _cesiumImpHoverOn() {
+  return !(typeof window !== 'undefined' && window.__CESIUM_IMP_HOVER_VERT === false);
+}
+function _cesiumImpHoverHide(v) {
+  if (!v || !v._impHoverPt) return;
+  if (v._impHoverPt.show) { v._impHoverPt.show = false; try { v.scene.requestRender(); } catch (e) {} }
+  v._impHoverAt = null;
+}
+function _cesiumImpHoverVerts(ent) {
+  if (ent.verts) return ent.verts;
+  const s = ent.solid, out = [], seen = new Set();
+  const zs = (s.faces || []).flatMap(f => (f.vertices || []).map(p => p.z));
+  const zB = Math.min(...zs), zT = Math.max(...zs);
+  for (const f of (s.faces || [])) (f.vertices || []).forEach((p, vi) => {
+    if (!p || p.x == null || p.y == null || p.z == null) return;
+    if (f.type === 'wall' && (Math.abs(p.z - zB) < 0.5 || Math.abs(p.z - zT) > 0.5)) return;
+    const k = p.x.toFixed(1) + '_' + p.y.toFixed(1) + '_' + p.z.toFixed(1);
+    if (seen.has(k)) return; seen.add(k);
+    const g = gridToGeo(p.x, p.y);
+    out.push({ c: Cesium.Cartesian3.fromDegrees(g.lng, g.lat, ent.base + p.z),
+      info: { solidIdx: ent.solidIdx, flatIdx: s.flatIdx, faceId: f.id, vertIdx: vi, gx: p.x, gy: p.y, gz: p.z } });
+  });
+  ent.verts = out;
+  return out;
+}
+function _cesiumImpHover(v, pos, picked) {
+  if (!v || v.isDestroyed() || !_cesiumImpHoverOn() || !v._impSolidMap || !pos) { _cesiumImpHoverHide(v); return; }
+  let si = null;
+  if (picked && picked.id && picked.id._isImpFace) si = picked.id._bldFlatIdx;
+  else if (picked && picked.id && picked.id._isImpHover) si = v._impHoverSolid;
+  else if (!picked && v._impHoverSolid != null) si = v._impHoverSolid;   // 縁の少し外
+  const ent = si != null ? v._impSolidMap.get(si) : null;
+  if (!ent) { v._impHoverSolid = null; _cesiumImpHoverHide(v); return; }
+  v._impHoverSolid = si;
+  let best = null, bd = _IMP_HOVER_PX;
+  for (const q of _cesiumImpHoverVerts(ent)) {
+    const sp = Cesium.SceneTransforms.worldToWindowCoordinates(v.scene, q.c);
+    if (!sp) continue;
+    const d = Math.hypot(sp.x - pos.x, sp.y - pos.y);
+    if (d <= bd) { bd = d; best = q; }
+  }
+  if (!best) { _cesiumImpHoverHide(v); return; }
+  if (!v._impHoverPts || v._impHoverPts.isDestroyed()) {
+    v._impHoverPts = v.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+    v._impHoverId = { _isImpHover: true, _vertexInfo: null };
+    v._impHoverPt = v._impHoverPts.add({ position: best.c, pixelSize: 14, color: Cesium.Color.CYAN.withAlpha(0.8),
+      outlineColor: Cesium.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY, id: v._impHoverId, show: false });
+  }
+  v._impHoverId._vertexInfo = best.info;
+  if (v._impHoverAt !== best || !v._impHoverPt.show) {
+    v._impHoverPt.position = best.c; v._impHoverPt.show = true; v._impHoverAt = best;
+    v.scene.requestRender();
+  }
 }
 function _cesiumStopOwnLoop(viewer) {
   if (!viewer || !viewer._ownLoop) return;
@@ -537,7 +698,7 @@ function _cesiumStopOwnLoop(viewer) {
 }
 
 // ===== CesiumMapコンポーネント =====
-function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ, onDropNode, onAddWp, onMoveWp, onDropWp, onRemoveWp, onMoveNode, onStartDragNode, onEndDragNode, hoverId, hoverSeg, setHoverId, setHoverSeg, setWireTip, routeFilter, routeSegs, setRouteFilter, focusNodeRef, focusPosRef, onFocusNode, dragUpdateRef, dragStateRef, cesiumRenderRef, cesiumQueryRef, movedNodeRef, blds, solids, setSolids, setSolidsDirect, hSections = [], onAddBuilding, onResizeBuilding, onMoveBldFace, onDeleteBuilding, onRotateBuilding, onMoveBuilding, onAddBlock, onSetBlockPoints, onDeleteBlock, onRevertExtrude, onMergeBlockIntoParent, onRenameBuilding = null, sharedBaseElev, onBaseElevChange, onBldUndo, onBldRedo, onBldPushUndo, onRemoveNodePos, setCurrentSSE = () => {}, plantNorthAngle = 0, setPlantNorthAngle, qualitySettings = null, sectionOverlays = [], onFocusBld = null, onDeleteBld = null, buildingsFull = [], floorFollow = true, onToggleFloorFollow = null, onAddFloor = null, onUpdateFloor = null, onDeleteFloor = null, onExportBuildings = null, onImportBuildings = null, onAddPartition = null, onUpdatePartition = null, onDeletePartition = null, onAddDoor = null, onDeleteDoor = null, onOpenBuildingEditor = null, winState = null,
+function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ, onDropNode, onAddWp, onMoveWp, onDropWp, onRemoveWp, onMoveNode, onStartDragNode, onEndDragNode, hoverId, hoverSeg, setHoverId, setHoverSeg, setWireTip, routeFilter, routeSegs, setRouteFilter, focusNodeRef, focusPosRef, onFocusNode, dragUpdateRef, dragStateRef, cesiumRenderRef, cesiumQueryRef, movedNodeRef, blds, solids, setSolids, setSolidsDirect, hSections = [], onAddBuilding, onResizeBuilding, onMoveBldFace, onDeleteBuilding, onRotateBuilding, onMoveBuilding, onAddBlock, onSetBlockPoints, onDeleteBlock, onRevertExtrude, onMergeBlockIntoParent, onRenameBuilding = null, sharedBaseElev, onBaseElevChange, onBldUndo, onBldRedo, onBldPushUndo, onRemoveNodePos, setCurrentSSE = () => {}, plantNorthAngle = 0, setPlantNorthAngle, qualitySettings = null, impLabelDistM = _IMP_LABEL_DIST_DEFAULT, sectionOverlays = [], onFocusBld = null, onDeleteBld = null, buildingsFull = [], floorFollow = true, onToggleFloorFollow = null, onAddFloor = null, onUpdateFloor = null, onDeleteFloor = null, onExportBuildings = null, onImportBuildings = null, onAddPartition = null, onUpdatePartition = null, onDeletePartition = null, onAddDoor = null, onDeleteDoor = null, onOpenBuildingEditor = null, winState = null,
   // ── 配置済み配電盤 ──
   // 盤のスキーマ（wx,wyが角／rotが絶対角／wzがグリッドpx）を知るのは panelPlacementCore.js だけ。
   // ここでは ppc* ヘルパー越しにしか触らない。ドロップ判定も App 側の関数を受け取って使う
@@ -557,6 +718,9 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
   solidsNowRef.current = solids;
   const bldsNowRef = useRef(blds);
   bldsNowRef.current = blds;
+  // 取り込んだ建物の名前を出す近さ（歯車の設定・m）。init の1回目の組み立てにも効くよう ref で持つ
+  const impLabelDistRef = useRef(impLabelDistM);
+  impLabelDistRef.current = impLabelDistM;
   const _initSolids = () => ((typeof window !== 'undefined' && window.__CESIUM_BLD_INIT_SOLIDS === false) ? undefined : solidsNowRef.current);
   // 【3D が使えないときは2Dにせず知らせる・2026-11-28 ユーザー指摘「GitHubだとcesium３ｄは使えないの？ウインドウ押して
   //   開いても２ｄにしかならんけど。かってに２ｄにするくらいならエラーで出ない方がいい」】
@@ -1580,7 +1744,6 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
 
         // 取り込んだ建物は entity を作らず「まとめた絵」にする（_cesiumImpBatchSync の説明を参照）
         const _impOn = _cesiumImpBatchOn();
-        const _impLabels = _cesiumImpLabelsOn();
         const _impKeys = new Set();
         const _取込 = (b) => !!(b && b._src && b._src.由来);
         if (_impOn) (bldList || []).forEach(b => { if (_取込(b)) _impKeys.add(b.buildingId + '|' + b.blockIdx); });
@@ -1600,27 +1763,17 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
               const vt0 = solid.faces[0].vertices && solid.faces[0].vertices[0];
               if (vt0) { const g = gridToGeo(vt0.x, vt0.y); const gh = v.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(g.lng, g.lat)); if (gh != null && gh > -500) _base = gh; }
             }
-            // 指紋に印を足す（旗を切ったとき entity の道がこの記録を使い回さないように）
-            const _fpI = _solidFP(solid, baseElev, abs) + '~imp' + (_impLabels ? 'L' : '');
+            // 指紋に印を足す（旗を切ったとき entity の道がこの記録を使い回さないように）。名前は塊の LabelCollection に置く
+            const _fpI = _solidFP(solid, baseElev, abs) + '~imp';
             const _cacI = v._solidCache.get(solid.id);
-            let _lbl = null;
-            if (_cacI && _cacI.fp === _fpI) {
-              _lbl = _cacI.labelEnt || null;
-            } else {
+            if (!(_cacI && _cacI.fp === _fpI)) {
               if (_cacI) {
                 if (_cacI.labelEnt && v.entities.contains(_cacI.labelEnt)) v.entities.remove(_cacI.labelEnt);
                 (_cacI.extraEnts || []).forEach(e => _cesiumRemoveBldExtra(v, e));
               }
-              const topF = _impLabels ? solid.faces.find(f => f.type === 'top') : null;
-              if (topF && topF.vertices.length > 0) {
-                const lv = topF.vertices[0]; const lg = gridToGeo(lv.x, lv.y);
-                _lbl = v.entities.add({ name: solid.label, position: Cesium.Cartesian3.fromDegrees(lg.lng, lg.lat, _base + lv.z),
-                  label: { text: solid.label, font: '13px sans-serif', style: Cesium.LabelStyle.FILL_AND_OUTLINE, outlineWidth: 2,
-                    verticalOrigin: Cesium.VerticalOrigin.BOTTOM, pixelOffset: new Cesium.Cartesian2(0, -5), disableDepthTestDistance: Number.POSITIVE_INFINITY } });
-              }
-              v._solidCache.set(solid.id, { fp: _fpI, labelEnt: _lbl, extraEnts: [], imp: true });
+              v._solidCache.set(solid.id, { fp: _fpI, labelEnt: null, extraEnts: [], imp: true });
             }
-            v._bldEntities.push(_lbl);
+            v._bldEntities.push(null);
             _impItems.push({ solid, solidIdx, fp: _fpI, base: _base });
             return;
           }
@@ -1979,11 +2132,15 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
           const _t0 = performance.now();
           const B = _cesiumImpBatchSync(v, _impItems);
           if (B) for (const ch of B.chunks) for (const p of ch.proxies) v._bldExtraEntities.push(p);
+          // カーソルを当てたときの頂点の点のための一覧（番号が変わり得るので、当たっていた建物は忘れる）
+          v._impSolidMap = new Map(_impItems.map(it => [it.solidIdx, { solid: it.solid, solidIdx: it.solidIdx, base: it.base }]));
+          v._impHoverSolid = null; _cesiumImpHoverHide(v);
           v._impBatchInfo = { 件: _impItems.length, 塊: B ? B.chunks.length : 0, 作った塊: B ? B.作った塊 : 0,
             使い回した塊: B ? B.使い回した塊 : 0, ms: Math.round(performance.now() - _t0) };
         } else {
           _cesiumImpBatchClear(v);
           v._impBatchInfo = null;
+          v._impSolidMap = null;
         }
 
         // solidsがない場合のフォールバック（旧bldListから描画）
@@ -2075,6 +2232,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
 
       // 初回建屋追加（2D: RELATIVE_TO_GROUND、3D: 仮配置→後でサンプルして再配置）
       const _blds = blds || INIT_BLDS;
+      viewer._impLabelDistM = impLabelDistRef.current;
       buildBldEntities(viewer, _initSolids() ? (bldsNowRef.current || INIT_BLDS) : _blds, baseElevation, mode === '3d', _initSolids());
 
       // 3Dモード: 3D Tilesの実際の地表面を非同期サンプル → 建屋再配置
@@ -5550,6 +5708,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       if (v._hoveredVertEnt && v._hoveredVertEnt.point) {
         v._hoveredVertEnt.point.pixelSize = 1;
         v._hoveredVertEnt.point.color = Cesium.Color.CYAN.withAlpha(0.01);
+        v._hoveredVertEnt.point.outlineColor = _cesiumVertMarkerOutline();   // 白のままだと点が残って見える
         v._hoveredVertEnt.point.outlineWidth = 0;
         v.scene.requestRender();
       }
@@ -5563,7 +5722,11 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
         v._hoveredVertEnt = picked.id;
         v.scene.requestRender();
       }
+      // 取り込んだ建物は印を持たないので、当てた建物の一番近い頂点に点を1つだけ出す
+      _cesiumImpHover(v, movement.endPosition, picked);
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    const _impHoverLeave = () => _cesiumImpHoverHide(v);
+    v.scene.canvas.addEventListener('mouseleave', _impHoverLeave);
 
     // カメラ移動時に矢印の画面座標を更新
     const updateArrowOnRender = () => {
@@ -5599,6 +5762,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
     return () => {
       handler.destroy();
       vertHoverHandler.destroy();
+      try { v.scene.canvas.removeEventListener('mouseleave', _impHoverLeave); } catch (e) {}
       removeRenderListener();
     };
   }, [bldAddMode, fieldDrawMode, faceSketchPhase, initDone, bldSelected, blds, computeArrowScreen, updateArrowScreen]);
@@ -6031,6 +6195,13 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       v._adjustBldGroundLevel(v, blds || INIT_BLDS, baseElev);
     }
   }, [blds, solids, initDone, sharedBaseElev]);
+
+  // 歯車の「取り込んだ建物の名前を出す近さ」が変わったら、作り直さずに近さだけ変える
+  useEffect(() => {
+    const v = viewerRef.current;
+    if (!v || v.isDestroyed() || !initDone) return;
+    _cesiumImpLabelDistApply(v, impLabelDistM);
+  }, [impLabelDistM, initDone]);
 
   // フォーカスノード登録（カメラアイコンクリック時にCesiumMapがそのノードにflyTo）
   useEffect(() => {

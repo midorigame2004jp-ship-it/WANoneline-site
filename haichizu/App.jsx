@@ -1135,6 +1135,12 @@ const SETTING_DEFS = [
       ? GSI_IMPORT_MAX_CHOICES.map(c => ({ v: c.v, label: c.label }))
       : [{ v: 2, label: '2,000件' }],
     note: '国土地理院の窓の「建物を取り込む」で一度に取り込む数。多いと3次元図が重くなる。超えたときは取り込む前に聞く（次に取り込むとき効く）' },
+  // 【取り込んだ建物の名前・2026-12-02 ユーザー要望「建物の名前は出てほしい。ただしそれなりに近づいてからでよい」】
+  //   CesiumJS の窓で、カメラから建物までがこの距離より近いときだけ名前を出す。距離の表は CESIUM_IMP_LABEL_DISTS 1か所
+  { id: 'cesiumImpLabelDist', label: '取り込んだ建物の名前（CesiumJS）', 既定: 2, min: 0, max: 5, step: 1,
+    選: [{ v: 0, label: '出さない' }, { v: 1, label: '150m 以内' }, { v: 2, label: '300m 以内' },
+         { v: 3, label: '600m 以内' }, { v: 4, label: '1.2km 以内' }, { v: 5, label: 'いつも出す' }],
+    note: 'カメラから建物までがこの距離より近いときだけ名前を出す（遠いと重なって読めないため）。自分で作った建屋の名前はいつも出る（すぐ効く）' },
   // 【地図から取り込んだ地面の塗りの表示・2026-11-30 ユーザー指示「設定でどれを表示するか設定できるようにしろ」】
   //   値は「表示しない種類」の印（ビット）。0＝全部表示。種類と順は gsiTiles.js の GSI_GROUND_KINDS 1か所から作る（ここに書き写さない）
   { id: 'gsiGroundHide', label: '地図から取り込んだ地面の塗り（表示する物）', 既定: 0, min: 0,
@@ -1160,6 +1166,9 @@ if (typeof window !== 'undefined') window.__SETTING_DEFS = SETTING_DEFS;
 function uiSettingDef(id) { return SETTING_DEFS.find(s => s.id === id) || null; }
 function uiSettingDefault(d) { return (typeof d.既定 === 'function') ? d.既定() : d.既定; }
 // 設定の値を読む唯一の口。未設定・数でない・範囲外はここで直す
+// 「取り込んだ建物の名前を出す近さ」の選択肢 → m（0＝出さない・Infinity＝いつも）
+const CESIUM_IMP_LABEL_DISTS = [0, 150, 300, 600, 1200, Infinity];
+function cesiumImpLabelDistOf(v) { const d = CESIUM_IMP_LABEL_DISTS[v]; return d == null ? 300 : d; }
 function uiSettingValue(settings, id) {
   const d = uiSettingDef(id);
   if (!d) return undefined;
@@ -24391,6 +24400,7 @@ window.App = function App() {
         <CesiumMap
           mode="3d"
           qualitySettings={cesiumQuality}
+          impLabelDistM={cesiumImpLabelDistOf(uiSettingValue(uiSettings, 'cesiumImpLabelDist'))}
           winW={winState.cesium3d.w}
           winH={winState.cesium3d.h}
           focusNodeRef={focusNode3dRef}
@@ -24645,6 +24655,7 @@ window.App = function App() {
         ) : (
         <CesiumMap
           mode="2d"
+          impLabelDistM={cesiumImpLabelDistOf(uiSettingValue(uiSettings, 'cesiumImpLabelDist'))}
           sharedBaseElev={siteBaseElev}
           winW={winState.cesium2d.w}
           winH={winState.cesium2d.h}
