@@ -489,7 +489,12 @@ function _bldZM(zPx) { return _bldZUnitOn() ? (zPx || 0) * _bldZMpp() : (zPx || 
 // 【陽性対照】window.__TERRAIN_Z_METERS = false で従来（1m=1px・強調3）。
 function _terrainZUnitOn() { return !(typeof window !== 'undefined' && window.__TERRAIN_Z_METERS === false); }
 function _terrainMToPx() { return _terrainZUnitOn() ? _bldZPx(1) : 1; }
-function _terrainExagDefault() { return _terrainZUnitOn() ? 1 : 3; }
+// 【既定は「自動」＝0・2026-12-02 ユーザー指示「取り込み当初の初期の設定がおかしい」→「範囲の高低差で自動」】
+//   0 のときは取り込んだ地面の高低差から倍率を決める（terrain.js の terrainExagAuto）。歯車で 1〜10 を選べばその値を覚える。
+//   旗 window.__TERRAIN_EXAG_AUTO = false で従来の既定 1（実寸）
+function _terrainExagDefault() { return _terrainZUnitOn() ? ((typeof window !== 'undefined' && window.__TERRAIN_EXAG_AUTO === false) ? 1 : 0) : 3; }
+// 「自動」のとき、いまの地面で決まった倍率（設定の欄に「自動（10倍）」と出すため。App が地面を作るたびに書く）
+let _terrainExagAutoNow = null;
 // 地形の面を不透明に描くか（2026-12-01・TGL_FS の説明）。旗 window.__TERRAIN_OPAQUE = false で従来（CSS opacity 0.7 で透かす）
 function _地形を不透明に() { return !(typeof window !== 'undefined' && window.__TERRAIN_OPAQUE === false); }
 // 3次元図の地面の板（背面SVG の gnd-base）と、範囲の薄い黄色（gnd）の色。板の描画と地形の下地色が同じここを読む（2か所に数を書かない）
@@ -1081,8 +1086,9 @@ const SETTING_DEFS = [
   { id: 'terrainCellM', label: '地形の1マスの大きさ', 既定: 0, min: 0, max: 20, step: 1,
     選: [{ v: 0, label: '自動（標高データの細かさ）' }, { v: 2, label: '2m' }, { v: 5, label: '5m' }, { v: 10, label: '10m' }, { v: 20, label: '20m' }],
     note: '小さいほど段差がくっきりする。範囲が広くても同じ細かさ（1辺は多くても400マス）' },
-  { id: 'terrainExag', label: '標高の強調', 既定: () => _terrainExagDefault(), min: 1, max: 10, step: 1,
-    note: '1＝実寸。高低差の小さい敷地で起伏を見たいとき上げる（すぐ効く）' },
+  { id: 'terrainExag', label: '標高の強調', 既定: () => _terrainExagDefault(), min: 0, max: 10, step: 1,
+    表示: (v) => v === 0 ? ('自動' + (_terrainExagAutoNow ? '（' + _terrainExagAutoNow + '倍）' : '')) : (v + '倍'),
+    note: '左端＝自動（取り込んだ地面の高低差から決める。平らな埋立地は強く、山は弱く）。1＝実寸（すぐ効く）' },
   // 【0m をどこに置くか・2026-11-23 ユーザー指摘「基準を海抜か標高か決めておかないといけないのでは」】
   //   0＝この範囲の一番低い所を 0m にする（既定）。建屋の高さが GL からの寸法なので図面と合う。
   //   1＝海抜（標高）をそのまま使う。標高80mの土地なら地面も80m上に出る。
@@ -1496,7 +1502,12 @@ window.App = function App() {
   }, []);
   useEffect(() => { 設定を保存(uiSettings); }, [uiSettings]);
   // 旗 __TERRAIN_Z_METERS=false（陽性対照）のときは従来の強調3に戻す
-  const terrainExag = _terrainZUnitOn() ? uiSettingValue(uiSettings, 'terrainExag') : 3;
+  // 【自動・2026-12-02】設定が 0（自動）なら、取り込んだ地面の高低差と範囲の大きさから倍率を決める（terrain.js の terrainExagAuto）
+  const _強調の自動 = useMemo(() => (terrain && typeof terrainExagAuto === 'function')
+    ? terrainExagAuto(terrain, TW * _bldZMpp(), TH * _bldZMpp()) : null, [terrain]);
+  _terrainExagAutoNow = _強調の自動 ? _強調の自動.倍率 : null;
+  const _強調の設定 = uiSettingValue(uiSettings, 'terrainExag');
+  const terrainExag = _terrainZUnitOn() ? (_強調の設定 > 0 ? _強調の設定 : ((_強調の自動 && _強調の自動.倍率) || 1)) : 3;
   // ══ 地形の網目の数（1辺あたりの点の数）を決める・唯一の入口・2026-11-28 ══
   //   「地形の1マスの大きさ」（メートル）で範囲の長い辺を割る。自動は標高データの細かさ（取り込んだ種類から）。
   //   旗 window.__TERRAIN_CELL_BY_METERS = false のときは従来の数（81）で割る（「地形の細かさ」の設定は 2026-11-29 に消した）。
@@ -8937,7 +8948,7 @@ window.App = function App() {
         //   ここが極端に狭い（0.01 程度）なら「平地のざらつきで幅が決まっている」＝相対正規化の弊害。
         明の範囲: _m && _m.明の範囲,
         明の幅: _m && _m.明の範囲 ? (_m.明の範囲[1] - _m.明の範囲[0]) : null,
-        グリッド1pxの実寸m: mpp, 高さ1mのpx: _terrainMToPx(), 強調: terrainExag, zScale: _m.zScale,
+        グリッド1pxの実寸m: mpp, 高さ1mのpx: _terrainMToPx(), 強調: terrainExag, 強調の設定: uiSettingValue(uiSettings, 'terrainExag'), 強調の自動: _強調の自動, zScale: _m.zScale,
         標高m: [terrain.minElevation, terrain.maxElevation], 高低差m: 差,
         高低差px: 差 * _m.zScale,
         図面px: [TW, TH], 図面の実寸m: [TW * mpp, TH * mpp],
@@ -18766,7 +18777,7 @@ window.App = function App() {
                               onMouseUp={決める} onTouchEnd={決める} onKeyUp={決める}
                               onBlur={() => setSettingDraft(null)}
                               style={{ width: 120 }} />
-                            <span style={{ width: 26, textAlign: 'right', fontSize: 11, color: '#CBD5E1' }}>{値}</span>
+                            <span style={{ minWidth: 26, textAlign: 'right', fontSize: 11, color: '#CBD5E1', whiteSpace: 'nowrap' }} data-setting-value={s.id}>{s.表示 ? s.表示(値) : 値}</span>
                           </div>
                           <div style={{ fontSize: 9, color: '#64748B', marginTop: 1 }}>{s.note}</div>
                         </div>
@@ -21632,6 +21643,8 @@ window.App = function App() {
             右クリック=ルート選択 / ✏作図=直交スナップ連続作図
             {terrain && <span style={{ marginLeft: 8, color: "#16A34A" }}>
               地形: {terrain.minElevation.toFixed(1)}m〜{terrain.maxElevation.toFixed(1)}m
+              {/* 強調の倍率も出す（平らに見える・高く見えるのが強調のせいか分かるように・2026-12-02） */}
+              ・高さ {terrainExag}倍{uiSettingValue(uiSettings, 'terrainExag') === 0 ? '（自動）' : ''}
             </span>}
           </div>
           <svg viewBox={`0 0 ${CAB_W} ${CAB_H}`} preserveAspectRatio="xMidYMid meet" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>

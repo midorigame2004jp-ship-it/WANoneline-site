@@ -499,6 +499,29 @@ function _fineRowSpans(nc, nr, 升W, 升H, 形) {
   return { 区間, 面 };
 }
 
+// ══ 標高の強調を地面の高低差から決める（「自動」）・2026-12-02 ユーザー指示「取り込み当初の初期の設定がおかしい」→「範囲の高低差で自動」══
+// 【なぜ】既定の強調 1（実寸）だと、埋立地のように高低差が数mしかない範囲は、範囲の幅（数km）に比べて高さが 0.1% 程度しかなく、
+//   ほぼ平らな板に見えた（大分・日本製鉄あたり 約8.7km で陸の9割が高さ約1m の幅に収まる）。山のある範囲は 1 のままで十分起伏が見える。
+// 【決め方】高低差 R＝標高の 1%〜99% 点の差（とびぬけた点に引っぱられない）。範囲の長い辺 W（m）に対して、
+//   高さが W の 目標（既定 1.5%）に見える倍率＝目標×W÷R を四捨五入し、1〜10 に収める（設定の幅と同じ）。
+//   例: 大分の埋立地（W 8.7km・R 約10m）→ 10／熊本城（W 約2km・R 約35m）→ 1／狭い範囲（W 560m・R 5m）→ 2
+// 戻り: { 倍率, 高低差m, 幅m }（地面が無い・読めないときは 倍率 1）
+function terrainExagAuto(terrain, widthM, heightM, 目標) {
+  const W = Math.max(Number(widthM) || 0, Number(heightM) || 0);
+  if (!terrain || !terrain.elevations || !(terrain.rows >= 2) || !(terrain.cols >= 2) || !(W > 0)) return { 倍率: 1, 高低差m: 0, 幅m: W };
+  const t = Number.isFinite(目標) && 目標 > 0 ? 目標 : 0.015;
+  const { rows, cols, elevations } = terrain;
+  const sr = Math.max(1, Math.floor(rows / 200)), sc = Math.max(1, Math.floor(cols / 200));
+  const v = [];
+  for (let r = 0; r < rows; r += sr) { const R = elevations[r]; if (!R) continue; for (let c = 0; c < cols; c += sc) { const z = R[c]; if (Number.isFinite(z)) v.push(z); } }
+  if (v.length < 4) return { 倍率: 1, 高低差m: 0, 幅m: W };
+  v.sort((a, b) => a - b);
+  const q = (p) => v[Math.min(v.length - 1, Math.max(0, Math.round((v.length - 1) * p)))];
+  const 高低差 = Math.max(0, q(0.99) - q(0.01));
+  const 倍率 = 高低差 > 1e-6 ? Math.max(1, Math.min(10, Math.round(t * W / 高低差))) : 10;
+  return { 倍率, 高低差m: +高低差.toFixed(2), 幅m: Math.round(W) };
+}
+
 // ══ 止まっているときの細かい地形・2026-11-30 ユーザー指示「止まっているときは範囲によらず5mで描き、動かしている間は今の粗さで描く」══
 // 【なぜ別に作るか】terrainToMesh は面ごとに入れ物（JS のオブジェクト）を作る。範囲によらず5mにすると数百万面になり持てない。
 //   ここでは頂点を共有した数値の列（位置・明るさ・高さの割合）と三角形の番号だけを作る（GPU に送る形そのまま）。
