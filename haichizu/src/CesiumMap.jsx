@@ -806,6 +806,40 @@ function _cesiumImpHoverShowAt(v, q) {
     v.scene.requestRender();
   }
 }
+// ══ カメラは地面より下に入れない・2026-12-02 ══
+// 【ユーザー報告】「２ｄで拡大したときに地面が真っ暗になる」（画像: 地面が真っ黒 (0,0,0)・建物を下から見上げる形）
+// 【分かったこと】Cesium は、カメラが地面より下にあると地面の裏側を黒（undergroundColor）で塗る。カメラをわざと地下 5m に
+//   置くと同じ絵になった。Cesium 自身の「地面に当たって止まる」仕組み（衝突判定）は、マウスで動かしたときだけ働き、
+//   飛ぶ（flyTo）・位置を直接決める（setView・move）操作では働かない。実際に「選んだ面へ飛ぶ」（面を選んでダブルクリック）は
+//   高さの計算でメートルとグリッドを取り違えていて、建物の底の面だと行き先が地面の約8m下になる（cmFaceFlyTarget）。
+//   ★ご報告の手順そのものは再現できていない（拡大・傾け・ずらす・右ドラッグを高精細の画面も含めて66通り試して、地下には入らなかった）。
+// 【直し方】どの道から入っても、描く直前（preRender）にカメラが「地面の高さ＋最小距離（1m）」より下なら、向きはそのままで
+//   その高さへ戻す。地面の高さが分からない（読み込み前）ときは何もしない。近くを切り取る設定（衝突判定を切る）のときは
+//   その設定が床を決めるので何もしない。戻したときは window.__groundGuardLog に残す（1回目は console にも出す）。
+//   旗 window.__CESIUM_KEEP_ABOVE_GROUND = false で従来（地下に入れる）＝陽性対照
+function _cesiumKeepAboveGround(v) {
+  v.scene.preRender.addEventListener(() => {
+    try {
+      if (typeof window !== 'undefined' && window.__CESIUM_KEEP_ABOVE_GROUND === false) return;
+      const ctrl = v.scene.screenSpaceCameraController;
+      if (!ctrl || !ctrl.enableCollisionDetection) return;
+      const c = v.camera.positionCartographic;
+      if (!c || !Number.isFinite(c.height)) return;
+      const gh = v.scene.globe ? v.scene.globe.getHeight(c) : undefined;
+      if (gh == null || !Number.isFinite(gh)) return;
+      const min = gh + (ctrl.minimumZoomDistance || 1);
+      if (c.height >= min - 0.05) return;
+      const h = v.camera.heading, p = v.camera.pitch, r = v.camera.roll, was = c.height;
+      v.camera.setView({ destination: Cesium.Cartesian3.fromRadians(c.longitude, c.latitude, min), orientation: { heading: h, pitch: p, roll: r } });
+      if (typeof window !== 'undefined') {
+        const L = window.__groundGuardLog || (window.__groundGuardLog = []);
+        L.push({ 前: +was.toFixed(2), 後: +min.toFixed(2), 地面: +gh.toFixed(2) });
+        if (L.length > 50) L.shift();
+        if (L.length === 1) console.warn('[CESIUM] カメラが地面より下に入ったので地面の上へ戻した（' + was.toFixed(1) + 'm → ' + min.toFixed(1) + 'm・地面 ' + gh.toFixed(1) + 'm）');
+      }
+    } catch (e) {}
+  });
+}
 function _cesiumStopOwnLoop(viewer) {
   if (!viewer || !viewer._ownLoop) return;
   try { cancelAnimationFrame(viewer._ownLoopRaf); } catch (_) {}
@@ -1425,6 +1459,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
 
       // タイルキャッシュ拡大: 行き来の多い用途向け（デフォルト100→300）
       viewer.scene.globe.tileCacheSize = 300;
+      _cesiumKeepAboveGround(viewer);   // カメラは地面より下に入れない（説明は関数の上）
       // アンチエイリアス: FXAAを無効化してMSAA x4で滑らか描画（ジラつき軽減）
       viewer.scene.postProcessStages.fxaa.enabled = false;
       if (viewer.scene.msaaSamples !== undefined) viewer.scene.msaaSamples = 4;
