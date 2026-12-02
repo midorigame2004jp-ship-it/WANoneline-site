@@ -6644,12 +6644,72 @@ window.PakuribatText ??= (()=>{
     return {contents:correctedContents, rows, changed};
   }
 
-  async function buildVerticalTextUpdate({
-    sourceFile, page, expectedText, text, move, rotate, signal = new AbortController().signal
+  async function verifyEditableTag(doc, page, markers, streamRef, signal) {
+    const alternates = ['ActualText', 'Alt', 'E'];
+    const ids = markers.map(marker => marker.mcid).filter(id => id !== null);
+    if (ids.length !== 1 || markers.some(marker => marker.protected)) {
+      fail('読み上げ用の代替文字や複数のタグがある箇所は編集できません。');
+    }
+    const [mcid] = ids;
+    const parentKey = Number(await doc.resolve(page.values.get('StructParents')));
+    if (!Number.isSafeInteger(parentKey) || parentKey < 0) fail('選んだ文字のページタグを確認できません。');
+    const rootRef = parsedReference(doc.catalog.get('StructTreeRoot'));
+    if (!rootRef) fail('文書の読み上げタグを確認できません。');
+    const rootKey = refText(rootRef);
+    const root = dictionaryValues(await doc.resolve(rootKey));
+    if (!root.has('ParentTree')) fail('選んだ文字の親タグを確認できません。');
+    const pending = [root.get('ParentTree')], visited = new Set();
+    let parents;
+    while (pending.length && !parents) {
+      signal.throwIfAborted();
+      const ref = pending.pop();
+      if (visited.has(ref) || visited.size >= 10000) fail('タグの親ツリーが不正です。');
+      visited.add(ref);
+      const node = dictionaryValues(await doc.resolve(ref));
+      if (node.has('Nums')) {
+        const values = doc.array(await doc.resolve(node.get('Nums')));
+        for (let i = 0; i + 1 < values.length; i += 2) {
+          if (Number(values[i]) === parentKey) parents = doc.array(await doc.resolve(values[i + 1]));
+        }
+      }
+      if (node.has('Kids')) pending.push(...doc.array(await doc.resolve(node.get('Kids'))));
+    }
+    let parent = parsedReference(parents?.[mcid]);
+    for (let depth = 0; parent && depth < 64; depth++) {
+      const key = refText(parent);
+      if (key === rootKey) {
+        // Keep the stream reference for marked content and leave the page and structure tree untouched.
+        let owners = 0;
+        for (const other of doc.pages) {
+          signal.throwIfAborted();
+          for (const value of await ocrPageContents(doc, other)) {
+            const ref = parsedReference(value);
+            if (ref?.num === streamRef.num && ref.gen === streamRef.gen) owners++;
+          }
+          if (owners > 1) fail('別ページと共有する本文は編集できません。');
+        }
+        if (owners === 1) return mcid;
+        break;
+      }
+      const node = dictionaryValues(await doc.resolve(key));
+      if (alternates.some(name => node.has(name))) fail('読み上げ用の代替文字がある箇所は編集できません。');
+      const nodePage = parsedReference(node.get('Pg'));
+      if (nodePage && refText(nodePage) !== refText(page.reference)) fail('選んだ文字のページタグが一致しません。');
+      parent = parsedReference(node.get('P'));
+    }
+    fail('選んだ文字の読み上げタグを確認できません。');
+  }
+
+  async function buildTextRunUpdate({
+    sourceFile, page, expectedText, text, move, rotate, vertical = true, taggedOnly = false,
+    signal = new AbortController().signal
   }) {
     const eastAsian = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+$/u;
-    if (!eastAsian.test(expectedText) || !eastAsian.test(text) ||
-        /[\uD800-\uDFFF]/.test(text)) {
+    if (taggedOnly && (move || rotate || !text?.trim() || /[\u0000-\u001f\u007f-\u009f\uD800-\uDFFF]/u.test(text))) {
+      fail('タグ付きPDFの本文には、改行を含まない文字を入力してください。');
+    }
+    if (vertical && (!eastAsian.test(expectedText) || !eastAsian.test(text) ||
+        /[\uD800-\uDFFF]/.test(text))) {
       fail('縦書き本文には、漢字・ひらがな・カタカナを入力してください。');
     }
     const inRange = n => Number.isFinite(n) && Math.abs(n) < 1000000;
@@ -6664,22 +6724,30 @@ window.PakuribatText ??= (()=>{
       ? identity.translate(rotate.cx, rotate.cy).rotate(rotate.angle).translate(-rotate.cx, -rotate.cy) : null;
     const matrixValues = ({a, b, c, d, e, f}) => [a, b, c, d, e, f];
     const doc = await pageImportDocument(sourceFile, signal);
-    if (doc.tagged) fail('タグ付きPDFの本文編集にはまだ対応していません。');
+    if (doc.tagged !== taggedOnly) fail('本文のタグ構造が変わりました。文書を開き直してください。');
     const original = doc.pages[page - 1];
     if (!original) fail('対象ページがありません。');
     const resources = dictionaryValues(await doc.resolve(original.effective.Resources || '<<>>'));
     const fonts = dictionaryValues(await doc.resolve(resources.get('Font') || '<<>>'));
+    const properties = taggedOnly ? dictionaryValues(await doc.resolve(resources.get('Properties') || '<<>>')) : null;
+    const writingMode = vertical ? 'V' : 'H';
     const supportedFonts = new Map();
     for (const [name, raw] of fonts) {
       const font = dictionaryValues(await doc.resolve(raw));
-      if (font.get('Subtype') !== '/Type0') continue;
       const encoding = font.get('Encoding');
-      if (/^\/UniJIS(?:2004)?-UCS2-V$/.test(encoding) && !font.has('ToUnicode')) {
-        supportedFonts.set('/' + name, null);
+      if (font.get('Subtype') !== '/Type0') {
+        if (!vertical && ['/Type1', '/TrueType'].includes(font.get('Subtype')) &&
+            encoding === '/WinAnsiEncoding' && !font.has('ToUnicode')) {
+          supportedFonts.set('/' + name, {byteWidth: 1});
+        }
+        continue;
+      }
+      if (new RegExp('^/UniJIS(?:2004)?-UCS2-' + writingMode + '$').test(encoding) && !font.has('ToUnicode')) {
+        supportedFonts.set('/' + name, {byteWidth: 2});
         continue;
       }
       const ref = parsedReference(font.get('ToUnicode'));
-      if (encoding !== '/Identity-V' || !ref) continue;
+      if (encoding !== '/Identity-' + writingMode || !ref) continue;
       const cmap = pdfBinaryString(await decodePdfStream(sourceFile, await doc.read(ref), doc.structure.entries));
       const unicode = new Map();
       const codes = new Map();
@@ -6703,10 +6771,11 @@ window.PakuribatText ??= (()=>{
           }
         }
       }
-      if (unicode.size) supportedFonts.set('/' + name, {unicode, codes});
+      if (unicode.size) supportedFonts.set('/' + name, {byteWidth: 2, unicode, codes});
     }
     const contents = await ocrPageContents(doc, original);
     const matches = [];
+    const markers = [];
     const decoder = new TextDecoder('utf-16be', {fatal: true, ignoreBOM: true});
     let font = null, renderMode = 0, inText = false;
     const textStateStack = [];
@@ -6716,7 +6785,7 @@ window.PakuribatText ??= (()=>{
     for (let index = 0; supportedFonts.size && index < contents.length; index++) {
       signal.throwIfAborted();
       const ref = parsedReference(contents[index]);
-      if (!ref) fail('縦書きの描画内容を確認できません。');
+      if (!ref) fail('本文の描画内容を確認できません。');
       const stream = pdfBinaryString(await decodePdfStream(sourceFile, await doc.read(ref), doc.structure.entries));
       let pos = 0;
       let operands = [];
@@ -6724,7 +6793,17 @@ window.PakuribatText ??= (()=>{
         const end = pdfValueEnd(stream, pos);
         const token = stream.slice(pos, end);
         if (/^[A-Za-z*'"]+$/.test(token)) {
-          if (token === 'BI') fail('インライン画像を含むページの縦書き編集には対応していません。');
+          if (token === 'BI') fail('インライン画像を含むページではこの方法で本文を編集できません。');
+          if (taggedOnly && (token === 'BMC' || token === 'BDC')) {
+            const argument = operands.at(1)?.value;
+            const raw = argument?.startsWith('/') ? properties.get(argument.slice(1)) : argument;
+            const values = raw ? dictionaryValues(await doc.resolve(raw)) : new Map();
+            const id = Number(values.get('MCID'));
+            markers.push({mcid: Number.isSafeInteger(id) && id >= 0 ? id : null,
+              protected: ['/Artifact', '/ReversedChars'].includes(operands[0]?.value) || token === 'BDC' && !raw ||
+                ['ActualText','Alt','E'].some(name => values.has(name))});
+          }
+          if (taggedOnly && token === 'EMC') markers.pop();
           if (token === 'q') textStateStack.push({font, renderMode, ctm, leading});
           if (token === 'Q') ({font, renderMode, ctm, leading} = textStateStack.pop() || {font: null, renderMode: 0, ctm: identity, leading: 0});
           if (token === 'BT') inText = true;
@@ -6765,14 +6844,16 @@ window.PakuribatText ??= (()=>{
           if (token === 'Tj' && inText && renderMode === 0 && supportedFonts.has(font) && operands.length === 1) {
             const operand = operands[0];
             const bytes = pdfStringBytes(operand.value);
-            const map = supportedFonts.get(font);
-            if (bytes.length === expectedText.length * 2) {
-              const decoded = map
-                ? expectedText.split('').map((_, i) => map.unicode.get(bytes[2 * i] * 256 + bytes[2 * i + 1])).join('')
-                : decoder.decode(Uint8Array.from(bytes));
+            const fontInfo = supportedFonts.get(font);
+            if (bytes.length === expectedText.length * fontInfo.byteWidth) {
+              const decoded = fontInfo.byteWidth === 1
+                ? bytes.every(byte => byte >= 32 && byte <= 126) && pdfBinaryString(Uint8Array.from(bytes))
+                : fontInfo.unicode
+                  ? expectedText.split('').map((_, i) => fontInfo.unicode.get(bytes[2 * i] * 256 + bytes[2 * i + 1])).join('')
+                  : decoder.decode(Uint8Array.from(bytes));
               if (decoded === expectedText) {
                 const placement = adjustment && atLineStart ? {ctm, textLine} : null;
-                const match = {index, stream, operand, map, placement, end};
+                const match = {index, stream, operand, fontInfo, placement, end, markers: markers.slice()};
                 matches.push(match);
                 if (placement) pendingTransform = match;
               }
@@ -6786,8 +6867,8 @@ window.PakuribatText ??= (()=>{
         pos = end;
       }
     }
-    if (matches.length !== 1) fail('この縦書き文字列を一意に特定できません。対応する縦書きフォントの単独の文字列を選んでください。');
-    const {index, stream, operand, map, placement, end} = matches[0];
+    if (matches.length !== 1) fail('対応するフォントの単独の文字列を選んでください。選んだ本文を一意に特定できませんでした。');
+    const {index, stream, operand, fontInfo, placement, end, markers: tagMarkers} = matches[0];
     let updated;
     if (adjustment) {
       if (!placement) fail('前後の文字位置を保てないため、この縦書き本文の配置を変更できません。');
@@ -6802,28 +6883,39 @@ window.PakuribatText ??= (()=>{
       updated = stream.slice(0, operand.start) + command(changed) +
         stream.slice(operand.start, end) + '\n' + command(textLine) + stream.slice(end);
     } else {
-      const codes = Array.from(text, ch => map ? map.codes.get(ch) : ch.charCodeAt(0));
-      if (!codes.every(Number.isInteger)) fail('元の縦書きフォントに置換先の字形がありません。');
-      const hex = codes.map(code => code.toString(16).padStart(4, '0')).join('');
+      const codes = Array.from(text, ch => fontInfo.codes ? fontInfo.codes.get(ch) : ch.charCodeAt(0));
+      if (!codes.every(code => Number.isInteger(code) &&
+          (fontInfo.byteWidth === 2 ? code <= 0xffff : code >= 32 && code <= 126))) {
+        fail('元のフォントに置換先の字形がありません。');
+      }
+      const hex = codes.map(code => code.toString(16).padStart(fontInfo.byteWidth * 2, '0')).join('');
       updated = stream.slice(0, operand.start) + '<' + hex + '>' + stream.slice(operand.end);
     }
-    const streamRef = {num: doc.structure.size, gen: 0};
-    contents[index] = refText(streamRef);
-    const values = new Map(original.values);
-    values.set('Contents', '[' + contents.join(' ') + ']');
-    const dictionary = '<<\n' + [...values].map(([key, value]) => '/' + key + ' ' + value).join('\n') + '\n>>';
+    const streamRef = taggedOnly ? parsedReference(contents[index]) : {num: doc.structure.size, gen: 0};
+    const mcid = taggedOnly ? await verifyEditableTag(doc, original, tagMarkers, streamRef, signal) : null;
+    const dictionary = values => '<<\n' + [...values].map(([key, value]) => '/' + key + ' ' + value).join('\n') + '\n>>';
+    const streamValues = taggedOnly ? new Map((await doc.read(streamRef)).values) : new Map();
+    if (taggedOnly && (streamValues.has('Subtype') || streamValues.has('F'))) fail('この種類の本文ストリームは編集できません。');
+    streamValues.delete('Filter');
+    streamValues.delete('DecodeParms');
+    streamValues.set('Length', String(updated.length));
+    const writes = [[streamRef, dictionary(streamValues) + '\nstream\n' + updated + '\nendstream']];
+    if (!taggedOnly) {
+      contents[index] = refText(streamRef);
+      const values = new Map(original.values);
+      values.set('Contents', '[' + contents.join(' ') + ']');
+      writes.push([original.reference, dictionary(values)]);
+    }
     let output = '\n';
     const xref = [];
-    for (const [ref, body] of [
-      [streamRef, '<< /Length ' + updated.length + ' >>\nstream\n' + updated + '\nendstream'],
-      [original.reference, dictionary]
-    ]) {
+    for (const [ref, body] of writes) {
       xref.push({...ref, offset: sourceFile.size + output.length});
       output += objectText(ref.num, ref.gen, body);
     }
-    output += buildXrefText(xref, doc.structure, sourceFile.size + output.length, streamRef.num + 1);
+    output += buildXrefText(xref, doc.structure, sourceFile.size + output.length, Math.max(doc.structure.size, streamRef.num + 1));
     return {
       bytes: encodePdfBytes(output), pageCount: doc.pages.length,
+      mcid,
       verticalAdjustment: adjustment && matrixValues(adjustment),
       pages: doc.pages.map(({reference, rotation}) => ({reference, rotation})),
       order: doc.pages.map((_, i) => i + 1)
@@ -7508,7 +7600,8 @@ for(const record of group.records)if(record.type==='/TrueType'&&record.values.ha
     buildImagePlacementUpdate,
     buildWatermarkUpdate,
     buildOcrUpdate,
-    buildVerticalTextUpdate,
+    buildVerticalTextUpdate: buildTextRunUpdate,
+    buildTaggedBodyTextUpdate: options => buildTextRunUpdate({...options, vertical: !!options.vertical, taggedOnly: true}),
     buildMergedContentsUpdate,
     buildCompactPdf,
     hasPakuribatOcrLayer,
@@ -7574,6 +7667,85 @@ MTM4MAolJUVPRg==
   </script>
 
   <!-- Synthetic Japanese PDF with horizontal numbers inside vertical text. -->
+  <script id="pkTaggedEditSample" type="application/octet-stream">
+JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUGFnZU1vZGUgL1VzZU5vbmUKL1BhZ2VzIDIgMCBS
+Ci9UeXBlIC9DYXRhbG9nCi9MYW5nIChqYVwwNTVKUCkKL1N0cnVjdFRyZWVSb290IDExIDAgUgov
+TWFya0luZm8gPDwKL01hcmtlZCB0cnVlCj4+Cj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9Db3VudCAy
+Ci9LaWRzIFsgMyAwIFIgOCAwIFIgXQovVHlwZSAvUGFnZXMKPj4KZW5kb2JqCjMgMCBvYmoKPDwK
+L0NvbnRlbnRzIDQgMCBSCi9NZWRpYUJveCBbIDAgMCA0MjAgMzAwIF0KL1BhcmVudCAyIDAgUgov
+UmVzb3VyY2VzIDw8Ci9Gb250IDUgMCBSCi9Qcm9jU2V0IFsgL1BERiAvVGV4dCAvSW1hZ2VCIC9J
+bWFnZUMgL0ltYWdlSSBdCj4+Ci9Sb3RhdGUgMAovVHJhbnMgPDwKPj4KL1R5cGUgL1BhZ2UKL1N0
+cnVjdFBhcmVudHMgMAo+PgplbmRvYmoKNCAwIG9iago8PAovTGVuZ3RoIDQwNAo+PgpzdHJlYW0K
+MSAwIDAgMSAwIDAgY20gIEJUIC9GMSAxMiBUZiAxNC40IFRMIEVUCi9IMSA8PC9NQ0lEIDA+PiBC
+REMKQlQgL0YyIDI4IFRmIDMzLjYgVEwgRVQKQlQgMSAwIDAgMSA1OCAyMzggVG0gL0YyIDI4IFRm
+IDMzLjYgVEwgKFwyMTItUFwyMzFwXDI3MWlcMDM0XDIxMlwwMzBcMjIzMikgVGogVCogRVQKRU1D
+Ci9QIDw8L01DSUQgMT4+IEJEQwpCVCAvRjIgMjUgVGYgMzAgVEwgRVQKQlQgMSAwIDAgMSA1OCAx
+NzAgVG0gL0YyIDI1IFRmIDMwIFRMIChwXDI3MWlcMDM0blwwMTApIFRqIFQqIEVUCkVNQwovUCA8
+PC9NQ0lEIDI+PiBCREMKQlQgL0YyIDI0IFRmIDI4LjggVEwgRVQKQlQgMSAwIDAgMSA1OCAxMTIg
+VG0gL0YyIDI0IFRmIDI4LjggVEwgKE9cMzM1W1wyMTBcMjEyXDAzMFwyMjMyKSBUaiBUKiBFVApF
+TUMKIAoKZW5kc3RyZWFtCmVuZG9iago1IDAgb2JqCjw8Ci9GMSA2IDAgUgovRjIgNyAwIFIKPj4K
+ZW5kb2JqCjYgMCBvYmoKPDwKL0Jhc2VGb250IC9IZWx2ZXRpY2EKL0VuY29kaW5nIC9XaW5BbnNp
+RW5jb2RpbmcKL05hbWUgL0YxCi9TdWJ0eXBlIC9UeXBlMQovVHlwZSAvRm9udAo+PgplbmRvYmoK
+NyAwIG9iago8PAovQmFzZUZvbnQgL0hlaXNlaU1pbi1XMwovRGVzY2VuZGFudEZvbnRzIFsgPDwK
+L0Jhc2VGb250IC9IZWlzZWlNaW4tVzMKL0NJRFN5c3RlbUluZm8gPDwKL09yZGVyaW5nIChKYXBh
+bjEpCi9SZWdpc3RyeSAoQWRvYmUpCi9TdXBwbGVtZW50IDIKPj4KL0RXIDEwMDAKL0ZvbnREZXNj
+cmlwdG9yIDw8Ci9Bc2NlbnQgNzIzCi9DYXBIZWlnaHQgNzA5Ci9EZXNjZW50IC0yNDEKL0ZsYWdz
+IDYKL0ZvbnRCQm94IFsgLTEyMyAtMjU3IDEwMDEgOTEwIF0KL0ZvbnROYW1lIC9IZWlzZWlNaW4t
+VzMKL0l0YWxpY0FuZ2xlIDAKL1N0ZW1WIDY5Ci9UeXBlIC9Gb250RGVzY3JpcHRvcgovWEhlaWdo
+dCA0NTAKPj4KL1N1YnR5cGUgL0NJREZvbnRUeXBlMAovVHlwZSAvRm9udAovVyBbIDEgWyAyNTAg
+MzMzIDQwOCA1MDAgXSA1IFsgNTAwIDgzMyA3NzggMTgwIDMzMyBdIDEwIFsgMzMzIDUwMCA1NjQg
+MjUwIDMzMyAyNTAgMjc4IDUwMCBdIDE4IDI2IDUwMCAyNyAyOCAyNzggMjkgMzEgNTY0IDMyIFsg
+NDQ0IDkyMSA3MjIgNjY3IF0gMzYgWyA2NjcgNzIyIDYxMSA1NTYgNzIyIF0gNDEgWyA3MjIgMzMz
+IDM4OSA3MjIgNjExIDg4OSA3MjIgXSA0OCBbIDcyMiA1NTYgNzIyIDY2NyA1NTYgNjExIDcyMiBd
+IDU1IFsgNzIyIDk0NCA3MjIgXSA1OCBbIDcyMiA2MTEgMzMzIDUwMCAzMzMgNDY5IDUwMCAzMzMg
+NDQ0IDUwMCA0NDQgNTAwIDQ0NCAzMzMgNTAwIF0gNzMgWyA1MDAgMjc4IF0gNzUgWyAyNzggNTAw
+IDI3OCA3NzggNTAwIF0gODAgODIgNTAwIDgzIFsgMzMzIDM4OSAyNzggNTAwIF0gODcgWyA1MDAg
+NzIyIDUwMCBdIDkwIFsgNTAwIDQ0NCA0ODAgMjAwIDQ4MCAzMzMgXSA5NyBbIDI3OCBdIDk5IFsg
+MjAwIF0gMTAxIFsgMzMzIDUwMCBdIDEwMyBbIDUwMCAxNjcgXSAxMDcgWyA1MDAgXSAxMDkgWyA1
+MDAgMzMzIF0gMTExIFsgMzMzIDU1NiBdIDExMyBbIDU1NiA1MDAgXSAxMTcgWyAyNTAgXSAxMTkg
+WyAzNTAgMzMzIDQ0NCBdIDEyMyBbIDUwMCBdIDEyNiBbIDQ0NCAzMzMgXSAxMjggMTM3IDMzMyAx
+MzggWyAxMDAwIDg4OSAyNzYgNjExIDcyMiA4ODkgMzEwIDY2NyAyNzggXSAxNDcgWyAyNzggNTAw
+IDcyMiA1MDAgNTY0IDc2MCA1NjQgNzYwIF0gMTU3IDE1OCAzMDAgMTU5IFsgNTAwIDMwMCA3NTAg
+XSAxNjIgMTYzIDc1MCAxNjQgMTY5IDcyMiAxNzAgWyA2NjcgNjExIF0gMTcyIDE3NCA2MTEgMTc1
+IDE3OCAzMzMgMTc5IDE4NSA3MjIgMTg3IDE5MSA3MjIgMTkyIFsgNTU2IDQ0NCBdIDE5NCAyMDMg
+NDQ0IDIwNCAyMDcgMjc4IDIwOCAyMTQgNTAwIDIxNiAyMjIgNTAwIDIyMyBbIDU1NiA3MjIgNjEx
+IDUwMCAzODkgOTgwIDQ0NCBdIDIzMSBbIDUwMCBdIDMyMyBbIDUwMCBdIDMyNSBbIDUwMCBdIDMy
+NyAzODkgNTAwIF0KPj4gXQovRW5jb2RpbmcgL1VuaUpJUy1VQ1MyLUgKL05hbWUgL0YyCi9TdWJ0
+eXBlIC9UeXBlMAovVHlwZSAvRm9udAo+PgplbmRvYmoKOCAwIG9iago8PAovQ29udGVudHMgOSAw
+IFIKL01lZGlhQm94IFsgMCAwIDQyMCAzMDAgXQovUGFyZW50IDIgMCBSCi9SZXNvdXJjZXMgPDwK
+L0ZvbnQgNSAwIFIKL1Byb2NTZXQgWyAvUERGIC9UZXh0IC9JbWFnZUIgL0ltYWdlQyAvSW1hZ2VJ
+IF0KPj4KL1JvdGF0ZSAwCi9UcmFucyA8PAo+PgovVHlwZSAvUGFnZQovU3RydWN0UGFyZW50cyAx
+Cj4+CmVuZG9iago5IDAgb2JqCjw8Ci9MZW5ndGggMTczCj4+CnN0cmVhbQoxIDAgMCAxIDAgMCBj
+bSAgQlQgL0YxIDEyIFRmIDE0LjQgVEwgRVQKL0gxIDw8L01DSUQgMD4+IEJEQwpCVCAvRjIgMjgg
+VGYgMzMuNiBUTCBFVApCVCAxIDAgMCAxIDU4IDIyMCBUbSAvRjIgMjggVGYgMzMuNiBUTCAoUiUw
+XDMzMjBcMzc0MFwyNzAwblwyMTJcMDMwXDIyMzIpIFRqIFQqIEVUCkVNQwogCgplbmRzdHJlYW0K
+ZW5kb2JqCjEwIDAgb2JqCjw8Ci9BdXRob3IgKGFub255bW91cykKL0NyZWF0aW9uRGF0ZSAoRFww
+NzIyMDAwMDEwMTAwMDAwMFwwNTMwMFwwNDcwMFwwNDcpCi9DcmVhdG9yIChhbm9ueW1vdXMpCi9L
+ZXl3b3JkcyAoKQovTW9kRGF0ZSAoRFwwNzIyMDAwMDEwMTAwMDAwMFwwNTMwMFwwNDcwMFwwNDcp
+Ci9Qcm9kdWNlciAoUmVwb3J0TGFiIFBERiBMaWJyYXJ5IFwwNTUgXDA1MG9wZW5zb3VyY2VcMDUx
+KQovU3ViamVjdCAodW5zcGVjaWZpZWQpCi9UaXRsZSAodW50aXRsZWQpCi9UcmFwcGVkIC9GYWxz
+ZQo+PgplbmRvYmoKMTEgMCBvYmoKPDwKL1R5cGUgL1N0cnVjdFRyZWVSb290Ci9LIDEyIDAgUgov
+UGFyZW50VHJlZSAxOCAwIFIKL1BhcmVudFRyZWVOZXh0S2V5IDIKPj4KZW5kb2JqCjEyIDAgb2Jq
+Cjw8Ci9UeXBlIC9TdHJ1Y3RFbGVtCi9TIC9Eb2N1bWVudAovUCAxMSAwIFIKL0sgWyAxMyAwIFIg
+MTQgMCBSIDE1IDAgUiAxNiAwIFIgXQo+PgplbmRvYmoKMTMgMCBvYmoKPDwKL1R5cGUgL1N0cnVj
+dEVsZW0KL1MgL0gxCi9QIDEyIDAgUgovUGcgMyAwIFIKL0sgMAo+PgplbmRvYmoKMTQgMCBvYmoK
+PDwKL1R5cGUgL1N0cnVjdEVsZW0KL1MgL1AKL1AgMTIgMCBSCi9QZyAzIDAgUgovSyAxCj4+CmVu
+ZG9iagoxNSAwIG9iago8PAovVHlwZSAvU3RydWN0RWxlbQovUyAvUAovUCAxMiAwIFIKL1BnIDMg
+MCBSCi9LIDIKPj4KZW5kb2JqCjE2IDAgb2JqCjw8Ci9UeXBlIC9TdHJ1Y3RFbGVtCi9TIC9IMQov
+UCAxMiAwIFIKL1BnIDggMCBSCi9LIDAKPj4KZW5kb2JqCjE3IDAgb2JqCjw8Ci9OdW1zIFsgMCBb
+IDEzIDAgUiAxNCAwIFIgMTUgMCBSIF0gMSBbIDE2IDAgUiBdIF0KL0xpbWl0cyBbIDAgMSBdCj4+
+CmVuZG9iagoxOCAwIG9iago8PAovS2lkcyBbIDE3IDAgUiBdCj4+CmVuZG9iagp4cmVmCjAgMTkK
+MDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDE1IDAwMDAwIG4gCjAwMDAwMDAxNTIgMDAwMDAg
+biAKMDAwMDAwMDIxNyAwMDAwMCBuIAowMDAwMDAwNDIzIDAwMDAwIG4gCjAwMDAwMDA4NzggMDAw
+MDAgbiAKMDAwMDAwMDkxOSAwMDAwMCBuIAowMDAwMDAxMDI2IDAwMDAwIG4gCjAwMDAwMDI0ODQg
+MDAwMDAgbiAKMDAwMDAwMjY5MCAwMDAwMCBuIAowMDAwMDAyOTE0IDAwMDAwIG4gCjAwMDAwMDMy
+MDQgMDAwMDAgbiAKMDAwMDAwMzI5OCAwMDAwMCBuIAowMDAwMDAzMzk2IDAwMDAwIG4gCjAwMDAw
+MDM0NjggMDAwMDAgbiAKMDAwMDAwMzUzOSAwMDAwMCBuIAowMDAwMDAzNjEwIDAwMDAwIG4gCjAw
+MDAwMDM2ODIgMDAwMDAgbiAKMDAwMDAwMzc3MCAwMDAwMCBuIAp0cmFpbGVyCjw8Ci9TaXplIDE5
+Ci9Sb290IDEgMCBSCi9JbmZvIDEwIDAgUgovSUQgWyA8MWMxNzgxOThmYmRmYTUxYjI1OTk1ZDg5
+ZDQxMDIwNDM+IDwxYzE3ODE5OGZiZGZhNTFiMjU5OTVkODlkNDEwMjA0Mz4gXQo+PgpzdGFydHhy
+ZWYKMzgwOQolJUVPRgo=
+  </script>
   <script id="pkVerticalEditSample" type="application/octet-stream">
 JVBERi0xLjMKJZOMi54gUmVwb3J0TGFiIEdlbmVyYXRlZCBQREYgZG9jdW1lbnQgKG9wZW5zb3Vy
 Y2UpCjEgMCBvYmoKPDwKL0YxIDIgMCBSIC9GMiAzIDAgUgo+PgplbmRvYmoKMiAwIG9iago8PAov
@@ -10348,6 +10520,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       ["multipage-selection", ["pkMultipageSample", "UI185_ページまたぎ動作確認用.pdf"]],
       ["vertical-inline", ["pkVerticalInlineSample", "縦中横_動作確認用.pdf"]],
       ["vertical-edit", ["pkVerticalEditSample", "縦書き本文編集_動作確認用.pdf"]],
+      ["tagged-edit", ["pkTaggedEditSample", "タグ付きPDF_本文編集_動作確認用.pdf"]],
       ["rtl-selection", ["pkRtlSample", "右から左の文字選択_動作確認用.pdf"]],
       ["ocr-correction", ["pkOcrCorrectionSample", "OCR結果の修正_動作確認用.pdf"]]
     ]);
@@ -13451,6 +13624,10 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
         if(expected.outlineDestination){const wanted=expected.outlineDestination;let node,items=await pdf.getOutline();for(const n of wanted.path){node=items?.[n];items=node?.items;}const dest=node?.dest;if(!Array.isArray(dest)||dest[0]?.num!==wanted.reference.num||dest[0]?.gen!==wanted.reference.gen||dest[1]?.name!=='XYZ'||![wanted.x,wanted.y,wanted.zoom].every((n,i)=>Number.isFinite(dest[i+2])&&Math.abs(dest[i+2]-n)<.0001))throw Error('しおりの移動先を確認できません。');pageEditorCheck(doc,job);}
         if(expected.outlineStyle){const wanted=expected.outlineStyle;let node,items=await pdf.getOutline();for(const n of wanted.path){node=items?.[n];items=node?.items;}if(!node||!!node.bold!==wanted.bold||!!node.italic!==wanted.italic||JSON.stringify(Array.from(node.color||[]))!==JSON.stringify(wanted.color))throw Error('しおりの書式を確認できません。');pageEditorCheck(doc,job);}
         if(expected.linkEdit){const wanted=expected.linkEdit,annots=await(await pdf.getPage(wanted.page)).getAnnotations({intent:'display'});pageEditorCheck(doc,job);const item=annots.find(n=>{const m=/^(\d+)R(\d*)$/.exec(n.id||'');return m&&Number(m[1])===wanted.reference.num&&Number(m[2]||0)===wanted.reference.gen;});if(wanted.deleted?!!item:!item||item.subtype!=='Link')throw Error('編集後のリンクを確認できません。');if(!wanted.deleted){if(wanted.target?.kind==='url'){if(item.url!==wanted.target.value)throw Error('リンク先URLが一致しません。');}else if(wanted.target&&(!Array.isArray(item.dest)||item.dest[0]?.num!==wanted.target.reference.num||item.dest[0]?.gen!==wanted.target.reference.gen))throw Error('リンク先ページが一致しません。');if(wanted.rect&&!wanted.rect.every((n,i)=>Math.abs(n-item.rect[i])<.001))throw Error('リンク範囲が一致しません。');if(wanted.border&&(Math.abs(item.borderStyle.width-wanted.border.width)>.001||item.borderStyle.style!==wanted.border.style||JSON.stringify(Array.from(item.color||[]))!==JSON.stringify(wanted.border.color)))throw Error('リンクの枠線が一致しません。');if(wanted.label){const labels=await window.PDFAnnotationSave.readLinkLabels(targetFile,wanted.page),label=labels[item.id];pageEditorCheck(doc,job);if(wanted.label.text?(label?.text!==wanted.label.text||label?.size!==wanted.label.size||label?.color!==wanted.label.color||!item.hasAppearance):!!label)throw Error('リンクの表示文字が一致しません。');}}} 
+        if (expected.taggedTextEdit) {
+          await verifyTaggedTextEdit(await pdf.getPage(expected.bodyText.page), expected.taggedTextEdit);
+          pageEditorCheck(doc, job);
+        }
         if (expected.verticalTextEdit) {
           const page = await pdf.getPage(expected.bodyText.page);
           const content = await verticalTextContent(page);
@@ -15116,8 +15293,67 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
   // Pages whose content streams share q/Q state across stream boundaries are edited from one merged stream.
   const mergedContentsSources=new WeakMap();
   async function contentsMergedSource(file,page,signal){let pages=mergedContentsSources.get(file);if(!pages){pages=new Map();mergedContentsSources.set(file,pages);}let pending=pages.get(page);if(!pending){pending=window.PDFAnnotationSave.buildMergedContentsUpdate(file,page,signal).then(merged=>merged?{file:new File([file,merged.bytes],file.name,{type:'application/pdf'}),prefix:merged.bytes}:{file,prefix:null});pages.set(page,pending);pending.catch(()=>pages.delete(page));}return pending;}
+  async function taggedTextLayout(page) {
+    const [tree, content] = await Promise.all([
+      page.getStructTree(),
+      page.getTextContent({disableNormalization: true, includeMarkedContent: true})
+    ]);
+    const stack = [], runs = [], markers = [];
+    for (const item of content.items) {
+      if (item.type === 'beginMarkedContent' || item.type === 'beginMarkedContentProps') {
+        stack.push(item.id || null);
+        markers.push([item.type, item.id || null, item.tag || null]);
+      } else if (item.type === 'endMarkedContent') {
+        stack.pop();
+        markers.push([item.type]);
+      } else if (item.str?.trim()) {
+        runs.push({text: item.str, tags: stack.slice(), transform: item.transform,
+          width: item.width, height: item.height, vertical: !!content.styles[item.fontName]?.vertical});
+      }
+    }
+    return {tree, markers, runs};
+  }
+
+  async function verifyTaggedTextEdit(page, {before, target, text}) {
+    const after = await taggedTextLayout(page);
+    if (JSON.stringify(after.tree) !== JSON.stringify(before.tree) ||
+        JSON.stringify(after.markers) !== JSON.stringify(before.markers)) {
+      throw Error('編集後の読み上げタグを確認できませんでした。');
+    }
+    const same = (a, b) => Math.abs(a - b) < .001;
+    if (after.runs.length !== before.runs.length || after.runs.some((run, index) => {
+      const original = before.runs[index], edited = index === target;
+      return run.text !== (edited ? text : original.text) || run.vertical !== original.vertical ||
+        JSON.stringify(run.tags) !== JSON.stringify(original.tags) ||
+        !run.transform.every((n, i) => same(n, original.transform[i])) ||
+        (edited ? run.width > original.width + .001 || run.height > original.height + .001
+          : !same(run.width, original.width) || !same(run.height, original.height));
+    })) {
+      throw Error('元の範囲や周囲の文字位置を保てません。範囲に収まる文字を入力してください。');
+    }
+  }
+
   async function prepareBodyTextPlan(file,doc,options,signal){
     const check=()=>{if(signal?.aborted||!isActiveDocument(doc)||doc.closed)throw new DOMException('本文編集を中止しました。','AbortError');};check();
+    const structure = await window.PDFAnnotationSave.inspectBodyTextSource(file, options.vertical ? undefined : options.page);
+    check();
+    if (structure.tagged) {
+      if (options.insert || options.move || options.rotate || options.styleRange ||
+          options.font && !['auto', 'original'].includes(options.font)) {
+        throw Error('タグ付きPDFでは、元の文字の書き換えができます。');
+      }
+      const result = await window.PDFAnnotationSave.buildTaggedBodyTextUpdate({...options, sourceFile: file, signal});
+      const page = await getCachedPage(doc, options.page);
+      const before = await taggedTextLayout(page);
+      check();
+      const tag = 'p' + page.ref.num + 'R' + (page.ref.gen || '') + '_mc' + result.mcid;
+      const target = before.runs.findIndex(run => run.tags.includes(tag) &&
+        run.text === options.expectedText && run.vertical === !!options.vertical);
+      const hasTag = node => node?.id === tag || node?.children?.some(hasTag);
+      if (target < 0 || !hasTag(before.tree)) throw Error('選んだ文字の読み上げタグを確認できません。');
+      return {...result, bodyText: {page: options.page, objects: []},
+        taggedTextEdit: {before, target, text: options.text}};
+    }
     if (options.vertical) {
       const page = await getCachedPage(doc, options.page);
       const {content, items} = await verticalBodyTextItems(page);
@@ -15131,7 +15367,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       return {...result, bodyText: {page: options.page, objects: []},
         verticalTextEdit: {before, target, text: options.text, adjustment: result.verticalAdjustment}};
     }
-    const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file,options.page);check();if(structure.tagged)throw Error('タグ付きPDFの本文編集にはまだ対応していません。');if(structure.fontClash)throw Error('このページには「'+structure.fontClash+'」という同じ名前の別々のフォントがあり、編集すると文字が欠けるため、このページの文字や画像は編集できません。');
+    const {fontClash} = structure;if(fontClash)throw Error('このページには「'+fontClash+'」という同じ名前の別々のフォントがあり、編集すると文字が欠けるため、このページの文字や画像は編集できません。');
     const source=await contentsMergedSource(file,options.page,signal);check();
     const result=await bodyTextNative(source.file,source.prefix?doc.id+'-merged-'+options.page:doc.id,{type:'edit',options},signal);check();const generated=new File([source.file,result.bytes],file.name,{type:'application/pdf'}),spacing=await window.PDFAnnotationSave.preserveBodyTextSpacing(file,generated,{page:options.page,index:options.index,textObjectIndices:result.textObjectIndices,replacementCount:result.replacementCount,removedIndices:result.removedIndices,textStateMap:result.textStateMap},signal);check();
     return{...result,bytes:spacing.bytes,pageCount:structure.pageCount,pages:structure.pages,order:structure.pages.map((_,i)=>i+1),bodyText:{page:options.page,objects:result.expectedTextObjects}};
@@ -15152,7 +15388,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     const mapped=new Map(),index=candidates[0].index;wanted.forEach((raw,i)=>{const g=tokens[index+i].g,previous=mapped.get(g);if(previous)previous.to=raw.to;else mapped.set(g,{from:raw.from,to:raw.to,quad:g.quad.map(p=>[p[0]/viewport.width,p[1]/viewport.height])});});return[...mapped.values()];
   }
   const inlinePageSourceCache=new WeakMap();
-  async function inlinePageSource(file,number){let pages=inlinePageSourceCache.get(file);if(!pages){pages=new Map();inlinePageSourceCache.set(file,pages);}let pending=pages.get(number);if(!pending){pending=(async()=>{const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file);if(structure.tagged)throw Error('タグ付きPDFの本文編集にはまだ対応していません。');if(structure.pageCount===1||structure.hasForms)return file;const extracted=await window.PDFAnnotationSave.buildExtractedPdf({sourceFile:file,pages:[number]});return new File([extracted.bytes],file.name,{type:'application/pdf'});})();pages.set(number,pending);pending.catch(()=>pages.delete(number));}return pending;}
+  async function inlinePageSource(file,number){let pages=inlinePageSourceCache.get(file);if(!pages){pages=new Map();inlinePageSourceCache.set(file,pages);}let pending=pages.get(number);if(!pending){pending=(async()=>{const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file);if(structure.tagged||structure.pageCount===1||structure.hasForms)return file;const extracted=await window.PDFAnnotationSave.buildExtractedPdf({sourceFile:file,pages:[number]});return new File([extracted.bytes],file.name,{type:'application/pdf'});})();pages.set(number,pending);pending.catch(()=>pages.delete(number));}return pending;}
   async function previewBodyText(documentId,options){
     const doc=activeDocument();if(doc?.id!==documentId||doc.closed||doc.pageDraft)throw Error('本文を編集できるPDFを開いてください。');const source=doc.file,number=doc.currentPage,key=bodyTextPlanKey(options);let plan=null,temp=null,previewOnly=false,renderPageNumber=options.page;
     const check=()=>{if(!isActiveDocument(doc)||doc.file!==source||doc.currentPage!==number)throw Error('PDFまたはページが変わりました。文字を選び直してください。');};
@@ -15161,6 +15397,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       if(options.text!==options.expectedText||options.styleRange){const pageSource=options.vertical?source:await inlinePageSource(source,options.page);check();previewOnly=pageSource!==source;renderPageNumber=previewOnly?1:options.page;plan=await prepareBodyTextPlan(pageSource,doc,{...options,page:renderPageNumber});check();const file=new File([pageSource,plan.bytes],source.name,{type:'application/pdf'});temp=createDocumentState({file,source:'body-preview'},await inspectPdfHeader(file));pdf=await loadPdfDocument(temp);check();}
       const page=await pdf.getPage(renderPageNumber),base=page.getViewport({scale:1}),scale=Math.min((options.previewWidth||1200)/base.width,(options.previewHeight||1600)/base.height),viewport=page.getViewport({scale}),canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);const task=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport,annotationMode:1,background:'rgb(255,255,255)'});await task.promise;check();
       const content=await page.getTextContent({disableNormalization:true});
+      if (plan?.taggedTextEdit) await verifyTaggedTextEdit(page, plan.taggedTextEdit);
       if (plan?.verticalTextEdit) verifyVerticalTextEdit(page, await verticalTextContent(page, content), plan.verticalTextEdit);
       const glyphs=await inlinePreviewGlyphs(page,options.text,options.selectionAnchor);check();if(/\S/.test(options.text)&&!glyphs.length)throw Error('編集する文字の位置を確認できません。文字を選び直してください。');const result={glyphs,pixels:canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data,width:canvas.width,height:canvas.height,wrapped:!!plan?.wrapped,expanded:!!plan?.expanded,fontFallback:!!plan?.fontFallback,layout:content.items.filter(i=>typeof i.str==='string').map(i=>({text:i.str,transform:[...i.transform],width:i.width,height:i.height}))};
       if(plan)doc.bodyTextPreviewPlan={source,key,plan,previewOnly,layout:result.layout};else doc.bodyTextPreviewPlan=null;return result;
@@ -15168,7 +15405,13 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
   }
   window.PakuribatBodyText=Object.freeze({
     context(){return pageEditorContext();},
-    async list(documentId){const doc=activeDocument();if(doc?.id!==documentId||doc.closed)return null;const number=doc.currentPage,result=await bodyTextNative(doc.file,doc.id,{type:'list',page:number});if(!isActiveDocument(doc)||doc.currentPage!==number)return null;return{documentId,...result};},
+    async list(documentId){const doc=activeDocument();if(doc?.id!==documentId||doc.closed)return null;const number = doc.currentPage;
+      const [result, tree] = await Promise.all([
+        bodyTextNative(doc.file, doc.id, {type: 'list', page: number}),
+        getCachedPage(doc, number).then(page => page.getStructTree())
+      ]);
+      if (!isActiveDocument(doc) || doc.currentPage !== number) return null;
+      return {documentId, ...result, tagged: !!tree};},
     async listVertical(documentId) {
       const doc = activeDocument();
       if (doc?.id !== documentId || doc.closed) return [];
@@ -16016,7 +16259,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261202-vertical-rotate-200';mb.title='UI版 20261202-vertical-rotate-200';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261202-tagged-text-201';mb.title='UI版 20261202-tagged-text-201';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
@@ -17079,7 +17322,12 @@ let bodyEditorKey='',bodyEditorVersion=0,bodyEditorBusy=false,bodyPendingSelect=
 const bodyEditorOpen=()=>!panel.hidden&&!bodySection.hidden;
 function bodyClearSelection(){bodyDraftUndo=[];bodyDraftRedo=[];bodyDraftValue='';bodySelection=null;bodyForm.hidden=true;bodyTextOverlay?.remove();bodyTextOverlay=null;document.body.classList.remove('pk-editing-body-text');}
 function bodySyncBusy(){const c=window.PakuribatBodyText?.context(),h=window.PakuribatHistory?.context();for(const [key,can]of [['undo','canUndo'],['redo','canRedo']])bodySection.querySelector('[data-body-'+key+']').disabled=bodyEditorBusy||!!h?.busy||!h?.[can];for(const input of bodyForm.querySelectorAll('input,select,textarea,button'))input.disabled=bodyEditorBusy||!c||c.busy;
- if(bodySelection?.item.vertical) for(const input of [bodyFont,bodySize,bodyColor,bodyForm.querySelector('[data-body-delete]')]) input.disabled=true;}
+ const item = bodySelection?.item;
+ if(item?.vertical || item?.tagged) {
+  for(const input of [bodyFont,bodySize,bodyColor,bodyForm.querySelector('[data-body-delete]'),...bodyForm.querySelectorAll('[data-body-colors] button')]) input.disabled=true;
+ }
+ for(const button of bodyForm.querySelectorAll('[data-body-rotate]')) if(item?.tagged) button.disabled=true;
+}
 async function refreshBodyText(){
  if(!bodyEditorOpen()){bodyEditorVersion++;bodyEditorKey='';bodyClearSelection();return;}const c=window.PakuribatBodyText?.context(),key=c?c.documentId+':'+c.currentPage:'';bodySyncBusy();if(key===bodyEditorKey)return;bodyEditorKey=key;const version=++bodyEditorVersion;bodyClearSelection();if(!c){bodyStatus.textContent='PDFを開いてください。';return;}
  bodyStatus.textContent='本文を読み込んでいます…';
@@ -17126,16 +17374,18 @@ async function refreshBodyText(){
   });
   const isVertical = item => nativeVerticalIndices.has(item.index);
   const nativeItems = new Map(listing.items.map(item => [item.index, item]));
-  const horizontalItems = (listing.groups || listing.items).flatMap(item => {
+  const horizontalItems = (listing.tagged ? listing.items : listing.groups || listing.items).flatMap(item => {
    const members = item.members?.map(member => nativeItems.get(member.index)) || [item];
    return members.some(isVertical) ? members.filter(member => !isVertical(member)) : [item];
   });
   // Slanted text is outlined along its direction (a rotated box around the whole line).
-  for(const item of [...horizontalItems,...verticalFrames].flatMap(item=>item.quad?[item]:(item.regions||[item.rect]).map(rect=>({...item,rect})))){let rect;if(item.quad){rect=document.createElementNS(ns,'polygon');rect.setAttribute('points',item.quad.map(([x,y])=>g.viewport.convertToViewportPoint(x,y).join(',')).join(' '));}else{const a=g.viewport.convertToViewportPoint(item.rect[0],item.rect[1]),b=g.viewport.convertToViewportPoint(item.rect[2],item.rect[3]);rect=document.createElementNS(ns,'rect');rect.setAttribute('x',Math.min(a[0],b[0]));rect.setAttribute('y',Math.min(a[1],b[1]));rect.setAttribute('width',Math.max(3,Math.abs(a[0]-b[0])));rect.setAttribute('height',Math.max(3,Math.abs(a[1]-b[1])));}rect.setAttribute('class','pk-body-text-hit');rect.pkBodyTextBounds=[...item.rect];if(item.quad)rect.pkBodyTextQuad=item.quad.map(p=>[...p]);rect.pkBodyGroupId=item.vertical?'vertical-'+item.index:item.groupId||String(item.index);rect.setAttribute('tabindex',item.editable?'0':'-1');rect.setAttribute('role','button');rect.setAttribute('aria-label','本文を編集：'+item.text);const title=document.createElementNS(ns,'title');title.textContent=item.editable?item.text:item.reason;rect.append(title);
-   const select=()=>{if(bodyEditorBusy||version!==bodyEditorVersion)return;if(!item.editable){bodyStatus.textContent=item.reason;return;}for(const node of svg.querySelectorAll('.pk-body-text-hit'))node.classList.toggle('is-selected',node.pkBodyGroupId===rect.pkBodyGroupId);bodySelection={documentId:g.documentId||c.documentId,page:g.page,item};bodySection.querySelector('[data-body-target]').textContent='編集対象：「'+item.text+'」';bodyText.value=item.text;bodyDraftValue=item.text;bodyDraftUndo=[];bodyDraftRedo=[];bodyFont.value='auto';bodySize.value=String(Math.round(item.size*100)/100);bodyColor.value=item.color;bodyForm.hidden=false;bodySection.querySelector('[data-body-font-name]').textContent='元のフォント：'+item.fontName.replace(/^[A-Z]{6}\+/,'');bodyStatus.textContent=item.vertical?'枠をドラッグすると移動、丸をドラッグすると回転できます。書き換えは「適用」で確定します。':'書き換えて「適用」を押してください。枠をドラッグすると移動、文字の上の丸をドラッグすると回転できます（水平・垂直に吸い付きます。Altを押しながらで自由に回転）。';bodySyncBusy();bodyText.focus();bodyPlaceRotateHandle();};rect.pkBodySelect=select;rect.pkBodyItem=item;
+  for(const entry of [...horizontalItems,...verticalFrames].flatMap(item=>item.quad?[item]:(item.regions||[item.rect]).map(rect=>({...item,rect})))){
+   const item = {...entry, tagged: listing.tagged};
+   let rect;if(item.quad){rect=document.createElementNS(ns,'polygon');rect.setAttribute('points',item.quad.map(([x,y])=>g.viewport.convertToViewportPoint(x,y).join(',')).join(' '));}else{const a=g.viewport.convertToViewportPoint(item.rect[0],item.rect[1]),b=g.viewport.convertToViewportPoint(item.rect[2],item.rect[3]);rect=document.createElementNS(ns,'rect');rect.setAttribute('x',Math.min(a[0],b[0]));rect.setAttribute('y',Math.min(a[1],b[1]));rect.setAttribute('width',Math.max(3,Math.abs(a[0]-b[0])));rect.setAttribute('height',Math.max(3,Math.abs(a[1]-b[1])));}rect.setAttribute('class','pk-body-text-hit');if(item.tagged)rect.style.cursor='text';rect.pkBodyTextBounds=[...item.rect];if(item.quad)rect.pkBodyTextQuad=item.quad.map(p=>[...p]);rect.pkBodyGroupId=item.vertical?'vertical-'+item.index:item.groupId||String(item.index);rect.setAttribute('tabindex',item.editable?'0':'-1');rect.setAttribute('role','button');rect.setAttribute('aria-label','本文を編集：'+item.text);const title=document.createElementNS(ns,'title');title.textContent=item.editable?item.text:item.reason;rect.append(title);
+   const select=()=>{if(bodyEditorBusy||version!==bodyEditorVersion)return;if(!item.editable){bodyStatus.textContent=item.reason;return;}for(const node of svg.querySelectorAll('.pk-body-text-hit'))node.classList.toggle('is-selected',node.pkBodyGroupId===rect.pkBodyGroupId);bodySelection={documentId:g.documentId||c.documentId,page:g.page,item};bodySection.querySelector('[data-body-target]').textContent='編集対象：「'+item.text+'」';bodyText.value=item.text;bodyDraftValue=item.text;bodyDraftUndo=[];bodyDraftRedo=[];bodyFont.value='auto';bodySize.value=String(Math.round(item.size*100)/100);bodyColor.value=item.color;bodyForm.hidden=false;bodySection.querySelector('[data-body-font-name]').textContent='元のフォント：'+item.fontName.replace(/^[A-Z]{6}\+/,'');bodyStatus.textContent=item.tagged?'読み上げタグを保ったまま、元の範囲に収まる文字に書き換えられます。':item.vertical?'枠をドラッグすると移動、丸をドラッグすると回転できます。書き換えは「適用」で確定します。':'書き換えて「適用」を押してください。枠をドラッグすると移動、文字の上の丸をドラッグすると回転できます（水平・垂直に吸い付きます。Altを押しながらで自由に回転）。';bodySyncBusy();bodyText.focus();bodyPlaceRotateHandle();};rect.pkBodySelect=select;rect.pkBodyItem=item;
    // Drag the outline to move the text; the move is applied when the button is released.
    // A picture of the text follows the pointer and stays at the drop place until the page is redrawn.
-   rect.addEventListener('pointerdown',event=>{event.preventDefault();event.stopPropagation();if(event.button!==0||!item.editable||bodyEditorBusy||version!==bodyEditorVersion)return;const ctm=svg.getScreenCTM();if(!ctm)return;const inverse=ctm.inverse(),toSvg=e=>{const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(inverse);return[p.x,p.y];},start=toSvg(event),nodes=bodyGroupNodes(svg,rect.pkBodyGroupId);let delta=[0,0],dragging=false,ghost=null;
+   rect.addEventListener('pointerdown',event=>{event.preventDefault();event.stopPropagation();if(event.button!==0||!item.editable||item.tagged||bodyEditorBusy||version!==bodyEditorVersion)return;const ctm=svg.getScreenCTM();if(!ctm)return;const inverse=ctm.inverse(),toSvg=e=>{const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(inverse);return[p.x,p.y];},start=toSvg(event),nodes=bodyGroupNodes(svg,rect.pkBodyGroupId);let delta=[0,0],dragging=false,ghost=null;
     const finish=()=>{rect.removeEventListener('pointermove',move);rect.removeEventListener('pointerup',up);rect.removeEventListener('pointercancel',cancel);svg.classList.remove('is-dragging');},reset=()=>{for(const n of nodes)n.removeAttribute('transform');ghost?.remove();ghost=null;bodyPlaceRotateHandle();};
     const move=e=>{delta=toSvg(e).map((v,i)=>v-start[i]);if(!dragging){if(Math.hypot(...delta)<4)return;dragging=true;select();svg.classList.add('is-dragging');svg.querySelector('.pk-body-rotate')?.remove();ghost=bodyGhost(g.host,bodyShapes(nodes));}for(const n of nodes)n.setAttribute('transform','translate('+delta[0]+' '+delta[1]+')');if(ghost)ghost.canvas.style.transform='translate('+delta[0]+'px,'+delta[1]+'px)';};
     const cancel=()=>{finish();reset();},up=e=>{e.preventDefault();e.stopPropagation();finish();if(!dragging)return;rect.pkSuppressClick=true;const view=(bodyGeometry||g).viewport,a=view.convertToPdfPoint(...start),b=view.convertToPdfPoint(start[0]+delta[0],start[1]+delta[1]);void bodyTransform(item,g.page,{move:{dx:b[0]-a[0],dy:b[1]-a[1]}},ghost).then(done=>{if(!done)reset();});};
@@ -17169,7 +17419,7 @@ function bodyGhost(host,shapes){const source=document.getElementById('pdfCanvas'
  return{canvas,veil,origin:[x,y],remove(){canvas.remove();veil.remove();},rotate(degrees,cx,cy){canvas.style.transformOrigin=(cx-x)+'px '+(cy-y)+'px';canvas.style.transform='rotate('+degrees+'deg)';}};}
 // Rotation handle on the text's upper side (in the text's own direction). Dragging rotates; the text snaps to horizontal
 // and vertical within 8° (hold Alt to turn freely, Shift for 15° steps).
-function bodyPlaceRotateHandle(){const svg=bodyTextOverlay;svg?.querySelector('.pk-body-rotate')?.remove();const selected=bodySelection;if(!svg||!selected||bodyEditorBusy)return;const nodes=[...svg.querySelectorAll('.pk-body-text-hit.is-selected')];if(!nodes.length)return;
+function bodyPlaceRotateHandle(){const svg=bodyTextOverlay;svg?.querySelector('.pk-body-rotate')?.remove();const selected=bodySelection;if(!svg||!selected||selected.item.tagged||bodyEditorBusy)return;const nodes=[...svg.querySelectorAll('.pk-body-text-hit.is-selected')];if(!nodes.length)return;
  const frame=bodyTextFrame(selected.item),ctm=svg.getScreenCTM();if(!frame||!ctm)return;const ns='http://www.w3.org/2000/svg',unit=1/(Math.hypot(ctm.a,ctm.b)||1),[cx,cy]=frame.center,knobAt=[frame.top[0]+frame.up[0]*22*unit,frame.top[1]+frame.up[1]*22*unit],group=document.createElementNS(ns,'g'),line=document.createElementNS(ns,'line'),knob=document.createElementNS(ns,'circle'),title=document.createElementNS(ns,'title');
  group.setAttribute('class','pk-body-rotate');line.setAttribute('x1',frame.top[0]);line.setAttribute('y1',frame.top[1]);line.setAttribute('x2',knobAt[0]);line.setAttribute('y2',knobAt[1]);knob.setAttribute('cx',knobAt[0]);knob.setAttribute('cy',knobAt[1]);knob.setAttribute('r',6*unit);title.textContent='ドラッグして回転（水平・垂直に吸い付きます。Altを押しながらで吸い付きなし、Shiftで15°ずつ）';knob.append(title);group.append(line,knob);svg.append(group);
  knob.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();});
@@ -17192,10 +17442,10 @@ async function bodyTransform(item,page,change,ghost=null){const c=window.Pakurib
  // The listing may have been rebuilt while the edit was still busy: select the moved text now.
  if(bodyPendingSelect&&bodyTextOverlay){const node=pendingBodyTextNode(bodyTextOverlay);bodyPendingSelect=null;if(node){node.pkBodySelect?.();bodyStatus.textContent=bodyPendingMessage;}bodyPendingMessage='';}
  bodySyncBusy();bodyPlaceRotateHandle();}}
-function bodyRotateSelection(angle){const selected=bodySelection;if(!selected)return;const item=selected.item,points=item.quad||[[item.rect[0],item.rect[1]],[item.rect[2],item.rect[3]]],cx=points.reduce((a,p)=>a+p[0],0)/points.length,cy=points.reduce((a,p)=>a+p[1],0)/points.length;void bodyTransform(item,selected.page,{rotate:{angle,cx,cy}});}
+function bodyRotateSelection(angle){const selected=bodySelection;if(!selected||selected.item.tagged)return;const item=selected.item,points=item.quad||[[item.rect[0],item.rect[1]],[item.rect[2],item.rect[3]]],cx=points.reduce((a,p)=>a+p[0],0)/points.length,cy=points.reduce((a,p)=>a+p[1],0)/points.length;void bodyTransform(item,selected.page,{rotate:{angle,cx,cy}});}
 async function bodyApply(text){const selected=bodySelection,c=window.PakuribatBodyText?.context();if(bodyEditorBusy){bodyStatus.textContent='本文の変更処理中です。';return;}if(!selected){bodyStatus.textContent='編集する本文の文字をPDF上で選択してください。';return;}if(!c||selected.documentId!==c.documentId||selected.page!==c.currentPage){bodyStatus.textContent='表示中のPDFまたはページが変わりました。編集する文字を選び直してください。';return;}if(!Number.isFinite(Number(bodySize.value))||Number(bodySize.value)<1||Number(bodySize.value)>300||!/^#[0-9a-f]{6}$/i.test(bodyColor.value)||!['auto','original','japanese','serif'].includes(bodyFont.value)){bodyStatus.textContent='文字サイズは1〜300pt、文字色は#RRGGBBで指定してください。';return;}bodyEditorBusy=true;bodySyncBusy();bodyStatus.textContent='本文を保存しています…';try{const result=await window.PakuribatBodyText.edit(c.documentId,{page:selected.page,index:selected.item.index,groupId:selected.item.groupId,vertical:selected.item.vertical,expectedText:selected.item.text,text,font:bodyFont.value,size:Number(bodySize.value)===Math.round(selected.item.size*100)/100?selected.item.size:Number(bodySize.value),color:bodyColor.value});bodyEditorKey='';await refreshBodyText();bodyStatus.textContent=result.bodyExpanded&&!result.bodyWrapped?'編集対象を横へ広げて本文を変更しました。「名前を付けて保存」で保存してください。':result.bodyWrapped?'編集対象だけを折り返して本文を変更しました。「名前を付けて保存」で保存してください。':'本文を変更しました。「名前を付けて保存」で保存してください。';if(result.bodyFontFallback)bodyStatus.textContent+=' 元フォントにない字形のため、'+result.bodyFontUsed+'で表示しました。';}catch(error){bodyStatus.textContent=error.message;}finally{bodyEditorBusy=false;bodySyncBusy();}}
 function bodyConfirmDelete(){if(!bodySelection||bodyEditorBusy)return;const target=String(bodySelection.item?.text||'').trim();if(window.confirm('「'+(target.length>30?target.slice(0,30)+'…':target)+'」を削除しますか？'))void bodyApply('');}
-function bodySubmit(){if(!bodyText.value)bodyConfirmDelete();else void bodyApply(bodyText.value);}bodyForm.noValidate=true;bodyForm.querySelector('[data-body-apply]').addEventListener('click',event=>{event.preventDefault();event.stopPropagation();bodyText.blur?.();bodySubmit();});bodyForm.addEventListener('submit',event=>{event.preventDefault();bodySubmit();});bodyForm.querySelector('[data-body-delete]').addEventListener('click',bodyConfirmDelete);for(const button of bodyForm.querySelectorAll('[data-body-rotate]'))button.addEventListener('click',()=>bodyRotateSelection(Number(button.dataset.bodyRotate)));bodyForm.querySelector('[data-body-cancel]').addEventListener('click',()=>{bodyEditorKey='';void refreshBodyText();});
+function bodySubmit(){if(bodySelection?.item.tagged&&!bodyText.value.trim()){bodyStatus.textContent='置き換える文字を入力してください。';return;}if(!bodyText.value)bodyConfirmDelete();else void bodyApply(bodyText.value);}bodyForm.noValidate=true;bodyForm.querySelector('[data-body-apply]').addEventListener('click',event=>{event.preventDefault();event.stopPropagation();bodyText.blur?.();bodySubmit();});bodyForm.addEventListener('submit',event=>{event.preventDefault();bodySubmit();});bodyForm.querySelector('[data-body-delete]').addEventListener('click',bodyConfirmDelete);for(const button of bodyForm.querySelectorAll('[data-body-rotate]'))button.addEventListener('click',()=>bodyRotateSelection(Number(button.dataset.bodyRotate)));bodyForm.querySelector('[data-body-cancel]').addEventListener('click',()=>{bodyEditorKey='';void refreshBodyText();});
 // Draft typing and committed PDF edits form a continuous Undo route.
 bodyText.addEventListener('input',()=>{if(bodyText.value===bodyDraftValue)return;bodyDraftUndo.push(bodyDraftValue);bodyDraftUndo=bodyDraftUndo.slice(-100);bodyDraftRedo=[];bodyDraftValue=bodyText.value;});
 async function bodyDocumentHistory(redo){if(bodyEditorBusy)return;const history=window.PakuribatHistory,context=history?.context();if(!context||context.busy||!context[redo?'canRedo':'canUndo'])return;bodyText.blur?.();await history[redo?'redo':'undo']();bodyEditorKey='';await refreshBodyText();bodySyncBusy();}
@@ -17661,7 +17911,7 @@ for(const type of ['resize','blur','pakuribat:page-context','pakuribat:document-
 const markupContextCss=commentNode('style');markupContextCss.textContent='.pk-markup-context-menu{position:fixed;z-index:2000;display:flex;flex-direction:column;max-width:calc(100vw - 8px);max-height:calc(100vh - 8px);overflow:auto;background:#303030;color:#eee;border:1px solid #666;padding:4px;font:13px "Segoe UI",Meiryo,sans-serif;box-sizing:border-box}.pk-markup-context-menu[hidden]{display:none!important}.pk-markup-context-menu button{display:block;text-align:left;background:transparent;color:inherit;border:0;padding:8px 12px;font:inherit;cursor:pointer}.pk-markup-context-menu button:hover,.pk-markup-context-menu button:focus-visible{background:#484848;outline:1px solid #999;outline-offset:-1px}.pk-markup-context-menu button[aria-checked=true]::before{content:"✓　"}.pk-markup-context-menu button[aria-checked=mixed]::before{content:"−　"}.pk-markup-context-menu button:disabled{color:#888;cursor:default}';document.head.append(markupContextCss);
 
 const handTextStyle=document.createElement('style');handTextStyle.textContent='.tool-hand .pk-pdf-text-layer,.tool-hand .pk-pdf-text-layer :is(span,br){user-select:text}.page-stage.tool-hand.pk-hand-text:not(.pk-link-hover),.page-stage.tool-hand.pk-hand-text:not(.pk-link-hover) *{cursor:var(--pk-hand-text-cursor,text)!important}';document.head.append(handTextStyle);
-if (new URLSearchParams(window.location.search).get('sample') === 'vertical-edit') show('textEdit');
+if (['vertical-edit', 'tagged-edit'].includes(new URLSearchParams(window.location.search).get('sample'))) show('textEdit');
 const colorChannelsStyle=commentNode('style');colorChannelsStyle.textContent='.pk-color-tabs [hidden]{display:none!important}';document.head.append(colorChannelsStyle);
 })();
 
