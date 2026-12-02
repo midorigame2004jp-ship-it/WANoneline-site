@@ -6644,11 +6644,13 @@ window.PakuribatText ??= (()=>{
     return {contents:correctedContents, rows, changed};
   }
 
-  async function buildVerticalTextUpdate({sourceFile, page, expectedText, text, signal}) {
+  async function buildVerticalTextUpdate({
+    sourceFile, page, expectedText, text, signal = new AbortController().signal
+  }) {
     const eastAsian = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+$/u;
     if (!eastAsian.test(expectedText) || !eastAsian.test(text) ||
-        text.length !== expectedText.length || /[\uD800-\uDFFF]/.test(text)) {
-      fail('縦書き本文は、漢字・ひらがな・カタカナを同じ文字数で置換できます。');
+        /[\uD800-\uDFFF]/.test(text)) {
+      fail('縦書き本文には、漢字・ひらがな・カタカナを入力してください。');
     }
     const doc = await pageImportDocument(sourceFile, signal);
     if (doc.tagged) fail('タグ付きPDFの本文編集にはまだ対応していません。');
@@ -7505,6 +7507,73 @@ MTM4MAolJUVPRg==
   </script>
 
   <!-- Synthetic Japanese PDF with horizontal numbers inside vertical text. -->
+  <script id="pkVerticalEditSample" type="application/octet-stream">
+JVBERi0xLjMKJZOMi54gUmVwb3J0TGFiIEdlbmVyYXRlZCBQREYgZG9jdW1lbnQgKG9wZW5zb3Vy
+Y2UpCjEgMCBvYmoKPDwKL0YxIDIgMCBSIC9GMiAzIDAgUgo+PgplbmRvYmoKMiAwIG9iago8PAov
+QmFzZUZvbnQgL0hlbHZldGljYSAvRW5jb2RpbmcgL1dpbkFuc2lFbmNvZGluZyAvTmFtZSAvRjEg
+L1N1YnR5cGUgL1R5cGUxIC9UeXBlIC9Gb250Cj4+CmVuZG9iagozIDAgb2JqCjw8Ci9CYXNlRm9u
+dCAvSGVpc2VpTWluLVczIC9EZXNjZW5kYW50Rm9udHMgWyA8PAovQmFzZUZvbnQgL0hlaXNlaU1p
+bi1XMyAvQ0lEU3lzdGVtSW5mbyA8PAovT3JkZXJpbmcgKEphcGFuMSkgL1JlZ2lzdHJ5IChBZG9i
+ZSkgL1N1cHBsZW1lbnQgMgo+PiAvRFcgMTAwMCAvRm9udERlc2NyaXB0b3IgPDwKL0FzY2VudCA3
+MjMgL0NhcEhlaWdodCA3MDkgL0Rlc2NlbnQgLTI0MSAvRmxhZ3MgNiAvRm9udEJCb3ggWyAtMTIz
+IC0yNTcgMTAwMSA5MTAgXSAvRm9udE5hbWUgL0hlaXNlaU1pbi1XMyAKICAvSXRhbGljQW5nbGUg
+MCAvU3RlbVYgNjkgL1R5cGUgL0ZvbnREZXNjcmlwdG9yIC9YSGVpZ2h0IDQ1MAo+PiAvU3VidHlw
+ZSAvQ0lERm9udFR5cGUwIC9UeXBlIC9Gb250IAogIC9XIFsgMSBbIDI1MCAzMzMgNDA4IDUwMCBd
+IDUgWyA1MDAgODMzIDc3OCAxODAgMzMzIF0gMTAgWyAzMzMgNTAwIDU2NCAyNTAgMzMzIDI1MCAy
+NzggNTAwIF0gMTggMjYgNTAwIDI3IAogIDI4IDI3OCAyOSAzMSA1NjQgMzIgWyA0NDQgOTIxIDcy
+MiA2NjcgXSAzNiBbIDY2NyA3MjIgNjExIDU1NiA3MjIgXSA0MSAKICBbIDcyMiAzMzMgMzg5IDcy
+MiA2MTEgODg5IDcyMiBdIDQ4IFsgNzIyIDU1NiA3MjIgNjY3IDU1NiA2MTEgNzIyIF0gNTUgWyA3
+MjIgOTQ0IDcyMiBdIDU4IFsgNzIyIDYxMSAzMzMgNTAwIDMzMyA0NjkgNTAwIDMzMyA0NDQgNTAw
+IAogIDQ0NCA1MDAgNDQ0IDMzMyA1MDAgXSA3MyBbIDUwMCAyNzggXSA3NSAKICBbIDI3OCA1MDAg
+Mjc4IDc3OCA1MDAgXSA4MCA4MiA1MDAgODMgWyAzMzMgMzg5IDI3OCA1MDAgXSA4NyBbIDUwMCA3
+MjIgNTAwIF0gOTAgWyA1MDAgNDQ0IDQ4MCAyMDAgNDgwIDMzMyBdIAogIDk3IFsgMjc4IF0gOTkg
+WyAyMDAgXSAxMDEgWyAzMzMgNTAwIF0gMTAzIFsgNTAwIDE2NyBdIDEwNyBbIDUwMCBdIAogIDEw
+OSBbIDUwMCAzMzMgXSAxMTEgWyAzMzMgNTU2IF0gMTEzIFsgNTU2IDUwMCBdIDExNyBbIDI1MCBd
+IDExOSBbIDM1MCAzMzMgNDQ0IF0gCiAgMTIzIFsgNTAwIF0gMTI2IFsgNDQ0IDMzMyBdIDEyOCAx
+MzcgMzMzIDEzOCBbIDEwMDAgODg5IDI3NiA2MTEgNzIyIDg4OSAzMTAgNjY3IDI3OCBdIDE0NyAK
+ICBbIDI3OCA1MDAgNzIyIDUwMCA1NjQgNzYwIDU2NCA3NjAgXSAxNTcgMTU4IDMwMCAxNTkgWyA1
+MDAgMzAwIDc1MCBdIDE2MiAxNjMgNzUwIDE2NCAKICAxNjkgNzIyIDE3MCBbIDY2NyA2MTEgXSAx
+NzIgMTc0IDYxMSAxNzUgMTc4IDMzMyAKICAxNzkgMTg1IDcyMiAxODcgMTkxIDcyMiAxOTIgWyA1
+NTYgNDQ0IF0gMTk0IDIwMyAKICA0NDQgMjA0IDIwNyAyNzggMjA4IDIxNCA1MDAgMjE2IDIyMiA1
+MDAgCiAgMjIzIFsgNTU2IDcyMiA2MTEgNTAwIDM4OSA5ODAgNDQ0IF0gMjMxIFsgNTAwIF0gMzIz
+IFsgNTAwIF0gMzI1IFsgNTAwIF0gMzI3IDM4OSAKICA1MDAgXQo+PiBdIC9FbmNvZGluZyAvVW5p
+SklTLVVDUzItViAvTmFtZSAvRjIgL1N1YnR5cGUgL1R5cGUwIC9UeXBlIC9Gb250Cj4+CmVuZG9i
+ago0IDAgb2JqCjw8Ci9Db250ZW50cyA5IDAgUiAvTWVkaWFCb3ggWyAwIDAgMzAwIDQwMCBdIC9Q
+YXJlbnQgOCAwIFIgL1Jlc291cmNlcyA8PAovRm9udCAxIDAgUiAvUHJvY1NldCBbIC9QREYgL1Rl
+eHQgL0ltYWdlQiAvSW1hZ2VDIC9JbWFnZUkgXQo+PiAvUm90YXRlIDAgL1RyYW5zIDw8Cgo+PiAK
+ICAvVHlwZSAvUGFnZQo+PgplbmRvYmoKNSAwIG9iago8PAovQ29udGVudHMgMTAgMCBSIC9NZWRp
+YUJveCBbIDAgMCAzMDAgNDAwIF0gL1BhcmVudCA4IDAgUiAvUmVzb3VyY2VzIDw8Ci9Gb250IDEg
+MCBSIC9Qcm9jU2V0IFsgL1BERiAvVGV4dCAvSW1hZ2VCIC9JbWFnZUMgL0ltYWdlSSBdCj4+IC9S
+b3RhdGUgMCAvVHJhbnMgPDwKCj4+IAogIC9UeXBlIC9QYWdlCj4+CmVuZG9iago2IDAgb2JqCjw8
+Ci9QYWdlTW9kZSAvVXNlTm9uZSAvUGFnZXMgOCAwIFIgL1R5cGUgL0NhdGFsb2cKPj4KZW5kb2Jq
+CjcgMCBvYmoKPDwKL0F1dGhvciAoYW5vbnltb3VzKSAvQ3JlYXRpb25EYXRlIChEOjIwMDAwMTAx
+MDAwMDAwKzAwJzAwJykgL0NyZWF0b3IgKGFub255bW91cykgL0tleXdvcmRzICgpIC9Nb2REYXRl
+IChEOjIwMDAwMTAxMDAwMDAwKzAwJzAwJykgL1Byb2R1Y2VyIChSZXBvcnRMYWIgUERGIExpYnJh
+cnkgLSBcKG9wZW5zb3VyY2VcKSkgCiAgL1N1YmplY3QgKHVuc3BlY2lmaWVkKSAvVGl0bGUgKHVu
+dGl0bGVkKSAvVHJhcHBlZCAvRmFsc2UKPj4KZW5kb2JqCjggMCBvYmoKPDwKL0NvdW50IDIgL0tp
+ZHMgWyA0IDAgUiA1IDAgUiBdIC9UeXBlIC9QYWdlcwo+PgplbmRvYmoKOSAwIG9iago8PAovTGVu
+Z3RoIDMzOAo+PgpzdHJlYW0KMSAwIDAgMSAwIDAgY20gIEJUIC9GMSAxMiBUZiAxNC40IFRMIEVU
+CkJUIC9GMiAyNCBUZiAyOC44IFRMIEVUCkJUIDEgMCAwIDEgMjI1IDM1MCBUbSAvRjIgMjQgVGYg
+MjguOCBUTCAocFwyNzFpXDAzNCkgVGogVCogRVQKQlQgMSAwIDAgMSAxNTAgMzUwIFRtIC9GMiAy
+NCBUZiAyOC44IFRMIChPXDMzNVtcMjEwXDIxMlwwMzBcMjIzMikgVGogVCogRVQKQlQgMSAwIDAg
+MSAyMjUgMjExIFRtIC9GMiAyNCBUZiAyOC44IFRMIChcMTc3clRcMDE1KSBUaiBUKiBFVApCVCAv
+RjEgMTQgVGYgMTYuOCBUTCBFVApCVCAxIDAgMCAxIDQ1IDQwIFRtIChJbnNwZWN0aW9uIHJlY29y
+ZCkgVGogVCogRVQKIAplbmRzdHJlYW0KZW5kb2JqCjEwIDAgb2JqCjw8Ci9MZW5ndGggMzM4Cj4+
+CnN0cmVhbQoxIDAgMCAxIDAgMCBjbSAgQlQgL0YxIDEyIFRmIDE0LjQgVEwgRVQKQlQgL0YyIDI0
+IFRmIDI4LjggVEwgRVQKQlQgMSAwIDAgMSAyMjUgMzUwIFRtIC9GMiAyNCBUZiAyOC44IFRMICh4
+XDI3MlwyMTJcMjE1KSBUaiBUKiBFVApCVCAxIDAgMCAxIDE1MCAzNTAgVG0gL0YyIDI0IFRmIDI4
+LjggVEwgKGshVlwzMzZOXDIxMFtcMjMyKSBUaiBUKiBFVApCVCAxIDAgMCAxIDIyNSAyMTEgVG0g
+L0YyIDI0IFRmIDI4LjggVEwgKFBcMjMxXDIwMFwwMDMpIFRqIFQqIEVUCkJUIC9GMSAxNCBUZiAx
+Ni44IFRMIEVUCkJUIDEgMCAwIDEgNDUgNDAgVG0gKEluc3BlY3Rpb24gcmVjb3JkKSBUaiBUKiBF
+VAogCmVuZHN0cmVhbQplbmRvYmoKeHJlZgowIDExCjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAw
+MDA2MSAwMDAwMCBuIAowMDAwMDAwMTAyIDAwMDAwIG4gCjAwMDAwMDAyMDkgMDAwMDAgbiAKMDAw
+MDAwMTcxMiAwMDAwMCBuIAowMDAwMDAxOTA1IDAwMDAwIG4gCjAwMDAwMDIwOTkgMDAwMDAgbiAK
+MDAwMDAwMjE2NyAwMDAwMCBuIAowMDAwMDAyNDI4IDAwMDAwIG4gCjAwMDAwMDI0OTMgMDAwMDAg
+biAKMDAwMDAwMjg4MSAwMDAwMCBuIAp0cmFpbGVyCjw8Ci9JRCAKWzwxYzE3ODE5OGZiZGZhNTFi
+MjU5OTVkODlkNDEwMjA0Mz48MWMxNzgxOThmYmRmYTUxYjI1OTk1ZDg5ZDQxMDIwNDM+XQolIFJl
+cG9ydExhYiBnZW5lcmF0ZWQgUERGIGRvY3VtZW50IC0tIGRpZ2VzdCAob3BlbnNvdXJjZSkKCi9J
+bmZvIDcgMCBSCi9Sb290IDYgMCBSCi9TaXplIDExCj4+CnN0YXJ0eHJlZgozMjcwCiUlRU9GCg==
+  </script>
   <script id="pkVerticalInlineSample" type="application/octet-stream">
 JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUGFnZU1vZGUgL1VzZU5vbmUKL1BhZ2VzIDIgMCBS
 Ci9UeXBlIC9DYXRhbG9nCj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9Db3VudCAyCi9LaWRzIFsgMyAw
@@ -10211,6 +10280,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     const samples = new Map([
       ["multipage-selection", ["pkMultipageSample", "UI185_ページまたぎ動作確認用.pdf"]],
       ["vertical-inline", ["pkVerticalInlineSample", "縦中横_動作確認用.pdf"]],
+      ["vertical-edit", ["pkVerticalEditSample", "縦書き本文編集_動作確認用.pdf"]],
       ["rtl-selection", ["pkRtlSample", "右から左の文字選択_動作確認用.pdf"]],
       ["ocr-correction", ["pkOcrCorrectionSample", "OCR結果の修正_動作確認用.pdf"]]
     ]);
@@ -13259,6 +13329,12 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
         if(expected.outlineDestination){const wanted=expected.outlineDestination;let node,items=await pdf.getOutline();for(const n of wanted.path){node=items?.[n];items=node?.items;}const dest=node?.dest;if(!Array.isArray(dest)||dest[0]?.num!==wanted.reference.num||dest[0]?.gen!==wanted.reference.gen||dest[1]?.name!=='XYZ'||![wanted.x,wanted.y,wanted.zoom].every((n,i)=>Number.isFinite(dest[i+2])&&Math.abs(dest[i+2]-n)<.0001))throw Error('しおりの移動先を確認できません。');pageEditorCheck(doc,job);}
         if(expected.outlineStyle){const wanted=expected.outlineStyle;let node,items=await pdf.getOutline();for(const n of wanted.path){node=items?.[n];items=node?.items;}if(!node||!!node.bold!==wanted.bold||!!node.italic!==wanted.italic||JSON.stringify(Array.from(node.color||[]))!==JSON.stringify(wanted.color))throw Error('しおりの書式を確認できません。');pageEditorCheck(doc,job);}
         if(expected.linkEdit){const wanted=expected.linkEdit,annots=await(await pdf.getPage(wanted.page)).getAnnotations({intent:'display'});pageEditorCheck(doc,job);const item=annots.find(n=>{const m=/^(\d+)R(\d*)$/.exec(n.id||'');return m&&Number(m[1])===wanted.reference.num&&Number(m[2]||0)===wanted.reference.gen;});if(wanted.deleted?!!item:!item||item.subtype!=='Link')throw Error('編集後のリンクを確認できません。');if(!wanted.deleted){if(wanted.target?.kind==='url'){if(item.url!==wanted.target.value)throw Error('リンク先URLが一致しません。');}else if(wanted.target&&(!Array.isArray(item.dest)||item.dest[0]?.num!==wanted.target.reference.num||item.dest[0]?.gen!==wanted.target.reference.gen))throw Error('リンク先ページが一致しません。');if(wanted.rect&&!wanted.rect.every((n,i)=>Math.abs(n-item.rect[i])<.001))throw Error('リンク範囲が一致しません。');if(wanted.border&&(Math.abs(item.borderStyle.width-wanted.border.width)>.001||item.borderStyle.style!==wanted.border.style||JSON.stringify(Array.from(item.color||[]))!==JSON.stringify(wanted.border.color)))throw Error('リンクの枠線が一致しません。');if(wanted.label){const labels=await window.PDFAnnotationSave.readLinkLabels(targetFile,wanted.page),label=labels[item.id];pageEditorCheck(doc,job);if(wanted.label.text?(label?.text!==wanted.label.text||label?.size!==wanted.label.size||label?.color!==wanted.label.color||!item.hasAppearance):!!label)throw Error('リンクの表示文字が一致しません。');}}} 
+        if (expected.verticalTextEdit) {
+          const page = await pdf.getPage(expected.bodyText.page);
+          const content = await page.getTextContent({disableNormalization: true});
+          pageEditorCheck(doc, job);
+          verifyVerticalTextEdit(page, content, expected.verticalTextEdit);
+        }
         if(expected.bodyPreviewLayout){const content=await(await pdf.getPage(expected.bodyText.page)).getTextContent({disableNormalization:true}),actual=content.items.filter(i=>typeof i.str==='string').map(i=>({text:i.str,transform:[...i.transform],width:i.width,height:i.height}));pageEditorCheck(doc,job);const wanted=expected.bodyPreviewLayout;if(actual.length!==wanted.length||actual.some((item,i)=>item.text!==wanted[i].text||Math.abs(item.width-wanted[i].width)>.001||Math.abs(item.height-wanted[i].height)>.001||item.transform.some((n,j)=>Math.abs(n-wanted[i].transform[j])>.001)))throw Error('入力中と確定後の文字配置が一致しないため、変更を確定しませんでした。');}
         if(expected.bodyText){const wanted=expected.bodyText,content=await(await pdf.getPage(wanted.page)).getTextContent({disableNormalization:true}),actual=content.items.map(n=>n.str||'').join('').replace(/\s+/g,'');pageEditorCheck(doc,job);if(wanted.objects.some(n=>!actual.includes(n.text.replace(/\s+/g,''))))throw Error('保存後の本文文字を確認できません。');}
         if(expected.embeddedFiles){const actual=await window.PDFAnnotationSave.listEmbeddedFiles(targetFile,job.controller.signal);if(JSON.stringify(actual)!==JSON.stringify(expected.embeddedFiles))throw Error('保存後の文書添付を確認できません。');const found=await pdf.getAttachments(),map=found instanceof Map?found:new Map(Object.entries(found||{}));if(map.size!==actual.length||actual.some(item=>!map.has(item.treeName)||map.get(item.treeName).description!==item.description))throw Error('表示用の添付一覧が一致しません。');pageEditorCheck(doc,job);}
@@ -14831,6 +14907,41 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     return {content, items};
   }
 
+  function verifyVerticalTextEdit(page, content, {before, target, text}) {
+    const after = content.items.filter(item => item.str?.trim());
+    const selected = after[target];
+    const tolerance = .001;
+    if (after.length !== before.length || after.some((item, index) => {
+      const previous = before[index];
+      return item.str !== (index === target ? text : previous.str) ||
+        Math.abs(item.width - previous.width) > tolerance ||
+        index !== target && Math.abs(item.height - previous.height) > tolerance ||
+        item.transform.some((value, i) => Math.abs(value - previous.transform[i]) > tolerance);
+    }) || !content.styles[selected?.fontName]?.vertical || !(selected.height > 0)) {
+      throw Error('文字が収まらないか、周囲の本文の位置が変わるため、縦書きの変更を確定できません。');
+    }
+
+    const x = selected.transform[4], y = selected.transform[5];
+    const bottom = y - selected.height;
+    const oldBottom = y - before[target].height;
+    if (bottom >= oldBottom - tolerance) return;
+    if (bottom < page.view[1] - tolerance) {
+      throw Error('入力した文字がページ下端を越えます。文字数を減らしてください。');
+    }
+
+    const viewport = page.getViewport({scale: 1, rotation: 0});
+    const halfWidth = selected.width / 2;
+    const overlapsText = after.some((item, index) => {
+      if (index === target) return false;
+      const glyphs = searchPartQuad({item, style: content.styles[item.fontName] || {}},
+        viewport, {from: 0, to: 1}).map(point => viewport.convertToPdfPoint(...point));
+      const xs = glyphs.map(point => point[0]), ys = glyphs.map(point => point[1]);
+      return Math.min(...xs) < x + halfWidth - tolerance && Math.max(...xs) > x - halfWidth + tolerance &&
+        Math.min(...ys) < oldBottom - tolerance && Math.max(...ys) > bottom + tolerance;
+    });
+    if (overlapsText) throw Error('入力した文字が下の本文に重なります。文字数を減らしてください。');
+  }
+
   // Pages whose content streams share q/Q state across stream boundaries are edited from one merged stream.
   const mergedContentsSources=new WeakMap();
   async function contentsMergedSource(file,page,signal){let pages=mergedContentsSources.get(file);if(!pages){pages=new Map();mergedContentsSources.set(file,pages);}let pending=pages.get(page);if(!pending){pending=window.PDFAnnotationSave.buildMergedContentsUpdate(file,page,signal).then(merged=>merged?{file:new File([file,merged.bytes],file.name,{type:'application/pdf'}),prefix:merged.bytes}:{file,prefix:null});pages.set(page,pending);pending.catch(()=>pages.delete(page));}return pending;}
@@ -14844,11 +14955,10 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       }
       const result = await window.PDFAnnotationSave.buildVerticalTextUpdate({...options, sourceFile: file, signal});
       check();
+      const before = content.items.filter(item => item.str?.trim());
+      const target = before.indexOf(content.items[options.index]);
       return {...result, bodyText: {page: options.page, objects: []},
-        bodyPreviewLayout: content.items.flatMap((item, index) => typeof item.str === 'string' ? [{
-          text: index === options.index ? options.text : item.str,
-          transform: [...item.transform], width: item.width, height: item.height
-        }] : [])};
+        verticalTextEdit: {before, target, text: options.text}};
     }
     const structure=await window.PDFAnnotationSave.inspectBodyTextSource(file,options.page);check();if(structure.tagged)throw Error('タグ付きPDFの本文編集にはまだ対応していません。');if(structure.fontClash)throw Error('このページには「'+structure.fontClash+'」という同じ名前の別々のフォントがあり、編集すると文字が欠けるため、このページの文字や画像は編集できません。');
     const source=await contentsMergedSource(file,options.page,signal);check();
@@ -14877,9 +14987,11 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     const check=()=>{if(!isActiveDocument(doc)||doc.file!==source||doc.currentPage!==number)throw Error('PDFまたはページが変わりました。文字を選び直してください。');};
     try{
       let pdf=doc.pdfDocument;
-      if(options.text!==options.expectedText||options.styleRange){const pageSource=await inlinePageSource(source,options.page);check();previewOnly=pageSource!==source;renderPageNumber=previewOnly?1:options.page;plan=await prepareBodyTextPlan(pageSource,doc,{...options,page:renderPageNumber});check();const file=new File([pageSource,plan.bytes],source.name,{type:'application/pdf'});temp=createDocumentState({file,source:'body-preview'},await inspectPdfHeader(file));pdf=await loadPdfDocument(temp);check();}
+      if(options.text!==options.expectedText||options.styleRange){const pageSource=options.vertical?source:await inlinePageSource(source,options.page);check();previewOnly=pageSource!==source;renderPageNumber=previewOnly?1:options.page;plan=await prepareBodyTextPlan(pageSource,doc,{...options,page:renderPageNumber});check();const file=new File([pageSource,plan.bytes],source.name,{type:'application/pdf'});temp=createDocumentState({file,source:'body-preview'},await inspectPdfHeader(file));pdf=await loadPdfDocument(temp);check();}
       const page=await pdf.getPage(renderPageNumber),base=page.getViewport({scale:1}),scale=Math.min((options.previewWidth||1200)/base.width,(options.previewHeight||1600)/base.height),viewport=page.getViewport({scale}),canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);const task=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport,annotationMode:1,background:'rgb(255,255,255)'});await task.promise;check();
-      const content=await page.getTextContent({disableNormalization:true}),glyphs=await inlinePreviewGlyphs(page,options.text,options.selectionAnchor);check();if(/\S/.test(options.text)&&!glyphs.length)throw Error('編集する文字の位置を確認できません。文字を選び直してください。');const result={glyphs,pixels:canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data,width:canvas.width,height:canvas.height,wrapped:!!plan?.wrapped,expanded:!!plan?.expanded,fontFallback:!!plan?.fontFallback,layout:content.items.filter(i=>typeof i.str==='string').map(i=>({text:i.str,transform:[...i.transform],width:i.width,height:i.height}))};
+      const content=await page.getTextContent({disableNormalization:true});
+      if (plan?.verticalTextEdit) verifyVerticalTextEdit(page, content, plan.verticalTextEdit);
+      const glyphs=await inlinePreviewGlyphs(page,options.text,options.selectionAnchor);check();if(/\S/.test(options.text)&&!glyphs.length)throw Error('編集する文字の位置を確認できません。文字を選び直してください。');const result={glyphs,pixels:canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data,width:canvas.width,height:canvas.height,wrapped:!!plan?.wrapped,expanded:!!plan?.expanded,fontFallback:!!plan?.fontFallback,layout:content.items.filter(i=>typeof i.str==='string').map(i=>({text:i.str,transform:[...i.transform],width:i.width,height:i.height}))};
       if(plan)doc.bodyTextPreviewPlan={source,key,plan,previewOnly,layout:result.layout};else doc.bodyTextPreviewPlan=null;return result;
     }finally{if(temp)cleanupDocument(temp);}
   }
@@ -15733,7 +15845,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261202-ocr-word-position-195';mb.title='UI版 20261202-ocr-word-position-195';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261202-vertical-length-196';mb.title='UI版 20261202-vertical-length-196';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
@@ -17335,6 +17447,7 @@ for(const type of ['resize','blur','pakuribat:page-context','pakuribat:document-
 const markupContextCss=commentNode('style');markupContextCss.textContent='.pk-markup-context-menu{position:fixed;z-index:2000;display:flex;flex-direction:column;max-width:calc(100vw - 8px);max-height:calc(100vh - 8px);overflow:auto;background:#303030;color:#eee;border:1px solid #666;padding:4px;font:13px "Segoe UI",Meiryo,sans-serif;box-sizing:border-box}.pk-markup-context-menu[hidden]{display:none!important}.pk-markup-context-menu button{display:block;text-align:left;background:transparent;color:inherit;border:0;padding:8px 12px;font:inherit;cursor:pointer}.pk-markup-context-menu button:hover,.pk-markup-context-menu button:focus-visible{background:#484848;outline:1px solid #999;outline-offset:-1px}.pk-markup-context-menu button[aria-checked=true]::before{content:"✓　"}.pk-markup-context-menu button[aria-checked=mixed]::before{content:"−　"}.pk-markup-context-menu button:disabled{color:#888;cursor:default}';document.head.append(markupContextCss);
 
 const handTextStyle=document.createElement('style');handTextStyle.textContent='.tool-hand .pk-pdf-text-layer,.tool-hand .pk-pdf-text-layer :is(span,br){user-select:text}.page-stage.tool-hand.pk-hand-text:not(.pk-link-hover),.page-stage.tool-hand.pk-hand-text:not(.pk-link-hover) *{cursor:var(--pk-hand-text-cursor,text)!important}';document.head.append(handTextStyle);
+if (new URLSearchParams(window.location.search).get('sample') === 'vertical-edit') show('textEdit');
 const colorChannelsStyle=commentNode('style');colorChannelsStyle.textContent='.pk-color-tabs [hidden]{display:none!important}';document.head.append(colorChannelsStyle);
 })();
 
