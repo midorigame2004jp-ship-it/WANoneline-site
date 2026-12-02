@@ -1,0 +1,459 @@
+// ══════════════════════════════════════════════════════════════════════════
+// fusionToolbar.jsx — 3次元図のツールバー（Fusion 360 と同じ並び）・段U-1・2026-12-02
+// ══════════════════════════════════════════════════════════════════════════
+// 【なぜ作ったか・2026-12-01 ユーザー裁定】
+//   「3次元図＝Fusion 360 相当」「いまのツールバーはボタンの配置が乱雑で分かりにくい。
+//     Fusion 360 の配置をまねろ」「過去の裁定とぶつかるときは Fusion 360 の UI を優先」。
+//   並びの案と上書きされる裁定は docs/UI_FUSION_SPEC.md。
+//
+// 【2026-12-02 ユーザー回答】
+//   ① まずは3次元図にだけ出す（平面図は後で足すかもしれない）
+//   ② まだ無い機能はボタンだけ作り、押しても何も起きないようにする
+//   ③ 建物エディタは触らない
+//   ④ 右クリック・タイムラインは後回し
+//
+// 【台帳1つから作る（段U-1）】タブ・パネル・▾ の中・ボタン・ショートカットキーは
+//   すべて下の FUSION_COMMANDS の行から作る（WIN_DEFS・SETTING_DEFS と同じ作法）。
+//   ボタンごとに if を書かない。押せるか・押せない理由は行の 使えるか 1つから出し、
+//   見た目（薄くする）・説明（理由）・キー（効かない）が同じそれを読む。
+//   名前は語彙表 BC_WORDS.コマンド（src/buildingDrawCore.js）から引く（台帳に名前を書かない）。
+//
+// 【段】段 を持つ行は「まだ無い機能」。ボタンはあるが押しても何も起きない（ユーザー回答②）。
+//   説明にいつ入るかを出す。'後回し' は取捨表で後回しにした機能。
+//
+// 【いまの機能をそのまま割り当てる】押したときの動きは App が渡す c（いまの状態と、
+//   いまの古いボタンと同じ関数）だけを呼ぶ。新しい作図の仕組みはここに作らない。
+//   古いツールバーの行（🏗 で出る行）は段U-5で外すまで残る（いまの検査がそれを押している）。
+//
+// 【アイコン】配置・流れ・言葉は Fusion 360 に合わせるが、Autodesk の絵は写さず独自に描いた。
+//
+// 【検査】checks/fusion_toolbar_live.cjs
+// ══════════════════════════════════════════════════════════════════════════
+
+// 24×24 の線画。fill なし・currentColor（押せないときは親の不透明度で薄くする）
+const FUSION_ICON = {
+  sketch: '<path d="M3 20h10"/><path d="M15 3l5 5-9 9H6v-5z"/>',
+  extrude: '<path d="M3 17l7 3 11-4-7-3z"/><path d="M12 13V3M9 6l3-3 3 3"/>',
+  revolve: '<ellipse cx="12" cy="17" rx="8" ry="3"/><path d="M12 3v14" stroke-dasharray="2 2"/><path d="M6 9a6 2.4 0 0 0 12 0"/><path d="M16 7.5l2 1.5-2.2 1"/>',
+  sweep: '<path d="M5 19C5 11 12 12 13 8s6-4 7-4"/><rect x="2" y="17" width="6" height="5"/>',
+  coil: '<path d="M6 20c3 1.4 9 1.4 12 0M6 20c0-1.6 12-1.6 12-3s-12-1.4-12-3 12-1.4 12-3-12-1.4-12-3 12-1.4 12-3"/>',
+  box: '<path d="M12 3l8 4v10l-8 4-8-4V7z"/><path d="M4 7l8 4 8-4M12 11v10"/>',
+  cyl: '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3 3 7 3s7-1.3 7-3V6"/>',
+  sph: '<circle cx="12" cy="12" r="8"/><ellipse cx="12" cy="12" rx="8" ry="3"/>',
+  pattern: '<rect x="3" y="9" width="5" height="5"/><rect x="10" y="9" width="5" height="5"/><rect x="17" y="9" width="4" height="5"/>',
+  mirror: '<path d="M12 3v18" stroke-dasharray="2 2"/><path d="M10 7L3 18h7zM14 7l7 11h-7z"/>',
+  loft: '<ellipse cx="12" cy="18" rx="8" ry="3"/><rect x="8" y="3" width="8" height="4"/><path d="M4 18L8 5M20 18L16 5"/>',
+  component: '<path d="M12 3l8 4v10l-8 4-8-4V7z"/><path d="M15 12h5M17.5 9.5v5"/>',
+  presspull: '<path d="M4 12l8 4 8-4-8-4z"/><path d="M12 8V2M10 4l2-2 2 2"/><path d="M12 16v6M10 20l2 2 2-2"/>',
+  movef: '<path d="M5 15l7 4 7-4-7-4z"/><path d="M12 3v6M9 6h6"/>',
+  combine: '<rect x="3" y="8" width="11" height="11"/><rect x="10" y="4" width="11" height="11"/>',
+  shell: '<rect x="3" y="5" width="18" height="15"/><path d="M7 20V9h10v11"/>',
+  fillet: '<path d="M4 20V10a6 6 0 0 1 6-6h10"/><path d="M4 4h4M4 4v4" stroke-dasharray="1.5 1.5"/>',
+  chamfer: '<path d="M4 20V9l5-5h11"/><path d="M4 4h5M4 4v5" stroke-dasharray="1.5 1.5"/>',
+  split: '<rect x="3" y="5" width="18" height="14"/><path d="M12 2v20" stroke-dasharray="2 2"/>',
+  del: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+  offplane: '<path d="M3 19l6-4h12l-6 4z"/><path d="M3 11l6-4h12l-6 4z"/><path d="M12 11v4" stroke-dasharray="1.5 1.5"/>',
+  angplane: '<path d="M3 19l6-4h12l-6 4z"/><path d="M9 15L13 4l8 0-4 11"/>',
+  measure: '<rect x="2" y="9" width="20" height="7" rx="1"/><path d="M6 9v3M10 9v4M14 9v3M18 9v4"/>',
+  interf: '<rect x="3" y="8" width="11" height="11"/><rect x="10" y="4" width="11" height="11"/><rect x="10" y="8" width="4" height="7" fill="currentColor" stroke="none"/>',
+  importdwg: '<path d="M6 3h8l4 4v14H6z"/><path d="M12 10v7M9 14l3 3 3-3"/>',
+  line: '<path d="M4 20L20 4"/><circle cx="4" cy="20" r="1.6"/><circle cx="20" cy="4" r="1.6"/>',
+  rect: '<rect x="4" y="6" width="16" height="12"/>',
+  circle: '<circle cx="12" cy="12" r="8"/><path d="M12 12h8"/>',
+  poly: '<path d="M12 3l9 7-3.5 10h-11L3 10z"/>',
+  arc3: '<path d="M4 18a10 10 0 0 1 16 0"/><circle cx="4" cy="18" r="1.4"/><circle cx="12" cy="9" r="1.4"/><circle cx="20" cy="18" r="1.4"/>',
+  arct: '<path d="M3 18h7a7 7 0 0 0 7-7V5"/>',
+  spline: '<path d="M3 17c4-10 7 4 10-4s5-6 8-6"/><circle cx="3" cy="17" r="1.4"/><circle cx="21" cy="7" r="1.4"/>',
+  profile: '<path d="M5 4h14M5 20h14M12 4v16"/>',
+  offset: '<path d="M5 20V9a4 4 0 0 1 4-4h10"/><path d="M9 20v-8a2 2 0 0 1 2-2h8" stroke-dasharray="2 2"/>',
+  trim: '<circle cx="6" cy="7" r="3"/><circle cx="6" cy="17" r="3"/><path d="M8.5 8.5L20 18M8.5 15.5L20 6"/>',
+  extend: '<path d="M3 12h11"/><path d="M14 12h7" stroke-dasharray="2 2"/><path d="M18 9l3 3-3 3"/>',
+  coincident: '<path d="M4 20L12 12M12 12L20 6"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/>',
+  hv: '<path d="M4 18h16M6 4v14"/>',
+  parallel: '<path d="M4 18L14 4M10 20L20 6"/>',
+  perpendicular: '<path d="M4 20h16M12 20V4"/><path d="M12 16h4v4"/>',
+  fix: '<path d="M7 10V7a5 5 0 0 1 10 0v3"/><rect x="5" y="10" width="14" height="10" rx="1"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+};
+function FusionIcon({ name, size }) {
+  const s = size || 22;
+  return (<svg viewBox="0 0 24 24" width={s} height={s} fill="none" stroke="currentColor" strokeWidth="1.6"
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+    dangerouslySetInnerHTML={{ __html: FUSION_ICON[name] || '' }} />);
+}
+
+// タブとパネルの並び（Fusion 360 と同じ順）。スケッチのタブはスケッチ中だけ出る（文脈のタブ）
+const FUSION_TABS = [
+  { id: 'solid', パネル: ['作成', '修正', '構築', '検査', '挿入'] },
+  { id: 'sketch', 文脈: true, パネル: ['作成', '修正', '拘束', '検査'] },
+];
+
+// ── 押せるかの共通の述語（行ごとに書かない）──
+const _可 = { 可: true, 理由: '' };
+const _作図の入口 = (c) => c.作図中 ? _可
+  : { 可: false, 理由: '先に「スケッチを作成」を押して輪郭を描いてください' };
+const _面を描いている = (c) => {
+  if (!c.作図中) return { 可: false, 理由: '「スケッチを作成」を押すと使えます' };
+  if (c.描き方 === 'sweep' && c.面ができた) return { 可: false, 理由: '輪郭は閉じています。描き直すときは「スケッチを作成」' };
+  return _可;
+};
+// 立体を作る操作（押し出し・回転・スイープ・らせん）。いまの〔③操作〕のボタンと同じ判定
+const _操作 = (k) => (c) => {
+  const 入 = _作図の入口(c); if (!入.可) return 入;
+  if (c.描き方 !== 'sweep') return { 可: false, 理由: '輪郭を描く（線）のときに使えます。スケッチのタブの「線」を押してください' };
+  return c.操作を選べるか(k);
+};
+
+// ════ 台帳（コマンド1行＝ボタン1つ）════
+//   id     … 語彙表 BC_WORDS.コマンド の鍵と同じ。画面の data-fusion-cmd
+//   タブ／パネル … どこに出るか。表＝ツールバーに出す（false なら ▾ の中だけ）
+//   区切り … ▾ の中でこの行の前に線を引く
+//   絵／キー … アイコン名／ショートカットキー（3次元図の上にマウスがあるときだけ効く）
+//   段     … まだ無い機能（押しても何も起きない）。いつ入るかを説明に出す
+//   使えるか(c) → {可, 理由}／押す(c)／選ばれている(c)
+//   説明   … ボタンにカーソルを当てたときに出す1〜2行
+const FUSION_COMMANDS = [
+  // ── ソリッド／作成 ──
+  { id: 'sketch.create', タブ: 'solid', パネル: '作成', 表: true, 絵: 'sketch',
+    説明: '平面を選んで、その上に輪郭を描きます。描き終えたら押し出し・回転などで立体にします',
+    使えるか: () => _可, 押す: (c) => c.スケッチを始める(), 選ばれている: (c) => !!c.作図中 },
+  { id: 'solid.extrude', タブ: 'solid', パネル: '作成', 表: true, 絵: 'extrude', キー: 'E',
+    説明: '閉じた輪郭を面に垂直に伸ばして立体にします（いまの〔⬆ 引き抜く〕と同じ）',
+    使えるか: _操作('twist'), 押す: (c) => c.操作を選ぶ('twist'), 選ばれている: (c) => c.作図中 && c.操作 === 'twist' },
+  { id: 'solid.revolve', タブ: 'solid', パネル: '作成', 表: true, 絵: 'revolve',
+    説明: '輪郭を軸のまわりに回して立体にします（いまの〔⟳ 回す〕と同じ）',
+    使えるか: _操作('revolve'), 押す: (c) => c.操作を選ぶ('revolve'), 選ばれている: (c) => c.作図中 && c.操作 === 'revolve' },
+  { id: 'solid.sweep', タブ: 'solid', パネル: '作成', 表: true, 絵: 'sweep',
+    説明: '輪郭を道筋に沿わせます。配管・ダクト・ラック・梁（いまの〔⌁ 沿わせる〕と同じ）',
+    使えるか: _操作('path'), 押す: (c) => c.操作を選ぶ('path'), 選ばれている: (c) => c.作図中 && c.操作 === 'path' },
+  { id: 'solid.coil', タブ: 'solid', パネル: '作成', 表: true, 絵: 'coil',
+    説明: '輪郭を軸のまわりに回しながら上げます（いまの〔🌀 らせん〕と同じ）',
+    使えるか: _操作('helix'), 押す: (c) => c.操作を選ぶ('helix'), 選ばれている: (c) => c.作図中 && c.操作 === 'helix' },
+  { id: 'solid.box', タブ: 'solid', パネル: '作成', 区切り: true, 絵: 'box',
+    説明: '箱を置きます（いまは立体エディタの窓を開きます）',
+    使えるか: () => _可, 押す: (c) => c.窓を開く('bodyEditor') },
+  { id: 'solid.cylinder', タブ: 'solid', パネル: '作成', 絵: 'cyl',
+    説明: '円柱を置きます（いまは立体エディタの窓を開きます）',
+    使えるか: () => _可, 押す: (c) => c.窓を開く('bodyEditor') },
+  { id: 'solid.sphere', タブ: 'solid', パネル: '作成', 絵: 'sph',
+    説明: '球を置きます（いまは立体エディタの窓を開きます）',
+    使えるか: () => _可, 押す: (c) => c.窓を開く('bodyEditor') },
+  { id: 'solid.pattern', タブ: 'solid', パネル: '作成', 区切り: true, 絵: 'pattern', 段: '未定',
+    説明: '形を一定の間隔で並べます。柱の列・階段' },
+  { id: 'solid.mirror', タブ: 'solid', パネル: '作成', 絵: 'mirror', 段: '段3',
+    説明: '面を境に左右対称に写します' },
+  { id: 'solid.loft', タブ: 'solid', パネル: '作成', 区切り: true, 絵: 'loft', 段: '後回し',
+    説明: '形の違う2つの輪郭をなめらかにつなぎます' },
+  { id: 'solid.component', タブ: 'solid', パネル: '作成', 絵: 'component', 段: '後回し',
+    説明: '部品のまとまり（コンポーネント）を作ります' },
+  // ── ソリッド／修正 ──
+  { id: 'mod.presspull', タブ: 'solid', パネル: '修正', 表: true, 絵: 'presspull', キー: 'Q',
+    説明: '面を押したり引いたりして厚みを変えます（いまは形の面をクリックすると矢印が出ます）',
+    使えるか: () => _可, 押す: (c) => c.案内('形の面をクリックすると押し引きの矢印が出ます。矢印を引くか数値を打ちます') },
+  { id: 'mod.combine', タブ: 'solid', パネル: '修正', 表: true, 絵: 'combine',
+    説明: '2つの形を足す・くり抜く・重なりだけ残す（いまは立体エディタの窓を開きます）',
+    使えるか: () => _可, 押す: (c) => c.窓を開く('bodyEditor') },
+  { id: 'mod.shell', タブ: 'solid', パネル: '修正', 表: true, 絵: 'shell', 段: '段3',
+    説明: '中を空にして壁の厚みを持たせます' },
+  { id: 'mod.moveface', タブ: 'solid', パネル: '修正', 区切り: true, 絵: 'movef',
+    説明: '壁を1枚だけずらします（いまは建物エディタの窓を開きます。「細かい数値」で面を動かせます）',
+    使えるか: () => _可, 押す: (c) => c.窓を開く('buildingEditor') },
+  { id: 'mod.fillet', タブ: 'solid', パネル: '修正', 絵: 'fillet', 段: '後回し',
+    説明: '角を丸めます' },
+  { id: 'mod.chamfer', タブ: 'solid', パネル: '修正', 絵: 'chamfer', 段: '後回し',
+    説明: '角を斜めに落とします' },
+  { id: 'mod.split', タブ: 'solid', パネル: '修正', 絵: 'split', 段: '後回し',
+    説明: '形を面で2つに分けます' },
+  { id: 'mod.delete', タブ: 'solid', パネル: '修正', 区切り: true, 絵: 'del',
+    説明: '選んでいる建屋を消します（Ctrl+Z で戻せます）',
+    使えるか: (c) => c.選んだ建屋 ? _可 : { 可: false, 理由: '消す建屋を図でクリックして選んでください' },
+    押す: (c) => c.建屋を消す() },
+  // ── ソリッド／構築 ──
+  { id: 'plane.offset', タブ: 'solid', パネル: '構築', 表: true, 絵: 'offplane', 段: 'U-4',
+    説明: '平面や面から決めた距離だけ離れた作業平面を作ります。2階の床の高さで描くとき'
+      + '（いまは作図の行の「下端」欄で同じことができます）' },
+  { id: 'plane.angle', タブ: 'solid', パネル: '構築', 絵: 'angplane', 段: '後回し',
+    説明: '辺を軸にして傾けた作業平面を作ります' },
+  // ── ソリッド／検査 ──
+  { id: 'inspect.measure', タブ: 'solid', パネル: '検査', 表: true, 絵: 'measure', キー: 'I', 段: '段4',
+    説明: '2つの点・辺・面をクリックして距離・角度を出します' },
+  { id: 'inspect.interference', タブ: 'solid', パネル: '検査', 表: true, 絵: 'interf', 段: '段4',
+    説明: '盤が壁や柱にぶつかっていないかを調べます' },
+  // ── ソリッド／挿入 ──
+  { id: 'insert.drawing', タブ: 'solid', パネル: '挿入', 表: true, 絵: 'importdwg', 段: '未定',
+    説明: '既存の図面（DXF・PDF）を下絵として取り込みます' },
+
+  // ── スケッチ／作成 ──
+  { id: 'sk.line', タブ: 'sketch', パネル: '作成', 表: true, 絵: 'line', キー: 'L',
+    説明: 'クリックした点まで直線。始点をクリックすると閉じます。数字を打てば長さで置けます',
+    使えるか: _面を描いている, 押す: (c) => c.道具を選ぶ('line'),
+    選ばれている: (c) => c.描き方 === 'sweep' && c.断面 === 'draw' && c.道具 === 'line' },
+  { id: 'sk.rect', タブ: 'sketch', パネル: '作成', 表: true, 絵: 'rect', キー: 'R',
+    説明: '対角の2点で四角を描きます（いまの〔▭ 矩形〕と同じ。描くと建屋になります）',
+    使えるか: _作図の入口, 押す: (c) => c.描き方を選ぶ('rect'), 選ばれている: (c) => c.描き方 === 'rect' },
+  { id: 'sk.circle', タブ: 'sketch', パネル: '作成', 表: true, 絵: 'circle', キー: 'C',
+    説明: '中心から外へドラッグして円を描きます（いまの〔◯ 円〕と同じ。描くと円柱になります）',
+    使えるか: _作図の入口, 押す: (c) => c.描き方を選ぶ('circle'), 選ばれている: (c) => c.描き方 === 'circle' },
+  { id: 'sk.poly', タブ: 'sketch', パネル: '作成', 表: true, 絵: 'poly',
+    説明: 'クリックで頂点を足して多角形を描きます（いまの〔⬠ 多角形〕と同じ。描くと建屋になります）',
+    使えるか: _作図の入口, 押す: (c) => c.描き方を選ぶ('poly'), 選ばれている: (c) => c.描き方 === 'poly' },
+  { id: 'sk.arc3', タブ: 'sketch', パネル: '作成', 表: true, 絵: 'arc3',
+    説明: '1回目で終点、2回目で円弧が通る点を決めます',
+    使えるか: (c) => { const r = _面を描いている(c); return r.可 ? c.道具が使えるか('arc3') : r; },
+    押す: (c) => c.道具を選ぶ('arc3'),
+    選ばれている: (c) => c.描き方 === 'sweep' && c.断面 === 'draw' && c.道具 === 'arc3' },
+  { id: 'sk.arct', タブ: 'sketch', パネル: '作成', 表: true, 絵: 'arct',
+    説明: '前の辺に滑らかにつながる円弧（2点目から使えます）',
+    使えるか: (c) => { const r = _面を描いている(c); return r.可 ? c.道具が使えるか('tangent') : r; },
+    押す: (c) => c.道具を選ぶ('tangent'),
+    選ばれている: (c) => c.描き方 === 'sweep' && c.断面 === 'draw' && c.道具 === 'tangent' },
+  { id: 'sk.spline', タブ: 'sketch', パネル: '作成', 区切り: true, 絵: 'spline', 段: '後回し',
+    説明: '点を通るなめらかな曲線を描きます' },
+  { id: 'sk.mirror', タブ: 'sketch', パネル: '作成', 絵: 'mirror', 段: '後回し',
+    説明: '線を境に輪郭を写します' },
+  { id: 'sk.pattern', タブ: 'sketch', パネル: '作成', 絵: 'pattern', 段: '後回し',
+    説明: '輪郭を一定の間隔で並べます' },
+  // 断面の型（いまの〔②輪郭〕の選択欄）。子の行は App が渡す 断面の型ら から作る（選択欄と同じ表）
+  { id: 'sk.profile', タブ: 'sketch', パネル: '作成', 区切り: true, 絵: 'profile',
+    説明: '決まった形の断面（矩形・円・H形鋼・三角・半楕円・胴＋丸み）を使います。図に描くときは「図に描く」',
+    使えるか: _作図の入口, 子: (c) => (c.断面の型ら || []).map(([k, 名]) => ({
+      id: 'sk.profile.' + k, 名: 名, 選ばれている: c.描き方 === 'sweep' && c.断面 === k,
+      押す: () => c.断面の型を選ぶ(k) })) },
+  // ── スケッチ／修正 ──
+  { id: 'sk.offset', タブ: 'sketch', パネル: '修正', 表: true, 絵: 'offset', キー: 'O', 段: '段1-c',
+    説明: '輪郭を平行にずらします。犬走り・庇' },
+  { id: 'sk.trim', タブ: 'sketch', パネル: '修正', 表: true, 絵: 'trim', キー: 'T', 段: '段1-d',
+    説明: 'はみ出た線を切ります' },
+  { id: 'sk.extend', タブ: 'sketch', パネル: '修正', 表: true, 絵: 'extend', 段: '段1-d',
+    説明: '線を相手まで伸ばします' },
+  // ── スケッチ／拘束（取捨表で後回し）──
+  { id: 'sk.coincident', タブ: 'sketch', パネル: '拘束', 表: true, 絵: 'coincident', 段: '後回し',
+    説明: '2つの点を同じ位置に留めます' },
+  { id: 'sk.hv', タブ: 'sketch', パネル: '拘束', 表: true, 絵: 'hv', 段: '後回し',
+    説明: '線を水平か垂直に留めます' },
+  { id: 'sk.parallel', タブ: 'sketch', パネル: '拘束', 絵: 'parallel', 段: '後回し',
+    説明: '2本の線を平行に留めます' },
+  { id: 'sk.perpendicular', タブ: 'sketch', パネル: '拘束', 絵: 'perpendicular', 段: '後回し',
+    説明: '2本の線を直角に留めます' },
+  { id: 'sk.fix', タブ: 'sketch', パネル: '拘束', 絵: 'fix', 段: '後回し',
+    説明: '点や線をその場に固定します' },
+  // ── スケッチ／検査 ──
+  { id: 'sk.measure', タブ: 'sketch', パネル: '検査', 表: true, 絵: 'measure', 段: '段4',
+    説明: '2つの点・辺をクリックして距離・角度を出します' },
+  // ── スケッチの終わり（ツールバーの右端・緑）──
+  { id: 'sketch.finish', タブ: 'sketch', パネル: '終了', 絵: 'check',
+    説明: 'スケッチを終えてソリッドのタブに戻ります。閉じた輪郭はそのまま残り、押し出し・回転などで立体にできます。'
+      + '何も描いていなければ作図をやめます',
+    使えるか: _作図の入口, 押す: (c) => c.スケッチを終了() },
+];
+
+// 名前は語彙表から引く（無ければ id のまま出して気づけるようにする）
+const fusionCmdName = (id) => {
+  const W = (typeof BC_WORDS !== 'undefined' && BC_WORDS && BC_WORDS.コマンド) || {};
+  return W[id] || id;
+};
+const fusionTabName = (id) => {
+  const W = (typeof BC_WORDS !== 'undefined' && BC_WORDS && BC_WORDS.タブ) || {};
+  return W[id] || id;
+};
+// 行がいま押せるか（段のある行は押せない＝何も起きない。理由はいつ入るか）
+const fusionCmdState = (row, c) => {
+  if (row.段) return { 可: false, 理由: row.段 === '後回し' ? '後回しにした機能です（ボタンだけあります）'
+    : row.段 === '未定' ? 'まだ入っていません（ボタンだけあります）'
+    : row.段 + ' で入ります（いまはボタンだけあります）', まだ: true };
+  try { const r = row.使えるか ? row.使えるか(c) : _可; return r || _可; }
+  catch (e) { return { 可: false, 理由: '判定できませんでした' }; }
+};
+if (typeof window !== 'undefined') {
+  window.__FUSION_COMMANDS = FUSION_COMMANDS;   // 検査用（製品は読まない）
+}
+
+// 文字を打っている欄ではキーを横取りしない
+const _打っている欄か = (t) => !!(t && (t.isContentEditable
+  || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || '')));
+
+// ════ ツールバー本体 ════
+//   c … App が渡す状態と関数（下の「台帳が読む c」）。窓の要素は c.窓の要素()。
+function FusionToolbar({ c }) {
+  const [tab, setTab] = React.useState('solid');
+  const [menu, setMenu] = React.useState(null);      // 開いている ▾（'solid:作成' など）
+  const [tip, setTip] = React.useState(null);        // {id, x, y}
+  const [flash, setFlash] = React.useState(null);    // 案内の1行（押したときだけ出す）
+  const rootRef = React.useRef(null);
+  const tipTimer = React.useRef(null);
+  const cRef = React.useRef(c); cRef.current = c;
+
+  // スケッチ中（平面を選んだ後、輪郭を描いている間）はスケッチのタブ、輪郭を閉じたらソリッドのタブ。
+  //   平面を選んでいる間はまだスケッチのタブを出さない（Fusion と同じ・段U-2）
+  const スケッチのタブがある = !!(c.作図中 && !c.平面を選んでいる);
+  const スケッチ中 = !!(スケッチのタブがある && !(c.描き方 === 'sweep' && c.面ができた));
+  React.useEffect(() => { setTab(スケッチ中 ? 'sketch' : 'solid'); setMenu(null); }, [スケッチ中]);
+  React.useEffect(() => { if (!スケッチのタブがある && tab === 'sketch') setTab('solid'); }, [スケッチのタブがある, tab]);
+
+  // ▾ の外を押したら閉じる
+  React.useEffect(() => {
+    if (!menu) return;
+    const f = (e) => { if (rootRef.current && !rootRef.current.contains(e.target)) setMenu(null); };
+    window.addEventListener('pointerdown', f, true);
+    return () => window.removeEventListener('pointerdown', f, true);
+  }, [menu]);
+  React.useEffect(() => { if (!flash) return; const t = setTimeout(() => setFlash(null), 4000);
+    return () => clearTimeout(t); }, [flash]);
+  React.useEffect(() => () => clearTimeout(tipTimer.current), []);
+
+  const 実行 = (row) => {
+    setMenu(null); setTip(null);
+    const st = fusionCmdState(row, cRef.current);
+    if (!st.可) return false;     // 段のある行・使えない行は何も起きない（ユーザー回答②）
+    if (row.押す) row.押す(Object.assign({}, cRef.current, { 案内: (t) => setFlash(t) }));
+    return true;
+  };
+
+  // ショートカットキー：3次元図の上にマウスがあるときだけ・文字を打っていないとき・修飾キーなし
+  React.useEffect(() => {
+    const f = (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (_打っている欄か(e.target)) return;
+      const win = cRef.current.窓の要素 && cRef.current.窓の要素();
+      if (!win || !win.matches(':hover')) return;
+      const k = String(e.key || '').toUpperCase(); if (k.length !== 1) return;
+      const 見えるタブ = (cRef.current.作図中 && !cRef.current.平面を選んでいる) ? ['sketch', 'solid'] : ['solid'];
+      const row = 見えるタブ.map(t => FUSION_COMMANDS.find(r => r.タブ === t && r.キー === k)).find(Boolean);
+      if (!row) return;
+      e.preventDefault();
+      実行(row);
+    };
+    window.addEventListener('keydown', f);
+    return () => window.removeEventListener('keydown', f);
+  }, []);
+
+  const tipを出す = (id, el) => {
+    clearTimeout(tipTimer.current);
+    tipTimer.current = setTimeout(() => {
+      const r = el.getBoundingClientRect(), rr = rootRef.current ? rootRef.current.getBoundingClientRect() : { left: 0, top: 0 };
+      setTip({ id, x: r.left - rr.left, y: r.bottom - rr.top + 4 });
+    }, 350);
+  };
+  const tipを消す = () => { clearTimeout(tipTimer.current); setTip(null); };
+
+  const 見えるタブら = FUSION_TABS.filter(t => !t.文脈 || スケッチのタブがある);
+  const 今のタブ = FUSION_TABS.find(t => t.id === tab) || FUSION_TABS[0];
+  const 行ら = (タブ, パネル) => FUSION_COMMANDS.filter(r => r.タブ === タブ && r.パネル === パネル);
+
+  const ボタン = (row) => {
+    const st = fusionCmdState(row, c);
+    const 選 = !!(row.選ばれている && st.可 && row.選ばれている(c));
+    return (<button key={row.id} data-fusion-cmd={row.id} data-fusion-stage={row.段 || ''}
+      data-fusion-can={st.可 ? '1' : '0'} aria-pressed={選 ? 'true' : 'false'}
+      aria-label={fusionCmdName(row.id)}
+      onClick={(e) => { e.stopPropagation(); 実行(row); }}
+      onMouseEnter={(e) => tipを出す(row.id, e.currentTarget)} onMouseLeave={tipを消す}
+      style={{ width: 34, height: 32, padding: 0, display: 'grid', placeItems: 'center',
+        border: '1px solid ' + (選 ? '#2563EB' : 'transparent'), borderRadius: 4,
+        background: 選 ? '#DBEAFE' : 'transparent', color: 選 ? '#1D4ED8' : '#1E293B',
+        cursor: st.可 ? 'pointer' : 'default', opacity: st.可 ? 1 : 0.32 }}>
+      <FusionIcon name={row.絵} /></button>);
+  };
+
+  const メニューの行 = (row, i) => {
+    const st = fusionCmdState(row, c);
+    const 項 = (key, 名, 押す, 選, 可, 字下げ) => (
+      <div key={key} role="menuitem" data-fusion-cmd={key} data-fusion-stage={row.段 || ''}
+        data-fusion-can={可 ? '1' : '0'} aria-checked={選 ? 'true' : 'false'}
+        onClick={(e) => { e.stopPropagation(); 押す(); }}
+        onMouseEnter={(e) => tipを出す(row.id, e.currentTarget)} onMouseLeave={tipを消す}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 12px 4px ' + (字下げ ? 34 : 10) + 'px',
+          fontSize: 12, cursor: 可 ? 'pointer' : 'default', color: 可 ? '#1E293B' : '#94A3B8',
+          background: 選 ? '#DBEAFE' : 'transparent', whiteSpace: 'nowrap' }}>
+        {!字下げ && <span style={{ opacity: 可 ? 1 : 0.45, display: 'grid' }}><FusionIcon name={row.絵} size={18} /></span>}
+        <span style={{ flex: 1 }}>{名}</span>
+        {!字下げ && row.キー && <span style={{ color: '#64748B', fontSize: 11 }}>{row.キー}</span>}
+        {!字下げ && row.段 && <span style={{ fontSize: 10, color: '#64748B', border: '1px solid #CBD5E1',
+          borderRadius: 3, padding: '0 4px' }}>{row.段}</span>}
+      </div>);
+    const 子ら = (row.子 && st.可) ? row.子(c) : [];
+    return (<React.Fragment key={row.id}>
+      {row.区切り && i > 0 && <div style={{ height: 1, background: '#E2E8F0', margin: '3px 0' }} />}
+      {項(row.id, fusionCmdName(row.id), () => { if (!row.子) 実行(row); }, !!(row.選ばれている && st.可 && row.選ばれている(c)), st.可, false)}
+      {子ら.map(ch => 項(ch.id, ch.名, () => { setMenu(null); setTip(null); ch.押す(); }, ch.選ばれている, true, true))}
+    </React.Fragment>);
+  };
+
+  const パネル = (タブ, パネル名, idx) => {
+    const 全部 = 行ら(タブ, パネル名);
+    if (!全部.length) return null;
+    const 鍵 = タブ + ':' + パネル名;
+    const 開 = menu === 鍵;
+    return (<div key={鍵} data-fusion-panel={パネル名}
+      style={{ position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center',
+        padding: '0 6px', borderLeft: idx > 0 ? '1px solid #CBD5E1' : 'none' }}>
+      <div style={{ display: 'flex', gap: 1 }}>{全部.filter(r => r.表).map(ボタン)}</div>
+      <button data-fusion-panel-toggle={パネル名} aria-expanded={開 ? 'true' : 'false'}
+        onClick={(e) => { e.stopPropagation(); setTip(null); setMenu(開 ? null : 鍵); }}
+        style={{ border: 'none', background: 開 ? '#E2E8F0' : 'transparent', borderRadius: 3, cursor: 'pointer',
+          fontSize: 10, fontWeight: 700, color: '#475569', padding: '0 6px', lineHeight: '15px' }}>
+        {パネル名} ▾</button>
+      {開 && (<div role="menu" data-fusion-menu={パネル名}
+        style={{ position: 'absolute', top: '100%', left: 0, zIndex: 1000, minWidth: 200, marginTop: 2,
+          background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 4, padding: '4px 0',
+          boxShadow: '0 6px 18px rgba(15,23,42,0.18)' }}>
+        {全部.map((r, i) => メニューの行(r, i))}
+      </div>)}
+    </div>);
+  };
+
+  const 終了 = FUSION_COMMANDS.find(r => r.id === 'sketch.finish');
+  const tip行 = tip && (FUSION_COMMANDS.find(r => r.id === tip.id));
+  const tip状態 = tip行 ? fusionCmdState(tip行, c) : null;
+
+  // 【data-bld-window="fusion"】既存の検査の「図に届く点」は [data-bld-window] を「図ではない帯」として避ける。
+  //   新しいツールバーも図の上の帯なので同じ扱いにする（付けないと、点がツールバーの隙間に落ちて図に届かない）。
+  //   値は "fusion"（古い行の "cab"／"plan" とは別。検査は窓で絞って古い行を引くので取り違えない）
+  return (<div ref={rootRef} data-fusion-toolbar data-bld-window="fusion" data-fusion-tab-now={今のタブ.id}
+    style={{ position: 'relative', flexShrink: 0, userSelect: 'none', borderBottom: '1px solid #CBD5E1',
+      background: '#F8FAFC', fontFamily: "'Segoe UI', 'Noto Sans JP', sans-serif" }}>
+    {/* タブ */}
+    <div style={{ display: 'flex', gap: 2, background: '#E2E8F0', padding: '3px 8px 0' }}>
+      {見えるタブら.map(t => {
+        const on = t.id === 今のタブ.id;
+        return (<button key={t.id} data-fusion-tab={t.id} aria-selected={on ? 'true' : 'false'}
+          onClick={(e) => { e.stopPropagation(); setMenu(null); setTab(t.id); }}
+          style={{ border: 'none', borderRadius: '4px 4px 0 0', padding: '3px 14px', cursor: 'pointer',
+            fontSize: 11, fontWeight: 700, background: on ? '#F8FAFC' : 'transparent',
+            color: t.文脈 ? '#15803D' : (on ? '#1D4ED8' : '#475569'),
+            boxShadow: (on && t.文脈) ? 'inset 0 2px 0 #16A34A' : 'none' }}>{fusionTabName(t.id)}</button>);
+      })}
+    </div>
+    {/* パネル */}
+    <div style={{ display: 'flex', alignItems: 'stretch', padding: '3px 4px 2px', minHeight: 50 }}>
+      {今のタブ.パネル.map((p, i) => パネル(今のタブ.id, p, i))}
+      {/* 案内の1行（押したときの案内は4秒で消える／平面を選んでいる間はその案内・段U-2）。
+          ツールバーの中に置く（下に重ねると古い行のボタンを隠す） */}
+      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minWidth: 0, padding: '0 8px' }}>
+        {(flash || c.平面を選んでいる) && (<div data-fusion-flash={flash ? 'msg' : 'plane'}
+          style={{ background: '#1E293B', color: '#F8FAFC', fontSize: 12, padding: '5px 10px', borderRadius: 4,
+            maxWidth: 520, lineHeight: 1.4 }}>
+          {flash || 'スケッチを描く平面をクリックしてください（黄色の3平面か、形の平らな面）・Esc でやめる'}</div>)}
+      </div>
+      {今のタブ.id === 'sketch' && 終了 && (() => {
+        const st = fusionCmdState(終了, c);
+        return (<button data-fusion-cmd="sketch.finish" data-fusion-can={st.可 ? '1' : '0'}
+          onClick={(e) => { e.stopPropagation(); 実行(終了); }}
+          onMouseEnter={(e) => tipを出す(終了.id, e.currentTarget)} onMouseLeave={tipを消す}
+          style={{ alignSelf: 'center', border: '1px solid #16A34A', borderRadius: 4, padding: '6px 12px',
+            background: '#16A34A', color: '#FFFFFF', fontSize: 12, fontWeight: 700, cursor: 'pointer',
+            opacity: st.可 ? 1 : 0.4 }}>{fusionCmdName('sketch.finish')}</button>);
+      })()}
+    </div>
+    {/* カーソルを当てたときの説明 */}
+    {tip行 && !menu && (<div data-fusion-tip={tip行.id}
+      style={{ position: 'absolute', left: Math.max(0, tip.x), top: tip.y, zIndex: 1001, width: 280,
+        background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 4, padding: '8px 10px',
+        boxShadow: '0 6px 18px rgba(15,23,42,0.18)', fontSize: 12, color: '#1E293B', pointerEvents: 'none' }}>
+      <div style={{ fontWeight: 700, marginBottom: 3 }}>{fusionCmdName(tip行.id)}
+        {tip行.キー && <span style={{ color: '#64748B', fontWeight: 400 }}>{'  ' + tip行.キー}</span>}</div>
+      <div style={{ color: '#475569', lineHeight: 1.5 }}>{tip行.説明}</div>
+      {tip状態 && !tip状態.可 && <div style={{ marginTop: 4, color: tip状態.まだ ? '#64748B' : '#B45309' }}>{tip状態.理由}</div>}
+    </div>)}
+  </div>);
+}
