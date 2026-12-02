@@ -3374,6 +3374,100 @@ function circleFromOutline(points) {
   if (!(r > 0) || !Number.isFinite(r)) return null;
   return makeCircleShape(cx, cy, r);
 }
+// 【形が崩れたタンクを本来の円に戻す・2026-12-02 ユーザー指摘
+//   「タンクを円柱にできなかったものは赤くした？なら『本来は円柱だ』の判別がついてるんだろ。ついてるなら補正して円柱にして描写すれば
+//    赤い円柱もどきはなくなるんじゃないのか」】
+//   赤（いびつ）にしていたタンクは circleFromOutline（角の点の平均を中心・平均の距離を半径）で円柱にしていた。
+//   いびつの多くはタイルの境目でまっすぐ切れた形（D字）で、切り口は角の点2つだけ＝**角の点は全部もとの円の上にある**。
+//   平均を中心にすると弧の側へ寄って小さくなる（「円柱もどき」）。角の点を通る円を最小二乗で当てはめれば、もとの円に戻る。
+//   当てはめが怪しい（点がほぼ一直線・半径が形の大きさとかけ離れる・中心が形から遠い・点が円から大きく外れる）ときは null（呼ぶ側は従来どおり）。
+// 当てはめの本体（確かめの一部は呼ぶ側）。{ cx, cy, r, err（点が円から外れる最大の割合） } か null
+function _circleFitRaw(points) {
+  if (!Array.isArray(points) || points.length < 3) return null;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, mx = 0, my = 0;
+  for (const q of points) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; mx += q.x; my += q.y; }
+  mx /= points.length; my /= points.length;
+  const ext = Math.max(x1 - x0, y1 - y0) / 2;
+  if (!(ext > 0)) return null;
+  // 原点を寄せ、大きさで割ってから解く（桁落ちを避ける）。x²+y²+Dx+Ey+F=0 の最小二乗（Kåsa）
+  let Sxx = 0, Sxy = 0, Syy = 0, Sx = 0, Sy = 0, Sxz = 0, Syz = 0, Sz = 0;
+  const n = points.length;
+  for (const q of points) {
+    const x = (q.x - mx) / ext, y = (q.y - my) / ext, z = x * x + y * y;
+    Sxx += x * x; Sxy += x * y; Syy += y * y; Sx += x; Sy += y; Sxz += x * z; Syz += y * z; Sz += z;
+  }
+  const A = [[Sxx, Sxy, Sx], [Sxy, Syy, Sy], [Sx, Sy, n]], B = [-Sxz, -Syz, -Sz];
+  const det3 = (M) => M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+  const d = det3(A);
+  if (!(Math.abs(d) > 1e-9)) return null;
+  const col = (k) => A.map((row, i) => row.map((v, j) => (j === k ? B[i] : v)));
+  const D = det3(col(0)) / d, E = det3(col(1)) / d, F = det3(col(2)) / d;
+  const ux = -D / 2, uy = -E / 2, rr = ux * ux + uy * uy - F;
+  if (!(rr > 0)) return null;
+  const r = Math.sqrt(rr) * ext, cx = mx + ux * ext, cy = my + uy * ext;
+  if (!Number.isFinite(r) || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
+  // 確かめ: 半径は形の大きさの 0.5〜2.5 倍・中心は形の外接の四角から半径以内
+  if (r < 0.5 * ext || r > 2.5 * ext) return null;
+  if (cx < x0 - r || cx > x1 + r || cy < y0 - r || cy > y1 + r) return null;
+  let err = 0;
+  for (const q of points) err = Math.max(err, Math.abs(Math.hypot(q.x - cx, q.y - cy) - r) / r);
+  return { cx, cy, r, err };
+}
+function circleFitOutline(points) {
+  const f = _circleFitRaw(points);
+  return (f && f.err <= 0.25) ? { cx: f.cx, cy: f.cy, r: f.r } : null;
+}
+// 円の内側へ食い込んだ点（タイルの角で切れた扇形の角・地図の上で他の物が重なって欠けた切り込み）を除いて当てはめ直す。
+//   全部の点で当てはめ → 円の内側で一番外れている点を1つ除く → 当てはめ直す、をくり返す（除くのは点の数の 1/3 まで・円の上に4点以上残す）。
+//   除いた方が外れが半分以下になるときだけ除いた方を採る。決めた円が形の面積の 5 倍を超える（小さなかけらから大きな円を作る）ときは採らない。
+//   どれも点が円から外れすぎる（全部の点で 25%・除いた後は 10%）なら null。
+function circleFitOutlineRobust(points) {
+  // 角の点が3つの形からは円を決めない（3点ならどんな形にも円がぴったり乗ってしまう）。
+  //   4つの形は、4点とも1つの円の上にぴったり乗るときだけ（大きなタンクをタイルの境目2本で帯状に切った形）。点を除いて当てはめ直すことはしない
+  if (!Array.isArray(points) || points.length < 4) return null;
+  if (points.length === 4) {
+    const f4 = _circleFitRaw(points);
+    let 面4 = 0;
+    for (let k = 0; k < 4; k++) { const a = points[k], b = points[(k + 1) % 4]; 面4 += a.x * b.y - b.x * a.y; }
+    面4 = Math.abs(面4) / 2;
+    return (f4 && f4.err <= 0.03 && Math.PI * f4.r * f4.r <= 5 * 面4) ? { cx: f4.cx, cy: f4.cy, r: f4.r } : null;
+  }
+  let 面 = 0;
+  for (let k = 0; k < points.length; k++) { const a = points[k], b = points[(k + 1) % points.length]; 面 += a.x * b.y - b.x * a.y; }
+  面 = Math.abs(面) / 2;
+  const 大きすぎ = (f) => 面 > 0 && Math.PI * f.r * f.r > 5 * 面;
+  const f0 = _circleFitRaw(points);
+  let best = (f0 && f0.err <= 0.25 && !大きすぎ(f0)) ? f0 : null;
+  // 1歩ごとに「どの点を除くと一番よく当てはまるか」を全部試す（除く点は、除いた後の円の内側にあること）
+  let rest = points.slice();
+  const 上限 = Math.floor(points.length / 3);
+  for (let n = 0; n < 上限 && rest.length > 4; n++) {
+    let 次 = null, 次の残り = null;
+    for (let k = 0; k < rest.length; k++) {
+      const r2 = rest.filter((_, i) => i !== k);
+      const f = _circleFitRaw(r2);
+      if (!f || Math.hypot(rest[k].x - f.cx, rest[k].y - f.cy) > f.r * 1.02) continue;
+      if (!次 || f.err < 次.err) { 次 = f; 次の残り = r2; }
+    }
+    if (!次) break;
+    rest = 次の残り;
+    if (次.err <= 0.1 && !大きすぎ(次) && (!best || 次.err < best.err * 0.5)
+        && points.every(q => Math.hypot(q.x - 次.cx, q.y - 次.cy) <= 次.r * 1.1)) best = 次;   // 除いた点もどれも円の内側
+    if (次.err < 0.02) break;                  // もう十分に当てはまっている
+  }
+  return best ? { cx: best.cx, cy: best.cy, r: best.r } : null;
+}
+// 小さなタンクは地図で四角（角が4つ）に描かれていることが多い（実測: 川崎で 1m 前後の四角 13件）。四角の角は1つの円の上にあるので、
+//   形が「その円の面積の半分以上を占める」詰まった形なら、角の点の平均の円をそのタンクの円とする（細長いかけらは採らない）
+function circleFromCompactOutline(points) {
+  if (!Array.isArray(points) || points.length < 4) return null;
+  const f = circleFromOutline(points);
+  if (!f) return null;
+  let 面 = 0;
+  for (let k = 0; k < points.length; k++) { const a = points[k], b = points[(k + 1) % points.length]; 面 += a.x * b.y - b.x * a.y; }
+  面 = Math.abs(面) / 2;
+  return 面 >= 0.5 * Math.PI * f.r * f.r ? f : null;
+}
 // 【円だと分かっている物（タンク）の点列が、円として描いて差し支えない形か・2026-11-28 ユーザー指示「赤い円柱を普通の円柱に」】
 //   shapeFromOutline は「何の印も無い建物の点列が円か」を見分けるので厳しい（9点以上・ばらつき 9% まで）。
 //   国土地理院のタンクは小さいもの（半径 3〜8m）が 7〜13点の粗い多角形で入っており、点の間隔が不ぞろいなので

@@ -14,7 +14,8 @@
 //   3次元図は既存の terrainMesh の経路でそのまま描く（描き手を増やさない）。
 
 function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
-                       impColorKinds, impColors, impColorDefaults, onImpColors, onRecolorImported, mapBuildings }) {
+                       impColorKinds, impColors, impColorDefaults, onImpColors, onRecolorImported, mapBuildings,
+                       focusMarkClear, selectedBldId, showBldBadges, onSelectBld, onHoverBld, onFocusBld, onDeleteBld, impColorPresets }) {
   const boxRef = React.useRef(null);
   const [size, setSize] = React.useState({ w: 480, h: 320 });
   const [view, setView] = React.useState(() => {
@@ -49,6 +50,9 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
   // 【取り込む建物の色・2026-12-02】「建物の色」で開く欄。色の表は App が持つ（取り込みで使う・このPCに残す）
   const [colorOpen, setColorOpen] = React.useState(false);
   const [recolorAll, setRecolorAll] = React.useState(false);
+  // 【決まった色からも選べる・2026-12-02 ユーザー指摘「16進数だけでなくこの8色も選べるべきではないか」】
+  //   各色の「▾」で色見本（建物の色の8色＋その種類の既定の色）を出し、押すとその色にする。開いている種類を1つ持つ
+  const [色見本, set色見本] = React.useState(null);
   React.useEffect(() => { setMsgOpen(false); }, [msg]);
   // 【📷の寄せ先へ地図を動かす・2026-12-02】寄せ先（App の requestGsiFocus が作る）が来たら、その点を地図の真ん中にする。
   //   倍率は「対象が窓の短辺の7割に収まる一番細かい段」（ほかの窓の寄せ方と同じ考え。上限は地図の18段）。
@@ -65,6 +69,8 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
   const 飛ぶのをやめる = () => { if (飛Ref.current) { cancelAnimationFrame(飛Ref.current); 飛Ref.current = null; set飛倍(1); } };
   React.useEffect(() => () => { if (飛Ref.current) cancelAnimationFrame(飛Ref.current); }, []);
   const [寄せ印, set寄せ印] = React.useState(null);   // { lat, lng, corners, seq }
+  // 選んでいるものが変わったら印を消す（判断は App：📷で寄せた物を今も選んでいるか・2026-12-02）
+  React.useEffect(() => { if (focusMarkClear) set寄せ印(null); }, [focusMarkClear]);
   React.useEffect(() => {
     if (!focusReq || !Number.isFinite(focusReq.lat) || !Number.isFinite(focusReq.lng)) return;
     const 短 = Math.max(100, Math.min(sizeRef.current.w, sizeRef.current.h));
@@ -149,7 +155,8 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     (gsiLatToTileY(lat, z) - cy) * GSI_TILE_SIZE + 半H);
 
   // 観測（製品は読まない）: 検査が画面と緯度経度の変換・回転・つないだ点を読む
-  React.useEffect(() => { if (typeof window !== 'undefined') window.__gsiMapForCheck = { 画面から, 画面へ, 回転, pts, w: size.w, h: size.h }; });
+  React.useEffect(() => { if (typeof window !== 'undefined') window.__gsiMapForCheck = { 画面から, 画面へ, 回転, pts, w: size.w, h: size.h,
+    建物を探す, ホバー: ホバー建物, 印: 寄せ印 ? { lat: 寄せ印.lat, lng: 寄せ印.lng } : null }; });
   // 並べるタイル（回しても窓の隅まで埋まるよう、真ん中から対角線の半分まで並べる）
   const タイルら = [];
   {
@@ -205,6 +212,29 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     return 出;
   }, [mapBuildings, _建物を描ける]);
   const 建物canvasRef = React.useRef(null);
+  // 【地図の建物を選ぶ・2026-12-02 ユーザー要望「クリックしたらカメラマークが出るようにしてほしい。ほかのウインドウで出来ていることが同様にできてほしい」】
+  //   カーソルを乗せると光り、押すと選ぶ（ほかの窓と同じ「選んでいる建物」1つ＝ App の _selectBuilding）。選んだ建物の上に「×」「📷」。
+  //   何も無い所を押すと選択を外す（ほかの窓の背景クリックと同じ）。どの建物の上かは描いた形（z=0 のタイル座標）で判定する
+  const [ホバー建物, setホバー建物] = React.useState(null);
+  const _選べる = _建物を描ける && 建物表示 && typeof onSelectBld === 'function';
+  const 建物を探す = (sx, sy) => {
+    if (!_選べる) return null;
+    const m = _戻すV(sx - 半W, sy - 半H);
+    const k = Math.pow(2, z);
+    const X = (cx + m.x / GSI_TILE_SIZE) / k, Y = (cy + m.y / GSI_TILE_SIZE) / k;
+    for (let n = 建物の形.length - 1; n >= 0; n--) {      // 後から描いた物（上）を先に
+      const f = 建物の形[n];
+      if (X < f.x0 || X > f.x1 || Y < f.y0 || Y > f.y1) continue;
+      const xy = f.xy; let 中 = false;
+      for (let i = 0, j = xy.length - 2; i < xy.length; j = i, i += 2) {
+        const yi = xy[i + 1], yj = xy[j + 1];
+        if ((yi > Y) !== (yj > Y) && X < (xy[j] - xy[i]) * (Y - yi) / (yj - yi) + xy[i]) 中 = !中;
+      }
+      if (中) return f.id;
+    }
+    return null;
+  };
+  const ホバーにする = (id) => { if (id !== ホバー建物) { setホバー建物(id); if (typeof onHoverBld === 'function') onHoverBld(id); } };
   React.useEffect(() => {
     const cv = 建物canvasRef.current; if (!cv) return;
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
@@ -231,11 +261,16 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
         if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
       ctx.closePath();
-      ctx.globalAlpha = 0.55; ctx.fillStyle = f.color; ctx.fill();
-      ctx.globalAlpha = 0.95; ctx.strokeStyle = '#1e293b'; ctx.stroke();
+      const 選 = selectedBldId && f.id === selectedBldId, 乗 = ホバー建物 && f.id === ホバー建物;
+      ctx.globalAlpha = 選 || 乗 ? 0.75 : 0.55; ctx.fillStyle = f.color; ctx.fill();
+      ctx.globalAlpha = 0.95;
+      if (選) { ctx.lineWidth = 3; ctx.strokeStyle = '#f97316'; }
+      else if (乗) { ctx.lineWidth = 2; ctx.strokeStyle = '#38bdf8'; }
+      else { ctx.lineWidth = 1; ctx.strokeStyle = '#1e293b'; }
+      ctx.stroke();
       描いた++;
     }
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = 1; ctx.lineWidth = 1;
     if (typeof window !== 'undefined') window.__gsiBldDrawn = 描いた;
   });
 
@@ -429,6 +464,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
         : 'トンネル内の道路の線・分離帯など ' + r.範囲外の種類 + ' 本は取り込んでいません（地上に見えない線です）'));
       if (r.切れ) 行.push('タイルの境目で切れた形 ' + r.切れ + ' 件（端がまっすぐに見えます）');
       if (res && res.交差) 行.push('形が自分と交わっていた ' + res.交差 + ' 件は落としました');
+      if (res && res.円に戻した) 行.push('形が崩れていたタンク ' + res.円に戻した + ' 件は本来の円に戻して円柱にしました');
       if (r.上限超過) 行.push('読み取りの安全上限（1種類 10万件）に達したので途中で止めました（範囲を狭めてください）');
       if (上限で削った) 行.push('上限（1種類 ' + 上限で削った.上限.toLocaleString() + ' 件）を超えた ' + 上限で削った.落とした + ' 件は取り込んでいません（図面の真ん中に近いものから残しました。上限は歯車で変えられます）');
       // 【高さの知らせは「実データの高さを持たないもの」だけに言う・2026-11-24】
@@ -521,7 +557,8 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
       return;
     }
     const d = dragRef.current;
-    if (!d) return;
+    if (!d) { ホバーにする(建物を探す(sx, sy)); return; }
+    if (!d.動いた && Math.hypot(sx - d.sx, sy - d.sy) > 5) d.動いた = true;
     const m = _戻すV(sx - d.sx, sy - d.sy);
     const fx = gsiLngToTileX(d.lng, z) - m.x / GSI_TILE_SIZE;
     const fy = gsiLatToTileY(d.lat, z) - m.y / GSI_TILE_SIZE;
@@ -561,8 +598,17 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     return { 種: 'free', target: q };
   };
   const onUp = (e) => {
+    const d0 = dragRef.current;
     dragRef.current = null;
     if (rotRef.current) { rotRef.current = null; return; }
+    if (e && e.type === 'mouseleave') ホバーにする(null);
+    // 動かさずに離した（クリック）＝建物を選ぶ／何も無い所なら選択を外す（範囲の指定中は除く）
+    if (!pickMode && d0 && !d0.動いた && e && e.type !== 'mouseleave' && _選べる
+        && !(typeof window !== 'undefined' && window.__GSI_BLD_PICK === false)) {
+      const r0 = boxRef.current.getBoundingClientRect();
+      const id = 建物を探す(e.clientX - r0.left, e.clientY - r0.top);
+      onSelectBld(id || null);
+    }
     const k = pickRef.current; pickRef.current = null;
     if (!pickMode || !k || !e || e.type === 'mouseleave') { if (e && e.type === 'mouseleave') set四角(null); return; }
     const r = boxRef.current.getBoundingClientRect();
@@ -834,6 +880,12 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
                 onChange={(e) => { if (typeof onImpColors === 'function') onImpColors({ ...impColors, [k.key]: e.target.value }); }} />
               {k.label}
               {/* 【色ごとに既定へ戻す・2026-12-02 ユーザー要望「デフォルトに戻すボタンも欲しい。各色で」】既定と同じなら押せない */}
+              {Array.isArray(impColorPresets) && impColorPresets.length > 0 && (
+                <button data-gsi-color-more={k.key} title="決まった色から選ぶ"
+                  style={{ background: 色見本 === k.key ? 'rgba(234,88,12,0.9)' : 'rgba(148,163,184,0.25)', color: '#e2e8f0', border: '1px solid rgba(148,163,184,0.5)',
+                    borderRadius: 3, padding: '0 3px', fontSize: 10, lineHeight: '15px', cursor: 'pointer' }}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); set色見本(v => v === k.key ? null : k.key); }}>▾</button>
+              )}
               {impColorDefaults && impColorDefaults[k.key] && (() => {
                 const 同じ = String(impColors[k.key] || '').toLowerCase() === String(impColorDefaults[k.key]).toLowerCase();
                 return (
@@ -845,6 +897,23 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
               })()}
             </label>
           ))}
+          {色見本 && Array.isArray(impColorPresets) && (() => {
+            const 名 = (impColorKinds.find(k => k.key === 色見本) || {}).label || 色見本;
+            const 並 = [...new Set([...(impColorDefaults && impColorDefaults[色見本] ? [impColorDefaults[色見本]] : []), ...impColorPresets].map(c => c.toUpperCase()))];
+            return (
+              <span data-gsi-color-swatches={色見本} style={{ display: 'flex', gap: 4, alignItems: 'center', width: '100%', flexWrap: 'wrap' }}>
+                <span style={{ opacity: 0.85 }}>{名} の色:</span>
+                {並.map(c => {
+                  const 今 = String(impColors[色見本] || '').toUpperCase() === c;
+                  const 既 = impColorDefaults && String(impColorDefaults[色見本] || '').toUpperCase() === c;
+                  return (
+                    <button key={c} data-gsi-color-swatch={c} title={c + (既 ? '（既定）' : '')}
+                      style={{ width: 22, height: 16, background: c, cursor: 'pointer', borderRadius: 3, padding: 0,
+                        border: 今 ? '2px solid #f97316' : '1px solid #64748b', boxSizing: 'border-box' }}
+                      onClick={(e) => { e.preventDefault(); if (typeof onImpColors === 'function') onImpColors({ ...impColors, [色見本]: c }); set色見本(null); }} />);
+                })}
+              </span>);
+          })()}
           <span style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
             <button data-gsi-btn="recolor" style={ボタン('rgba(139,92,246,0.9)')}
               onClick={() => {
@@ -869,7 +938,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
 
       {/* 地図 */}
       <div ref={boxRef} data-gsi-map="1" data-gsi-rot={回転}
-        style={{ position: 'relative', flex: 1, overflow: 'hidden', cursor: pickMode ? 'crosshair' : 'grab', background: '#1e293b' }}
+        style={{ position: 'relative', flex: 1, overflow: 'hidden', cursor: pickMode ? 'crosshair' : (ホバー建物 ? 'pointer' : 'grab'), background: '#1e293b' }}
         onMouseDown={onDown} onMouseMove={onMove} onMouseUp={onUp} onMouseLeave={onUp} onWheel={_ホイール直付け ? undefined : onWheel}
         onAuxClick={(e) => { if (e.button === 1) e.preventDefault(); }}
         onContextMenu={(e) => {
@@ -973,6 +1042,29 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
             {回転 !== 0 && <span style={{ position: 'absolute', top: 36, right: 0, fontSize: 10, background: 'rgba(15,23,42,0.8)', padding: '0 4px', borderRadius: 3, whiteSpace: 'nowrap' }}>{Math.round(回転)}°</span>}
           </div>
         )}
+
+        {/* 選んだ建物の「×」「📷」（ほかの窓の建屋選択バッジと同じ働き。この窓で選んだときだけ・寄せている途中は出さない） */}
+        {showBldBadges && selectedBldId && 飛倍 === 1 && _選べる && (() => {
+          const 形 = 建物の形.filter(f => f.id === selectedBldId);
+          if (!形.length) return null;
+          const k = Math.pow(2, z) * GSI_TILE_SIZE;
+          let sxs = 0, sys = 0, n = 0, 上 = Infinity;
+          for (const f of 形) for (let i = 0; i < f.xy.length; i += 2) {
+            const q = _回す(f.xy[i] * k - cx * GSI_TILE_SIZE + 半W, f.xy[i + 1] * k - cy * GSI_TILE_SIZE + 半H);
+            sxs += q.x; sys += q.y; n++; if (q.y < 上) 上 = q.y;
+          }
+          const bx = sxs / n, by = Math.max(14, Math.min(上 - 6, size.h - 14));
+          const 丸 = (bg) => ({ width: 22, height: 22, borderRadius: '50%', background: bg, color: '#fff', fontWeight: 700, fontSize: 13,
+            display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', userSelect: 'none', boxShadow: '0 1px 4px rgba(0,0,0,0.5)' });
+          return (
+            <div data-gsi-bld-badges={selectedBldId} style={{ position: 'absolute', left: bx - 25, top: by - 22, display: 'flex', gap: 6, zIndex: 3 }}
+              onMouseDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()}>
+              <div data-gsi-bld-badge="del" title="この建物を消す" style={丸('rgba(239,68,68,0.85)')}
+                onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); if (typeof onDeleteBld === 'function') onDeleteBld(selectedBldId); }}>×</div>
+              <div data-gsi-bld-badge="cam" title="すべての窓でこの建物へ寄る" style={丸('rgba(15,23,42,0.82)')}
+                onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); if (typeof onFocusBld === 'function') onFocusBld(selectedBldId); }}>📷</div>
+            </div>);
+        })()}
 
         {/* 出典（地理院タイルの利用条件） */}
         <div style={{ position: 'absolute', right: 4, bottom: 3, fontSize: 10, background: 'rgba(15,23,42,0.75)', padding: '1px 5px', borderRadius: 3 }}>
