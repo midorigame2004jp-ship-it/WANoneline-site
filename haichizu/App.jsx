@@ -489,10 +489,12 @@ function _bldZM(zPx) { return _bldZUnitOn() ? (zPx || 0) * _bldZMpp() : (zPx || 
 // 【陽性対照】window.__TERRAIN_Z_METERS = false で従来（1m=1px・強調3）。
 function _terrainZUnitOn() { return !(typeof window !== 'undefined' && window.__TERRAIN_Z_METERS === false); }
 function _terrainMToPx() { return _terrainZUnitOn() ? _bldZPx(1) : 1; }
-// 【既定は「自動」＝0・2026-12-02 ユーザー指示「取り込み当初の初期の設定がおかしい」→「範囲の高低差で自動」】
-//   0 のときは取り込んだ地面の高低差から倍率を決める（terrain.js の terrainExagAuto）。歯車で 1〜10 を選べばその値を覚える。
-//   旗 window.__TERRAIN_EXAG_AUTO = false で従来の既定 1（実寸）
-function _terrainExagDefault() { return _terrainZUnitOn() ? ((typeof window !== 'undefined' && window.__TERRAIN_EXAG_AUTO === false) ? 1 : 0) : 3; }
+// 【既定は実寸＝1・2026-12-02 ユーザー指示「標高の強調の自動は実際の高さにしないとダメだろ。地面の上に建物を置くんだから」】
+//   同日に一度「自動」（取り込んだ地面の高低差から倍率を決める・terrain.js の terrainExagAuto）を既定にしたが、建物は実寸の高さで地面に乗るので、
+//   地面だけ強調すると建物と地面の高さが合わなくなる。既定は実寸に戻し、「自動」は選べないようにした（旗 window.__TERRAIN_EXAG_AUTO = true で
+//   歯車の左端に「自動」が出て既定にもなる＝試す用）。0 は「自動」の意味のまま（旗を立てたときだけ使う）
+function _terrainExagAutoOn() { return typeof window !== 'undefined' && window.__TERRAIN_EXAG_AUTO === true; }
+function _terrainExagDefault() { return _terrainZUnitOn() ? (_terrainExagAutoOn() ? 0 : 1) : 3; }
 // 「自動」のとき、いまの地面で決まった倍率（設定の欄に「自動（10倍）」と出すため。App が地面を作るたびに書く）
 let _terrainExagAutoNow = null;
 // 地形の面を不透明に描くか（2026-12-01・TGL_FS の説明）。旗 window.__TERRAIN_OPAQUE = false で従来（CSS opacity 0.7 で透かす）
@@ -1086,9 +1088,9 @@ const SETTING_DEFS = [
   { id: 'terrainCellM', label: '地形の1マスの大きさ', 既定: 0, min: 0, max: 20, step: 1,
     選: [{ v: 0, label: '自動（標高データの細かさ）' }, { v: 2, label: '2m' }, { v: 5, label: '5m' }, { v: 10, label: '10m' }, { v: 20, label: '20m' }],
     note: '小さいほど段差がくっきりする。範囲が広くても同じ細かさ（1辺は多くても400マス）' },
-  { id: 'terrainExag', label: '標高の強調', 既定: () => _terrainExagDefault(), min: 0, max: 10, step: 1,
+  { id: 'terrainExag', label: '標高の強調', 既定: () => _terrainExagDefault(), min: _terrainExagAutoOn() ? 0 : 1, max: 10, step: 1,
     表示: (v) => v === 0 ? ('自動' + (_terrainExagAutoNow ? '（' + _terrainExagAutoNow + '倍）' : '')) : (v + '倍'),
-    note: '左端＝自動（取り込んだ地面の高低差から決める。平らな埋立地は強く、山は弱く）。1＝実寸（すぐ効く）' },
+    note: '1＝実寸（既定。建物は実寸の高さで地面に乗る）。上げると地面の起伏だけが強調され、建物の高さは実寸のまま（すぐ効く）' },
   // 【0m をどこに置くか・2026-11-23 ユーザー指摘「基準を海抜か標高か決めておかないといけないのでは」】
   //   0＝この範囲の一番低い所を 0m にする（既定）。建屋の高さが GL からの寸法なので図面と合う。
   //   1＝海抜（標高）をそのまま使う。標高80mの土地なら地面も80m上に出る。
