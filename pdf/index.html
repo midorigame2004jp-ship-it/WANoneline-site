@@ -8286,10 +8286,10 @@ NDYwIDE4MCBdCi9Bbm5vdHMgWyBdCi9Db250ZW50cyBbMTQgMCBSIDkgMCBSXQo+PgplbmRvYmoK
 MTIgMCBvYmoKPDwgL1R5cGUgL0ZvbnQgL1N1YnR5cGUgL1R5cGUwIC9CYXNlRm9udCAvR2x5cGhM
 ZXNzRm9udCAvRW5jb2RpbmcgL0lkZW50aXR5LUggL0Rlc2NlbmRhbnRGb250cyBbMTkgMCBSXSAv
 VG9Vbmljb2RlIDE1IDAgUiA+PgplbmRvYmoKMTMgMCBvYmoKPDwgL0xlbmd0aCAyOTEgPj4Kc3Ry
-ZWFtCnEKQlQKL1BrT2NyMTIgMSBUZgozIFRyCjI0LjAwMDAwMDAwIDAuMDAwMDAwMDAgMC4wMDAw
-MDAwMCAyNC40ODAwMDAwMCAzMi4wMDAwMDAwMCAxMTUuMDAwMDAwMDAgVG0gPDAwMDEwMDAyMDAw
-MzAwMDQwMDA1MDAwNjAwMDcwMDA4MDAwOTAwMEEwMDBCPiBUagoxMi4wNTcyOTE2NyAwLjAwMDAw
-MDAwIDAuMDAwMDAwMDAgMjAuNDAwMDAwMDAgMzIuMDAwMDAwMDAgNjAuMDAwMDAwMDAgVG0gPDAw
+ZWFtCnEKQlQKL1BrT2NyMTIgMSBUZgozIFRyCjIzLjQxODE4MTgyIDAuMDAwMDAwMDAgMC4wMDAw
+MDAwMCAyNC4wOTQ0ODgxOSAzNS4zODQ2MTUzOCAxMTEuOTY4NTAzOTQgVG0gPDAwMDEwMDAyMDAw
+MzAwMDQwMDA1MDAwNjAwMDcwMDA4MDAwOTAwMEEwMDBCPiBUagoxMi4wMzA3NjkyMyAwLjAwMDAw
+MDAwIDAuMDAwMDAwMDAgMTYuMjk5MjEyNjAgMzMuMjYxNTM4NDYgNTkuNTI3NTU5MDYgVG0gPDAw
 MEMwMDBEMDAwQzAwMEUwMDBGMDAxMDAwMTEwMDEyMDAwRDAwMTMwMDEwMDAxNDAwMEUwMDExMDAx
 ND4gVGoKRVQKUQplbmRzdHJlYW0KZW5kb2JqCjE0IDAgb2JqCjw8IC9MZW5ndGggMTQ0ID4+CnN0
 cmVhbQpxCkJUCi9Qa09jcjEyIDEgVGYKMyBUcgoyMy45NDcwNDg2MSAwLjAwMDAwMDAwIDAuMDAw
@@ -8302,7 +8302,7 @@ bWUgL1Bha3VyaWJhdE9DUlVuaWNvZGUgZGVmCi9DTWFwVHlwZSAyIGRlZgoxIGJlZ2luY29kZXNw
 YWNlcmFuZ2UKPDAwMDA+IDxGRkZGPgplbmRjb2Rlc3BhY2VyYW5nZQoyOCBiZWdpbmJmY2hhcgo8
 MDAwMT4gPDY1RTU+CjwwMDAyPiA8NjcyQz4KPDAwMDM+IDw4QTlFPgo8MDAwND4gPDMwNkU+Cjww
 MDA1PiA8NjU4Nz4KPDAwMDY+IDw1QjU3Pgo8MDAwNz4gPDhBOEQ+CjwwMDA4PiA8OEI1OD4KPDAw
-MDk+IDwzMEM3Pgo8MDAwQT4gPDMwQjk+CjwwMDBCPiA8MzBDOD4KPDAwMEM+IDwwMDUwPgo8MDAw
+MDk+IDwzMEM2Pgo8MDAwQT4gPDMwQjk+CjwwMDBCPiA8MzBDOD4KPDAwMEM+IDwwMDUwPgo8MDAw
 RD4gPDAwNDE+CjwwMDBFPiA8MDA0NT4KPDAwMEY+IDwwMDUyPgo8MDAxMD4gPDAwMjA+CjwwMDEx
 PiA8MDA1Mz4KPDAwMTI+IDwwMDQzPgo8MDAxMz4gPDAwNEU+CjwwMDE0PiA8MDA1ND4KPDAwMTU+
 IDw1MjI1Pgo8MDAxNj4gPDMwREE+CjwwMDE3PiA8MzBGQz4KPDAwMTg+IDwzMEI4Pgo8MDAxOT4g
@@ -13828,6 +13828,22 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     return false;
   }
 
+  async function ocrRowImage(canvas, row, padding) {
+    const width = row.right - row.left, height = row.bottom - row.top;
+    const crop = document.createElement('canvas');
+    crop.width = width + padding * 2;
+    crop.height = height + padding * 2;
+    const ctx = crop.getContext('2d', {alpha: false});
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, crop.width, crop.height);
+    ctx.drawImage(canvas, row.left, row.top, width, height, padding, padding, width, height);
+    try {
+      return await new Promise(resolve => crop.toBlob(resolve, 'image/png'));
+    } finally {
+      crop.width = crop.height = 1;
+    }
+  }
+
   async function repairOcrRows(canvas, boxes, worker, signal) {
     const missingText = boxes.length === 0;
     const candidates = findOcrRowPairs(canvas);
@@ -13865,20 +13881,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       let recoveredCount = 0;
       for (const row of [upper, lower]) {
         const padding = 16;
-        const crop = document.createElement('canvas');
-        crop.width = row.right - row.left + padding * 2;
-        crop.height = row.bottom - row.top + padding * 2;
-        const ctx = crop.getContext('2d', {alpha: false});
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, crop.width, crop.height);
-        ctx.drawImage(canvas, row.left, row.top, crop.width - 2 * padding, crop.height - 2 * padding,
-          padding, padding, crop.width - 2 * padding, crop.height - 2 * padding);
-        let blob;
-        try {
-          blob = await new Promise(resolve => crop.toBlob(resolve, 'image/png'));
-        } finally {
-          crop.width = crop.height = 1;
-        }
+        const blob = await ocrRowImage(canvas, row, padding);
         signal.throwIfAborted();
         if (!blob) break;
         const {data} = await worker.recognize(blob, {}, {text: false, blocks: true});
@@ -13938,6 +13941,53 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     }
     if (missingText) return recoveredRows.sort((a, b) => a.top - b.top || a.x0 - b.x0);
     return patches.size ? boxes.flatMap(box => patches.get(box) || (replaced.has(box) ? [] : [box])) : boxes;
+  }
+
+  function compressedJapaneseOcrRun(box) {
+    const text = summarizeOcrText(box.text);
+    return /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]{2,}$/u.test(text) &&
+      box.x1 - box.x0 < .5 * text.length * (box.bottom - box.top);
+  }
+
+  async function repairCompressedOcrRuns(canvas, boxes, worker, signal) {
+    const result = [];
+    let rowMode = false;
+    for (const box of boxes) {
+      const earlier = result.at(-1);
+      result.push(box);
+      if (!earlier || !(compressedJapaneseOcrRun(earlier) || compressedJapaneseOcrRun(box))) continue;
+      const top = Math.min(earlier.top, box.top), bottom = Math.max(earlier.bottom, box.bottom);
+      const height = bottom - top;
+      const overlap = Math.min(earlier.bottom, box.bottom) - Math.max(earlier.top, box.top);
+      if (overlap < .75 * height) continue;
+      // Printed ink between the runs distinguishes a misplaced word from a separate label.
+      if (!visibleOcrRowGaps(canvas, {left:0, right:canvas.width, top, bottom}, [earlier, box], 0).size) continue;
+      const row = {left:earlier.x0, right:box.x1, top, bottom};
+      const padding = 16;
+      const image = await ocrRowImage(canvas, row, padding);
+      signal.throwIfAborted();
+      if (!image) continue;
+      if (!rowMode) {
+        await worker.setParameters({tessedit_pageseg_mode: window.Tesseract.PSM.SINGLE_LINE});
+        rowMode = true;
+      }
+      const {data} = await worker.recognize(image, {}, {text:false, blocks:true});
+      signal.throwIfAborted();
+      const retry = ocrWordRuns(data, {separateRows:true});
+      const candidate = retry[0];
+      if (retry.length !== 1 || compressedJapaneseOcrRun(candidate)) continue;
+      const before = ocrConfidence([earlier, box]);
+      const after = ocrConfidence(ocrWords(data).map(({word}) => word));
+      const width = row.right - row.left;
+      if (after.count < before.count || after.mean < Math.max(80, before.mean - 5) ||
+          candidate.x0 > padding + .3 * height || candidate.x1 < padding + width - .3 * height) continue;
+      result.splice(-2, 2, {...candidate,
+        x0: Math.max(row.left, candidate.x0 + row.left - padding),
+        x1: Math.min(row.right, candidate.x1 + row.left - padding),
+        top: Math.max(row.top, candidate.top + row.top - padding),
+        bottom: Math.min(row.bottom, candidate.bottom + row.top - padding)});
+    }
+    return result;
   }
 
   function ocrLineWithPosition({text, x0, x1, top, bottom}, toPdf) {
@@ -14285,6 +14335,8 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
               pageEditorCheck(doc, job);
               repaired = ocrWordRuns(retry.data, {separateRows: true});
             }
+            if (language !== 'eng') repaired = await repairCompressedOcrRuns(ocrCanvas, repaired, worker, signal);
+            pageEditorCheck(doc, job);
             lines = repaired.map(box => ocrLineWithPosition(box, toPdf));
           } finally {
             signal.removeEventListener('abort', cancelRender);
@@ -15681,7 +15733,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261202-ocr-row-quality-194';mb.title='UI版 20261202-ocr-row-quality-194';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261202-ocr-word-position-195';mb.title='UI版 20261202-ocr-word-position-195';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
