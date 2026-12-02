@@ -18851,7 +18851,13 @@ window.App = function App() {
                   style={{ ...menuBtnStyle(openMenu === 'settings'), fontSize: 13, padding: '0 10px' }}
                   onClick={() => setOpenMenu(m => m === 'settings' ? null : 'settings')}>⚙</button>
                 {openMenu === 'settings' && (
-                  <div data-gear-panel="1" style={{ ...dropStyle, left: 'auto', right: 0, minWidth: 310 }}>
+                  <div data-gear-panel="1" style={{ ...dropStyle, left: 'auto', right: 0, minWidth: 310,
+                    ...((typeof window !== 'undefined' && window.__GEAR_PANEL_SCROLL === false) ? {}
+                      : { maxHeight: 'calc(100vh - 44px)', overflowY: 'auto', overscrollBehavior: 'contain' }) }}>
+                    {/* 【画面に収めて送れるようにする・2026-12-02 ユーザー報告「設定の下の方に行けない」】
+                        項目が増えて欄が画面より高くなり、下の項目が画面の外に出たまま送れなかった（高さの上限も送りも無かった）。
+                        欄の上端（メニューの下）から画面の下端までに収め、はみ出す分は送り（スクロール）にする。
+                        旗 window.__GEAR_PANEL_SCROLL = false で従来（上限なし） */}
                     <div style={{ padding: '2px 12px 6px', fontSize: 10, color: '#64748B' }}>{MENU_WORDS.settings}（表示）</div>
                     {SETTING_DEFS.map(s => {
                       const 値 = (settingDraft && settingDraft.id === s.id) ? settingDraft.v : uiSettingValue(uiSettings, s.id);
