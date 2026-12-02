@@ -14,7 +14,7 @@
 //   3次元図は既存の terrainMesh の経路でそのまま描く（描き手を増やさない）。
 
 function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
-                       impColorKinds, impColors, onImpColors, onRecolorImported }) {
+                       impColorKinds, impColors, impColorDefaults, onImpColors, onRecolorImported, mapBuildings }) {
   const boxRef = React.useRef(null);
   const [size, setSize] = React.useState({ w: 480, h: 320 });
   const [view, setView] = React.useState(() => {
@@ -50,25 +50,61 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
   const [colorOpen, setColorOpen] = React.useState(false);
   const [recolorAll, setRecolorAll] = React.useState(false);
   React.useEffect(() => { setMsgOpen(false); }, [msg]);
-  // 【📷の寄せ先へ地図を動かす・2026-12-02】寄せ先（App の focusGridPos が作る）が来たら、その点を地図の真ん中にする。
+  // 【📷の寄せ先へ地図を動かす・2026-12-02】寄せ先（App の requestGsiFocus が作る）が来たら、その点を地図の真ん中にする。
   //   倍率は「対象が窓の短辺の7割に収まる一番細かい段」（ほかの窓の寄せ方と同じ考え。上限は地図の18段）。
   //   対象の大きさが分からない（0）ときは段を変えない。回している向き（rot）はそのまま。
+  // 【瞬間移動でなく動きを付ける・2026-12-02 ユーザー要望「カメラ移動のエフェクトが欲しい。今は瞬間移動」】
+  //   今の場所から寄せ先まで、中心を滑らかに動かしながら倍率も変える（遠いときは一度引いてから寄る＝両方が窓に収まる段まで下げる）。
+  //   地図のタイルは整数の段でしか描けないので、途中は「近い整数の段＋拡大縮小（CSS の scale）」で描く。
+  //   地図を押す・ホイールを回すと途中でやめる（その場で止まる）。旗 window.__GSI_FOCUS_FLY = false で従来（瞬間移動）
+  // 【寄せ先に印・2026-12-02 ユーザー指示「印をつける」】点に赤い丸（最初は波紋）、対象に大きさがあれば外形を赤い線で囲む。次の📷まで残す
   const sizeRef = React.useRef(size); sizeRef.current = size;
+  const viewRef = React.useRef(view); viewRef.current = view;
+  const [飛倍, set飛倍] = React.useState(1);
+  const 飛Ref = React.useRef(null);
+  const 飛ぶのをやめる = () => { if (飛Ref.current) { cancelAnimationFrame(飛Ref.current); 飛Ref.current = null; set飛倍(1); } };
+  React.useEffect(() => () => { if (飛Ref.current) cancelAnimationFrame(飛Ref.current); }, []);
+  const [寄せ印, set寄せ印] = React.useState(null);   // { lat, lng, corners, seq }
   React.useEffect(() => {
     if (!focusReq || !Number.isFinite(focusReq.lat) || !Number.isFinite(focusReq.lng)) return;
     const 短 = Math.max(100, Math.min(sizeRef.current.w, sizeRef.current.h));
-    setView(v => {
-      let nz = v.z;
-      if (focusReq.halfM > 0) {
-        const 要る = (focusReq.halfM * 2) / 0.7;                       // 窓の短辺に入れたい長さ（m）
-        const mAt = (zz) => 156543.03392 * Math.cos(focusReq.lat * Math.PI / 180) / Math.pow(2, zz);  // 1画素のm
-        let best = 5;
-        for (let zz = 18; zz >= 5; zz--) { if (mAt(zz) * 短 >= 要る) { best = zz; break; } }
-        nz = Math.max(5, Math.min(18, best));
-      }
-      return { ...v, lat: focusReq.lat, lng: focusReq.lng, z: nz };
-    });
+    const v0 = viewRef.current;
+    let nz = v0.z;
+    if (focusReq.halfM > 0) {
+      const 要る = (focusReq.halfM * 2) / 0.7;                       // 窓の短辺に入れたい長さ（m）
+      const mAt = (zz) => 156543.03392 * Math.cos(focusReq.lat * Math.PI / 180) / Math.pow(2, zz);  // 1画素のm
+      let best = 5;
+      for (let zz = 18; zz >= 5; zz--) { if (mAt(zz) * 短 >= 要る) { best = zz; break; } }
+      nz = Math.max(5, Math.min(18, best));
+    }
+    set寄せ印({ lat: focusReq.lat, lng: focusReq.lng, corners: Array.isArray(focusReq.corners) ? focusReq.corners : null, seq: focusReq.seq });
     if (typeof window !== 'undefined') window.__gsiFocusLog = (window.__gsiFocusLog || []).concat([{ lat: focusReq.lat, lng: focusReq.lng, halfM: focusReq.halfM }]).slice(-20);
+    飛ぶのをやめる();
+    const 着 = { lat: focusReq.lat, lng: focusReq.lng, z: nz };
+    if (typeof window !== 'undefined' && window.__GSI_FOCUS_FLY === false) { setView(v => ({ ...v, ...着 })); return; }
+    // 動かす量は z=0 のタイルの座標（メルカトル）で持つ
+    const X0 = gsiLngToTileX(v0.lng, 0), Y0 = gsiLatToTileY(v0.lat, 0);
+    const X1 = gsiLngToTileX(着.lng, 0), Y1 = gsiLatToTileY(着.lat, 0);
+    const z0 = v0.z, z1 = 着.z;
+    const d0 = Math.hypot(X1 - X0, Y1 - Y0) * GSI_TILE_SIZE;            // z=0 での画素の距離
+    const z収 = d0 > 1e-9 ? Math.log2(1.2 * 短 / d0) : 99;                // 両方が窓に収まる段
+    const z低 = Math.max(5, Math.min(z0, z1, z収));
+    const 窪 = Math.max(0, Math.min(z0, z1) - z低);
+    const 時間 = 650 + Math.min(650, 窪 * 110);
+    const t0 = performance.now();
+    const 緩 = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const 歩 = (now) => {
+      const t = Math.min(1, (now - t0) / 時間), e = 緩(t);
+      if (t >= 1) { 飛Ref.current = null; setView(v => ({ ...v, ...着 })); set飛倍(1); return; }
+      const zf = z0 + (z1 - z0) * e - 窪 * Math.sin(Math.PI * e);
+      const zi = Math.max(5, Math.min(18, Math.round(zf)));
+      const X = X0 + (X1 - X0) * e, Y = Y0 + (Y1 - Y0) * e;
+      setView(v => ({ ...v, lat: gsiTileYToLat(Y, 0), lng: gsiTileXToLng(X, 0), z: zi }));
+      set飛倍(Math.pow(2, zf - zi));
+      if (typeof window !== 'undefined') window.__gsiFlyFrames = (window.__gsiFlyFrames || 0) + 1;
+      飛Ref.current = requestAnimationFrame(歩);
+    };
+    飛Ref.current = requestAnimationFrame(歩);
   }, [focusReq && focusReq.seq]);
   // 取り込み対象が上限より多いときの確認（すべて読み込む／上限まで／やめる）。{ items, 情報, 超え: [{名, 数}], 上限 }
   const [取り込み確認, set取り込み確認] = React.useState(null);
@@ -138,6 +174,70 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
   }
 
   const タイルの重ね = (typeof window !== 'undefined' && window.__GSI_TILE_OVERLAP === false) ? 0 : 1;
+
+  // ══ 図面の建物を地図の上に描く・2026-12-02 ユーザー指示「国土地理院でも建物を表示できるようにしろ」 ══
+  //   3次元図などと同じ建物（手で描いた建屋・取り込んだ建物）を、建物の色で地図の上に重ねる。表示するかは「建物を表示」で切り替える（このPCに残る）。
+  //   図面の座標→緯度経度は gridToGeo（Cesium・📷と同じ式）。緯度経度は建物が変わったときだけ求め（z=0 のタイル座標で持つ）、
+  //   描くたびは「段を掛けて真ん中を引く」だけ。数千件あるので SVG でなく canvas 1枚に描く。窓の外の建物は飛ばす。
+  //   旗 window.__GSI_SHOW_BUILDINGS = false でボタンも絵も出さない（従来）
+  const _建物を描ける = !(typeof window !== 'undefined' && window.__GSI_SHOW_BUILDINGS === false) && typeof gridToGeo === 'function';
+  const [建物表示, set建物表示] = React.useState(() => { try { return localStorage.getItem('wanol_gsi_show_bld') !== '0'; } catch (_) { return true; } });
+  const 建物の形 = React.useMemo(() => {
+    if (!_建物を描ける || !Array.isArray(mapBuildings)) return [];
+    const 出 = [];
+    for (const b of mapBuildings) {
+      if (!b || !Array.isArray(b.blocks)) continue;
+      for (const blk of b.blocks) {
+        const P = blk && blk.points;
+        if (!Array.isArray(P) || P.length < 3) continue;
+        const xy = new Float64Array(P.length * 2);
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, ok = true;
+        for (let i = 0; i < P.length; i++) {
+          const g = gridToGeo(P[i].x, P[i].y);
+          if (!g || !Number.isFinite(g.lat) || !Number.isFinite(g.lng)) { ok = false; break; }
+          const X = gsiLngToTileX(g.lng, 0), Y = gsiLatToTileY(g.lat, 0);
+          xy[i * 2] = X; xy[i * 2 + 1] = Y;
+          if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
+        }
+        if (ok) 出.push({ xy, x0, y0, x1, y1, color: b.color || '#94a3b8', id: b.id });
+      }
+    }
+    return 出;
+  }, [mapBuildings, _建物を描ける]);
+  const 建物canvasRef = React.useRef(null);
+  React.useEffect(() => {
+    const cv = 建物canvasRef.current; if (!cv) return;
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const W = size.w, H = size.h;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    if (!建物表示 || !建物の形.length) { if (typeof window !== 'undefined') window.__gsiBldDrawn = 0; return; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const k = Math.pow(2, z) * GSI_TILE_SIZE;
+    const 余 = 回転 ? Math.hypot(半W, 半H) : Math.max(半W, 半H);
+    const 左 = cx * GSI_TILE_SIZE - 余, 右 = cx * GSI_TILE_SIZE + 余, 上 = cy * GSI_TILE_SIZE - 余, 下 = cy * GSI_TILE_SIZE + 余;
+    // 回した画面へ（CSS の rotate と同じ向き。画面へ と同じ式を配列向けに）
+    ctx.translate(半W, 半H); if (回転) ctx.rotate(_角); ctx.translate(-半W, -半H);
+    ctx.lineWidth = 1; ctx.lineJoin = 'round';
+    let 描いた = 0;
+    for (const f of 建物の形) {
+      if (f.x1 * k < 左 || f.x0 * k > 右 || f.y1 * k < 上 || f.y0 * k > 下) continue;
+      ctx.beginPath();
+      const xy = f.xy;
+      for (let i = 0; i < xy.length; i += 2) {
+        const px = xy[i] * k - cx * GSI_TILE_SIZE + 半W, py = xy[i + 1] * k - cy * GSI_TILE_SIZE + 半H;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.globalAlpha = 0.55; ctx.fillStyle = f.color; ctx.fill();
+      ctx.globalAlpha = 0.95; ctx.strokeStyle = '#1e293b'; ctx.stroke();
+      描いた++;
+    }
+    ctx.globalAlpha = 1;
+    if (typeof window !== 'undefined') window.__gsiBldDrawn = 描いた;
+  });
 
   // いまのフィールド（図面の範囲）を枠で出す
   const 枠 = (() => {
@@ -366,6 +466,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
   const 閉じる距離px = _直角機能 ? 20 : 10;   // 始点からこの距離より近ければ始点に吸い付き、押すと閉じる（Cesium の SNAP_PX）
   const 印の割合 = 0.15;                       // L字の印の大きさ＝角に入る辺の長さの 15%（Cesium の drawPerpMark）
   const onDown = (e) => {
+    飛ぶのをやめる();
     const r = boxRef.current.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
     // 中ボタン（または Ctrl＋左ボタン）のドラッグで地図を回す（2026-11-28 ユーザー指示「中央ボタンで回るように。平面図と同じ操作に」）。
@@ -498,6 +599,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
   }, [pickMode]);
   const onWheel = (e) => {
     e.preventDefault();
+    飛ぶのをやめる();
     const r = boxRef.current.getBoundingClientRect();
     const sx = e.clientX - r.left, sy = e.clientY - r.top;
     const 下 = 画面から(sx, sy);                 // カーソルの下の点を保つ
@@ -702,6 +804,13 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
             建物の色
           </button>
         )}
+        {_建物を描ける && (
+          <button data-gsi-btn="show-bld" title="図面の建物（3次元図などと同じ建物）を地図の上に建物の色で重ねる"
+            style={ボタン(建物表示 ? 'rgba(14,165,233,0.9)' : 'rgba(100,116,139,0.9)')}
+            onClick={() => set建物表示(v => { const n = !v; try { localStorage.setItem('wanol_gsi_show_bld', n ? '1' : '0'); } catch (_) {} return n; })}>
+            {建物表示 ? '✓ 建物を表示' : '建物を表示'}
+          </button>
+        )}
         {terrain && (
           <button data-gsi-btn="clear" style={ボタン('rgba(239,68,68,0.75)')}
             onClick={() => { if (typeof onTerrain === 'function') onTerrain(null); setMsg('地面を消しました'); }}>
@@ -724,6 +833,16 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
                 style={{ width: 26, height: 18, padding: 0, border: '1px solid #475569', background: 'none', cursor: 'pointer' }}
                 onChange={(e) => { if (typeof onImpColors === 'function') onImpColors({ ...impColors, [k.key]: e.target.value }); }} />
               {k.label}
+              {/* 【色ごとに既定へ戻す・2026-12-02 ユーザー要望「デフォルトに戻すボタンも欲しい。各色で」】既定と同じなら押せない */}
+              {impColorDefaults && impColorDefaults[k.key] && (() => {
+                const 同じ = String(impColors[k.key] || '').toLowerCase() === String(impColorDefaults[k.key]).toLowerCase();
+                return (
+                  <button data-gsi-color-reset={k.key} disabled={同じ} title={'既定の色（' + impColorDefaults[k.key] + '）に戻す'}
+                    style={{ background: 'rgba(148,163,184,0.25)', color: '#e2e8f0', border: '1px solid rgba(148,163,184,0.5)', borderRadius: 3,
+                      padding: '0 4px', fontSize: 11, lineHeight: '15px', cursor: 同じ ? 'default' : 'pointer', opacity: 同じ ? 0.35 : 1 }}
+                    onClick={(e) => { e.preventDefault(); e.stopPropagation();
+                      if (typeof onImpColors === 'function') onImpColors({ ...impColors, [k.key]: impColorDefaults[k.key] }); }}>↺</button>);
+              })()}
             </label>
           ))}
           <span style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
@@ -759,6 +878,9 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
           e.preventDefault();
           if (_直角機能 && pts.length >= 3) 多角形を確定(pts);
         }}>
+        {/* 📷で寄せている途中だけ、整数の段のタイルを拡大縮小して途中の倍率を描く（飛倍＝1 のときは何もしない） */}
+        <div data-gsi-scale={飛倍 !== 1 ? 飛倍.toFixed(3) : undefined} style={{ position: 'absolute', inset: 0, pointerEvents: 'none',
+          transform: 飛倍 !== 1 ? 'scale(' + 飛倍 + ')' : undefined, transformOrigin: 半W + 'px ' + 半H + 'px' }}>
         {/* タイルは北が上の並びのまま、入れ物ごと回す（真ん中を中心に） */}
         <div data-gsi-tiles="1" style={{ position: 'absolute', inset: 0, pointerEvents: 'none',
           transform: 回転 ? 'rotate(' + 回転 + 'deg)' : undefined, transformOrigin: 半W + 'px ' + 半H + 'px' }}>
@@ -771,6 +893,9 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
               style={{ position: 'absolute', left: t.left, top: t.top, width: GSI_TILE_SIZE + タイルの重ね, height: GSI_TILE_SIZE + タイルの重ね, userSelect: 'none', pointerEvents: 'none' }} />
           ))}
         </div>
+
+        {_建物を描ける && <canvas ref={建物canvasRef} data-gsi-buildings="1"
+          style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, pointerEvents: 'none' }} />}
 
         <svg style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
           {図面の枠 && (
@@ -818,7 +943,21 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
                 fill={i === 0 ? (閉じる ? '#22c55e' : '#fff') : '#f97316'} stroke={i === 0 ? '#f97316' : '#fff'} strokeWidth={i === 0 ? 2.5 : 1.5} />)}
             </g>);
           })()}
+          {寄せ印 && (() => {
+            const c = 画面へ(寄せ印.lat, 寄せ印.lng);
+            const 角 = 寄せ印.corners ? 寄せ印.corners.map(q => 画面へ(q.lat, q.lng)) : null;
+            return (<g data-gsi="focus-mark" key={'fm' + 寄せ印.seq}>
+              {角 && <polygon data-gsi="focus-box" points={角.map(q => q.x + ',' + q.y).join(' ')}
+                fill="rgba(239,68,68,0.10)" stroke="#ef4444" strokeWidth={2.5} strokeDasharray="7 4" />}
+              <circle cx={c.x} cy={c.y} r={9} fill="none" stroke="#ef4444" strokeWidth={2.5}>
+                <animate attributeName="r" from="9" to="34" dur="1.1s" repeatCount="3" />
+                <animate attributeName="opacity" from="0.9" to="0" dur="1.1s" repeatCount="3" fill="freeze" />
+              </circle>
+              <circle cx={c.x} cy={c.y} r={6} fill="#ef4444" stroke="#fff" strokeWidth={2} />
+            </g>);
+          })()}
         </svg>
+        </div>
 
         {/* 方位: 針は北を指す。押すと北を上に戻す（中ボタン／Ctrl＋左ボタンのドラッグで回す・Shift で 15° 刻み） */}
         {!(typeof window !== 'undefined' && window.__GSI_ROTATE === false) && (

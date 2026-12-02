@@ -1180,8 +1180,11 @@ const IMP_COLOR_KINDS = [
   { key: '無壁舎', label: '無壁舎（屋根だけの建物）' },
   { key: 'タンク', label: 'タンク' },
   { key: '崩れ',   label: '形が崩れたタンク（円と見なせない）' },
+  // 【その他・2026-12-02 ユーザー指示「その他（実データの建物）も設ける」】種類を持たない建物（高さ付きの実データ〔Zenodo〕など）。
+  //   従来は取り込みの通し番号で色を振っていた（BLD_COLORS）。既定はその中の1色
+  { key: 'その他', label: 'その他（実データの建物など）' },
 ];
-const IMP_COLOR_DEFAULT = { 建物: '#A8B2BD', 無壁舎: '#A8B2BD', タンク: '#B3ACA2', 崩れ: '#EF4444' };
+const IMP_COLOR_DEFAULT = { 建物: '#A8B2BD', 無壁舎: '#A8B2BD', タンク: '#B3ACA2', 崩れ: '#EF4444', その他: '#8896A8' };
 const IMP_COLOR_KEY = 'wanol_imp_colors_v1';
 function impColorsLoad() {
   try {
@@ -1193,13 +1196,15 @@ function impColorsLoad() {
   } catch (_) { return { ...IMP_COLOR_DEFAULT }; }
 }
 function impColorsSave(c) { try { localStorage.setItem(IMP_COLOR_KEY, JSON.stringify(c)); } catch (_) {} }
-// 地物の種類（_src.種別）→ 色の種類。地理院の建物でなければ null（その建物は色の表の対象外＝従来どおり）
+// 地物の種類（_src.種別）→ 色の種類。地理院の建物の種類でなければ「その他」（実データの建物など）。
+//   呼ぶのは取り込んだ建物（立体）だけ（道路・水面など地面に塗る面は呼ばない）。
+//   旗 window.__IMPORT_COLOR_OTHER = false で「その他」を作らない（従来＝実データは通し番号の色・色の表の対象外）
 function impColorKindOf(種別, いびつ) {
   if (いびつ) return '崩れ';
   if (種別 === 'タンク') return 'タンク';
   if (種別 === '普通無壁舎' || 種別 === '堅ろう無壁舎') return '無壁舎';
   if (種別 === '普通建物' || 種別 === '堅ろう建物' || 種別 === '高層建物') return '建物';
-  return null;
+  return (typeof window !== 'undefined' && window.__IMPORT_COLOR_OTHER === false) ? null : 'その他';
 }
 const CESIUM_IMP_LABEL_DISTS = [0, 150, 300, 600, 1200, Infinity];
 function cesiumImpLabelDistOf(v) { const d = CESIUM_IMP_LABEL_DISTS[v]; return d == null ? 300 : d; }
@@ -2493,6 +2498,8 @@ window.App = function App() {
     return { 足した: 新.length, 重複, 重なり, 交差, 塗り: 新面.length,
       地面に乗せた: 乗せた数, 地面に乗せなかった: 乗せた棟.length - 乗せた数 };
   };
+  // 観測（製品は読まない）: 取り込みの入口を検査から呼ぶ（実データの建物〔種類を持たない〕と同じ形の物を入れて色を確かめる）
+  useEffect(() => { if (typeof window !== 'undefined') window.__importMapBuildingsForCheck = importMapBuildings; });
   // 取り込んだ分を全部消す（付ける入口だけ作らない・SHAPE_MODEL_SPEC §3.7）
   // 【消す物は複製しない・2026-12-01 ユーザー指示「建物を消すときに重くなるのは改善しろ」】
   //   元に戻す控えは JSON で丸ごと複製していた（熊本城・建物 5,704件で約25MB）。複製と、その後に捨てる時の掃除（ガベージコレクション）で
@@ -12854,12 +12861,15 @@ window.App = function App() {
   //   halfM＝対象の平面の大きさの半分（m・分からなければ 0＝地図の倍率は変えない）。
   //   旗 window.__GSI_FOLLOW_FOCUS = false で寄せない＝従来
   const [gsiFocusReq, setGsiFocusReq] = useState(null);
-  const requestGsiFocus = useCallback((gx, gy, halfM) => {
+  //   b（任意）＝対象の外形（グリッドpx の bxMin〜byMax）。あれば4隅の緯度経度も渡し、地図に外形の印を描く（2026-12-02 ユーザー指示「印をつける」）
+  const requestGsiFocus = useCallback((gx, gy, halfM, b) => {
     if (typeof window !== 'undefined' && window.__GSI_FOLLOW_FOCUS === false) return;
     if (typeof gridToGeo !== 'function' || !Number.isFinite(gx) || !Number.isFinite(gy)) return;
     const g = gridToGeo(gx, gy);
     if (!g || !Number.isFinite(g.lat) || !Number.isFinite(g.lng)) return;
-    setGsiFocusReq(r => ({ lat: g.lat, lng: g.lng, halfM: halfM > 0 ? halfM : 0, seq: ((r && r.seq) || 0) + 1 }));
+    const corners = (b && [b.bxMin, b.bxMax, b.byMin, b.byMax].every(Number.isFinite))
+      ? [[b.bxMin, b.byMin], [b.bxMax, b.byMin], [b.bxMax, b.byMax], [b.bxMin, b.byMax]].map(([x, y]) => gridToGeo(x, y)) : null;
+    setGsiFocusReq(r => ({ lat: g.lat, lng: g.lng, halfM: halfM > 0 ? halfM : 0, corners, seq: ((r && r.seq) || 0) + 1 }));
   }, []);
 
   // 単結ノードの📷（カメラアイコン）— 位置を引いて共通の寄せ処理へ渡すだけ
@@ -12895,7 +12905,7 @@ window.App = function App() {
       const _mppG = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
       // 平面図の大きさ（高さは見ない＝地図は真上から）。半分の長さをメートルで
       requestGsiFocus(bounds ? (bounds.bxMin + bounds.bxMax) / 2 : gx, bounds ? (bounds.byMin + bounds.byMax) / 2 : gy,
-        bounds ? Math.hypot(bounds.bxMax - bounds.bxMin, bounds.byMax - bounds.byMin) / 2 * _mppG : 0);
+        bounds ? Math.hypot(bounds.bxMax - bounds.bxMin, bounds.byMax - bounds.byMin) / 2 * _mppG : 0, bounds);
     }
     // 診断: __focusLogOn=true のとき📷の経路を記録する（App→エディタ→3Dのどこで止まるか）
     if (typeof window !== 'undefined' && window.__focusLogOn)
@@ -18766,9 +18776,14 @@ window.App = function App() {
           cursor: 'pointer', fontFamily: "'Segoe UI',sans-serif", borderRadius: 3,
         });
         const _menuCss = `.wanol-menubtn:hover { background: rgba(255,255,255,0.12) !important; } .wanol-menubtn:active { background: rgba(255,255,255,0.22) !important; }`;
+        // 【メニューの欄は画面に収めて送れるようにする・2026-12-02 ユーザー報告「設定の下の方に行けない」→「ウィンドウ」のメニューも同じ（類似①）】
+        //   欄に高さの上限も送り（スクロール）も無く、項目が増えて画面より高くなった分へ行けなかった。全部のメニューの欄がこの1つを使う。
+        //   送り切っても下の窓へホイールが漏れない（overscroll-behavior: contain）。旗 window.__MENU_DROP_SCROLL = false で従来（上限なし）
         const dropStyle = { position: 'absolute', top: '100%', left: 0, background: '#1E293B',
           border: '1px solid #475569', borderRadius: 4, minWidth: 180, zIndex: 200000,
-          boxShadow: '0 4px 16px rgba(0,0,0,0.4)', padding: '4px 0' };
+          boxShadow: '0 4px 16px rgba(0,0,0,0.4)', padding: '4px 0',
+          ...((typeof window !== 'undefined' && window.__MENU_DROP_SCROLL === false) ? {}
+            : { maxHeight: 'calc(100vh - 44px)', overflowY: 'auto', overscrollBehavior: 'contain' }) };
         const itemStyle = (visible) => ({
           display: 'flex', alignItems: 'center', gap: 6, padding: '4px 12px',
           fontSize: 11, color: visible ? '#F8FAFC' : '#94A3B8', cursor: 'pointer',
@@ -18776,7 +18791,7 @@ window.App = function App() {
           fontFamily: "'Segoe UI',sans-serif",
         });
         return (
-          <div ref={menuRef} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 22,
+          <div ref={menuRef} data-app-menubar="1" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 22,
             background: '#1E293B', display: 'flex', alignItems: 'center', zIndex: 100000,
             borderBottom: '1px solid #334155', userSelect: 'none' }}>
             <style>{_menuCss}</style>
@@ -18851,13 +18866,8 @@ window.App = function App() {
                   style={{ ...menuBtnStyle(openMenu === 'settings'), fontSize: 13, padding: '0 10px' }}
                   onClick={() => setOpenMenu(m => m === 'settings' ? null : 'settings')}>⚙</button>
                 {openMenu === 'settings' && (
-                  <div data-gear-panel="1" style={{ ...dropStyle, left: 'auto', right: 0, minWidth: 310,
-                    ...((typeof window !== 'undefined' && window.__GEAR_PANEL_SCROLL === false) ? {}
-                      : { maxHeight: 'calc(100vh - 44px)', overflowY: 'auto', overscrollBehavior: 'contain' }) }}>
-                    {/* 【画面に収めて送れるようにする・2026-12-02 ユーザー報告「設定の下の方に行けない」】
-                        項目が増えて欄が画面より高くなり、下の項目が画面の外に出たまま送れなかった（高さの上限も送りも無かった）。
-                        欄の上端（メニューの下）から画面の下端までに収め、はみ出す分は送り（スクロール）にする。
-                        旗 window.__GEAR_PANEL_SCROLL = false で従来（上限なし） */}
+                  <div data-gear-panel="1" style={{ ...dropStyle, left: 'auto', right: 0, minWidth: 310 }}>
+                    {/* 画面に収めて送れるのは dropStyle（全部のメニューの欄が共有）が持つ・2026-12-02 */}
                     <div style={{ padding: '2px 12px 6px', fontSize: 10, color: '#64748B' }}>{MENU_WORDS.settings}（表示）</div>
                     {SETTING_DEFS.map(s => {
                       const 値 = (settingDraft && settingDraft.id === s.id) ? settingDraft.v : uiSettingValue(uiSettings, s.id);
@@ -19201,7 +19211,10 @@ window.App = function App() {
           overflow="hidden">
           <GsiMapPanel
             focusReq={gsiFocusReq}
-            impColorKinds={(typeof window !== 'undefined' && window.__IMPORT_COLOR_PICK === false) ? null : IMP_COLOR_KINDS}
+            mapBuildings={buildings}
+            impColorKinds={(typeof window !== 'undefined' && window.__IMPORT_COLOR_PICK === false) ? null
+              : IMP_COLOR_KINDS.filter(k => k.key !== 'その他' || !(typeof window !== 'undefined' && window.__IMPORT_COLOR_OTHER === false))}
+            impColorDefaults={IMP_COLOR_DEFAULT}
             impColors={impColors}
             onImpColors={setImpColors}
             onRecolorImported={recolorImportedBuildings}
@@ -19253,7 +19266,7 @@ window.App = function App() {
       {/* ドラッグ中の見た目は PanelEditor.jsx の setDragImage が出すため、自前のゴーストは持たない */}
 
       {/* ステータスバー */}
-      <div style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "4px 10px", background: "rgba(30,41,59,0.9)", color: "#94A3B8", fontSize: 9, zIndex: 5, display: "flex", gap: 12, touchAction: "none" }}>
+      <div data-app-statusbar="1" style={{ position: "absolute", bottom: 0, left: 0, right: 0, padding: "4px 10px", background: "rgba(30,41,59,0.9)", color: "#94A3B8", fontSize: 9, zIndex: 5, display: "flex", gap: 12, touchAction: "none" }}>
         <span>記号: {placedN}/{totalN}</span>
         {routeFilter && <span style={{ color: "#F59E0B" }}>ルート: {routeFilter}</span>}
         {selected.size > 0 && <span style={{ color: "#3B82F6" }}>{selected.size}個選択</span>}

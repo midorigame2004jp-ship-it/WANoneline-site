@@ -49,6 +49,35 @@ function fwOwnsKeyboard(winId, winState) {
 }
 
 // ============================================================
+// 窓を置ける場所（メニューの帯の下〜ステータスの帯の上）・2026-12-02
+// ------------------------------------------------------------
+// ユーザー報告「それぞれのウインドウをクリックしたときに小さな状態で左上に行くことがあってめちゃくちゃストレス」
+//   「ウインドウを置けるエリアの上部はバーがありこのバーと小さくしたウインドウがかぶることは許さない」
+// 【原因】見出しを 0.5 秒以内に2回押すと「画面いっぱい」になり、そのとき位置が画面の左上（0,0）＝メニューの帯の上に移っていた。
+//   小さくした窓の見出しを2回押しても（1回目で戻り、2回目で）画面いっぱいになった。その状態で「−」を押すと、
+//   小さな帯が左上でメニューの帯に重なる（帯の方が前に描かれるので押せない）。動かす・大きさを変えるときも上の帯へ入れた。
+// 【直し方】置ける場所はここ1か所で決め、画面いっぱい・動かす・大きさを変える・描く の全部がこれを通る。
+//   上端＝メニューの帯（data-app-menubar）の下端＋1px、下端＝ステータスの帯（data-app-statusbar）の上端。帯が無いページでは 0 と窓の高さ。
+//   旗 window.__FLOATWIN_AREA_GUARD = false で従来（帯の上にも置ける・2回押しで左上へ）
+// ============================================================
+function fwAreaGuardOn() { return !(typeof window !== 'undefined' && window.__FLOATWIN_AREA_GUARD === false); }
+function fwArea(rootEl) {
+  const par = rootEl && rootEl.offsetParent;
+  const W = par ? par.clientWidth : window.innerWidth, H = par ? par.clientHeight : window.innerHeight;
+  const bar = document.querySelector('[data-app-menubar]'), st = document.querySelector('[data-app-statusbar]');
+  const top = bar ? bar.offsetTop + bar.offsetHeight + 1 : 0;
+  const bottom = st ? Math.max(top + 100, st.offsetTop) : H;
+  return { top, bottom, width: W };
+}
+const FW_HEADER_H = 28;   // 見出しの高さ（小さくした窓の高さ）。動かしても見出しは必ず置ける場所に残す
+// 動かした先を置ける場所に収める（見出しは帯の下・見出しの一部は左右に残す）
+function fwClampPos(x, y, w, area) {
+  const 残す = 60;
+  return { x: Math.min(Math.max(x, 残す - (w || 130)), area.width - 残す),
+           y: Math.min(Math.max(y, area.top), area.bottom - FW_HEADER_H) };
+}
+
+// ============================================================
 // フローティングウィンドウ
 // ============================================================
 function FloatWin({ id, title, icon, winState, setWinState, bringFront, children, overflow, headerExtra, onClose, keepMounted }) {
@@ -93,22 +122,34 @@ function FloatWin({ id, title, icon, winState, setWinState, bringFront, children
   const domDrag = () => window.__FLOATWIN_DOM_DRAG !== false && !!rootRef.current;
   const startMove = (e) => {
     e.preventDefault(); e.stopPropagation(); raise();
+    const 守る = fwAreaGuardOn();
     // ダブルクリック検出（500ms以内の2回mousedown）
     const now = Date.now();
     const gap = now - lastClickRef.current;
     if (window.__DEBUG_TRACE === true) console.warn('[DBLCLICK]', { gap, id });
-    if (gap < 500) {
+    // 【小さくした窓は2回押しで画面いっぱいにしない】1回目で元の大きさに戻すので、2回目を「画面いっぱい」に数えない
+    if (守る && w.minimized) lastClickRef.current = 0;
+    else if (gap < 500) {
       lastClickRef.current = 0;
+      const 場 = 守る ? fwArea(rootRef.current) : null;
       setWinState(pr => {
         const cur = pr[id];
         if (cur._maximized) {
+          // 戻す先が無い（古い記録）なら今の位置のまま（undefined を書くと左上の小さな箱になる）
+          const 有 = (v) => Number.isFinite(v);
+          if (守る && !(有(cur._restoreX) && 有(cur._restoreY) && 有(cur._restoreW) && 有(cur._restoreH)))
+            return { ...pr, [id]: { ...cur, _maximized: false } };
           return { ...pr, [id]: { ...cur, x: cur._restoreX, y: cur._restoreY, w: cur._restoreW, h: cur._restoreH, z: cur._restoreZ || cur.z, _maximized: false } };
         }
-        return { ...pr, [id]: { ...cur, _maximized: true, _restoreX: cur.x, _restoreY: cur.y, _restoreW: cur.w, _restoreH: cur.h, _restoreZ: cur.z, x: 0, y: 0, w: window.innerWidth, h: window.innerHeight, z: 10000 } };
+        // 画面いっぱい＝置ける場所いっぱい（メニューの帯・ステータスの帯にはかぶせない）
+        const 大 = 場 ? { x: 0, y: 場.top, w: 場.width, h: 場.bottom - 場.top } : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+        return { ...pr, [id]: { ...cur, _maximized: true, _restoreX: cur.x, _restoreY: cur.y, _restoreW: cur.w, _restoreH: cur.h, _restoreZ: cur.z, ...大, z: 10000 } };
       });
       return;
     }
-    lastClickRef.current = now;
+    if (!(守る && w.minimized)) lastClickRef.current = now;
+    const 場 = 守る ? fwArea(rootRef.current) : null;
+    const 幅 = w.minimized ? 130 : w.w;
     const start = getXY(e);
     const origX = w.x, origY = w.y;
     // mousemove開始時にiframe上のイベントを奪うオーバーレイを追加（mousedownでは追加しない→clickを守る）
@@ -120,7 +161,10 @@ function FloatWin({ id, title, icon, winState, setWinState, bringFront, children
     const mv = (ev) => {
       if (!_ovAdded) { _ovAdded = true; document.body.appendChild(_ov); }
       const p = getXY(ev);
-      const nx = origX + p.x - start.x, ny = origY + p.y - start.y;
+      let nx = origX + p.x - start.x, ny = origY + p.y - start.y;
+      // 動かしたら、続けて押しても「2回押し（画面いっぱい）」に数えない
+      if (Math.abs(p.x - start.x) + Math.abs(p.y - start.y) > 3) lastClickRef.current = 0;
+      if (場) { const q = fwClampPos(nx, ny, 幅, 場); nx = q.x; ny = q.y; }
       if (_dom && rootRef.current) { 今 = { x: nx, y: ny }; rootRef.current.style.left = nx + 'px'; rootRef.current.style.top = ny + 'px'; return; }
       setWinState(pr => ({ ...pr, [id]: { ...pr[id], x: nx, y: ny } }));
     };
@@ -135,6 +179,7 @@ function FloatWin({ id, title, icon, winState, setWinState, bringFront, children
   // 汎用リサイズ: edges = { l, r, t, b } どの辺を動かすか
   const startResize = (edges) => (e) => {
     e.preventDefault(); e.stopPropagation(); raise();
+    const 場 = fwAreaGuardOn() ? fwArea(rootRef.current) : null;
     const start = getXY(e);
     const orig = { x: w.x, y: w.y, w: w.w, h: w.h };
     const _ov = document.createElement('div');
@@ -152,6 +197,8 @@ function FloatWin({ id, title, icon, winState, setWinState, bringFront, children
       if (edges.b) nh = Math.max(MIN_H, orig.h + dy);
       if (edges.l) { const dw = Math.min(dx, orig.w - MIN_W); nx = orig.x + dw; nw = orig.w - dw; }
       if (edges.t) { const dh = Math.min(dy, orig.h - MIN_H); ny = orig.y + dh; nh = orig.h - dh; }
+      // 上の辺をメニューの帯より上へは伸ばさない（伸ばした分だけ高さも止める）
+      if (場 && ny < 場.top) { nh -= (場.top - ny); ny = 場.top; }
       // 大きさも同じく箱の style だけ書き換える。中身は箱の大きさに合わせて並び直し、
       //   大きさを見張っている中身（3次元図の倍率・地図）はそれぞれ自分で追従する
       if (_dom && rootRef.current) {
@@ -180,7 +227,8 @@ function FloatWin({ id, title, icon, winState, setWinState, bringFront, children
   return (
     <div ref={rootRef} data-floatwinid={id} onMouseDown={raise} onTouchStart={raise}
       style={{
-        position: "absolute", left: w.x, top: w.y,
+        // 描くときも置ける場所に収める（どこから位置が来ても、メニューの帯にはかぶせない）
+        position: "absolute", left: w.x, top: (fwAreaGuardOn() && rootRef.current) ? Math.max(fwArea(rootRef.current).top, w.y) : w.y,
         width: minimized ? 130 : w.w,
         height: minimized ? 28 : w.h,
         zIndex: w.z,
@@ -199,7 +247,14 @@ function FloatWin({ id, title, icon, winState, setWinState, bringFront, children
         <span style={{ fontSize: 10, fontWeight: 700, whiteSpace: "nowrap" }}>{icon ? `${icon} ` : ""}{title}</span>
         <div style={{ flex: 1 }} />
         {!minimized && (
-          <button onClick={(e) => { e.stopPropagation(); setWinState(pr => ({ ...pr, [id]: { ...pr[id], minimized: true } })); }}
+          <button onClick={(e) => { e.stopPropagation(); setWinState(pr => {
+              const cur = pr[id];
+              // 【画面いっぱいのまま小さくしない】画面いっぱいは左上いっぱいに広がっているので、そのまま小さくすると左上に帯が残る。
+              //   画面いっぱいにする前の位置・大きさへ戻してから小さくする（小さな帯は元の窓の左上に置かれる）
+              if (fwAreaGuardOn() && cur._maximized && [cur._restoreX, cur._restoreY, cur._restoreW, cur._restoreH].every(Number.isFinite))
+                return { ...pr, [id]: { ...cur, x: cur._restoreX, y: cur._restoreY, w: cur._restoreW, h: cur._restoreH, z: cur._restoreZ || cur.z, _maximized: false, minimized: true } };
+              return { ...pr, [id]: { ...cur, minimized: true } };
+            }); }}
             style={{ width: 18, height: 18, border: "none", borderRadius: 4, background: "rgba(255,255,255,0.15)", color: "#FFF", fontSize: 10, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>−</button>
         )}
         {!minimized && headerExtra && <div onMouseDown={e => e.stopPropagation()} style={{ display: "flex", gap: 4, alignItems: "center" }}>{headerExtra}</div>}
