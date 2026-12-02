@@ -13,7 +13,8 @@
 // ・「地面を作る」は terrain.js の parseTerrainJSON が受ける形を作って onTerrain へ渡す。
 //   3次元図は既存の terrainMesh の経路でそのまま描く（描き手を増やさない）。
 
-function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax }) {
+function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
+                       impColorKinds, impColors, onImpColors, onRecolorImported }) {
   const boxRef = React.useRef(null);
   const [size, setSize] = React.useState({ w: 480, h: 320 });
   const [view, setView] = React.useState(() => {
@@ -40,6 +41,35 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
   const 範囲の案内 = 'ドラッグで四角を囲む／クリックで点をつなぎ、始点をクリックか右クリックで閉じる（直角・始点に吸い付く・Shift で垂直水平・Alt で吸い付かない／Backspace で1点戻す・Esc でやめる）';
   const [busy, setBusy] = React.useState(null);       // 取得中の進捗の文字
   const [msg, setMsg] = React.useState('');
+  // 【長い知らせはたたむ・2026-12-02 ユーザー報告「取り込んだ結果の下の文字ずっと出てて邪魔」】
+  //   取り込みの結果は数行にわたり、地図の下を出しっぱなしで狭めていた。長い知らせは1行にたたみ（はみ出す分は「…」）、
+  //   「詳しく」で全文（高さに上限・はみ出す分は送り）、「×」で消す。新しい知らせが来たらたたんだ状態から。
+  //   旗 window.__GSI_MSG_FOLD = false で従来（全文を出しっぱなし）
+  const [msgOpen, setMsgOpen] = React.useState(false);
+  // 【取り込む建物の色・2026-12-02】「建物の色」で開く欄。色の表は App が持つ（取り込みで使う・このPCに残す）
+  const [colorOpen, setColorOpen] = React.useState(false);
+  const [recolorAll, setRecolorAll] = React.useState(false);
+  React.useEffect(() => { setMsgOpen(false); }, [msg]);
+  // 【📷の寄せ先へ地図を動かす・2026-12-02】寄せ先（App の focusGridPos が作る）が来たら、その点を地図の真ん中にする。
+  //   倍率は「対象が窓の短辺の7割に収まる一番細かい段」（ほかの窓の寄せ方と同じ考え。上限は地図の18段）。
+  //   対象の大きさが分からない（0）ときは段を変えない。回している向き（rot）はそのまま。
+  const sizeRef = React.useRef(size); sizeRef.current = size;
+  React.useEffect(() => {
+    if (!focusReq || !Number.isFinite(focusReq.lat) || !Number.isFinite(focusReq.lng)) return;
+    const 短 = Math.max(100, Math.min(sizeRef.current.w, sizeRef.current.h));
+    setView(v => {
+      let nz = v.z;
+      if (focusReq.halfM > 0) {
+        const 要る = (focusReq.halfM * 2) / 0.7;                       // 窓の短辺に入れたい長さ（m）
+        const mAt = (zz) => 156543.03392 * Math.cos(focusReq.lat * Math.PI / 180) / Math.pow(2, zz);  // 1画素のm
+        let best = 5;
+        for (let zz = 18; zz >= 5; zz--) { if (mAt(zz) * 短 >= 要る) { best = zz; break; } }
+        nz = Math.max(5, Math.min(18, best));
+      }
+      return { ...v, lat: focusReq.lat, lng: focusReq.lng, z: nz };
+    });
+    if (typeof window !== 'undefined') window.__gsiFocusLog = (window.__gsiFocusLog || []).concat([{ lat: focusReq.lat, lng: focusReq.lng, halfM: focusReq.halfM }]).slice(-20);
+  }, [focusReq && focusReq.seq]);
   // 取り込み対象が上限より多いときの確認（すべて読み込む／上限まで／やめる）。{ items, 情報, 超え: [{名, 数}], 上限 }
   const [取り込み確認, set取り込み確認] = React.useState(null);
   const dragRef = React.useRef(null);
@@ -666,6 +696,12 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
             取り込んだ建物を消す
           </button>
         )}
+        {(typeof onRecolorImported === 'function' && Array.isArray(impColorKinds)) && (
+          <button data-gsi-btn="bld-colors" style={ボタン(colorOpen ? 'rgba(234,88,12,0.95)' : 'rgba(100,116,139,0.9)')}
+            onClick={() => setColorOpen(o => !o)}>
+            建物の色
+          </button>
+        )}
         {terrain && (
           <button data-gsi-btn="clear" style={ボタン('rgba(239,68,68,0.75)')}
             onClick={() => { if (typeof onTerrain === 'function') onTerrain(null); setMsg('地面を消しました'); }}>
@@ -676,6 +712,41 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
           ズーム {z}／{view.lat.toFixed(5)}, {view.lng.toFixed(5)}
         </span>
       </div>
+
+      {/* 取り込む建物の色（種類ごと）。次の取り込みから使い、「取り込み済みに当てる」でまとめて塗り替える */}
+      {colorOpen && Array.isArray(impColorKinds) && impColors && (
+        <div data-gsi-color-panel="1" style={{ fontSize: 11, padding: '4px 6px', background: '#273449', borderTop: '1px solid #334155',
+          display: 'flex', flexWrap: 'wrap', gap: '4px 10px', alignItems: 'center' }}>
+          <span style={{ opacity: 0.85, width: '100%' }}>取り込む建物の色（種類ごと・次の取り込みから使います。このPCに残ります）</span>
+          {impColorKinds.map(k => (
+            <label key={k.key} style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+              <input type="color" data-gsi-color={k.key} value={impColors[k.key] || '#A8B2BD'}
+                style={{ width: 26, height: 18, padding: 0, border: '1px solid #475569', background: 'none', cursor: 'pointer' }}
+                onChange={(e) => { if (typeof onImpColors === 'function') onImpColors({ ...impColors, [k.key]: e.target.value }); }} />
+              {k.label}
+            </label>
+          ))}
+          <span style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
+            <button data-gsi-btn="recolor" style={ボタン('rgba(139,92,246,0.9)')}
+              onClick={() => {
+                const r = onRecolorImported(impColors, recolorAll) || {};
+                if (!r.対象) { setMsg('取り込んだ建物はありません'); return; }
+                setMsg('取り込み済みの建物 ' + (r.変えた || 0) + ' 件の色を変えました'
+                  + (r.個別で残した ? '（色を個別に変えた ' + r.個別で残した + ' 件はそのまま）' : ''));
+              }}>
+              取り込み済みの建物に当てる
+            </button>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+              <input type="checkbox" data-gsi-recolor-all="1" checked={recolorAll} onChange={(e) => setRecolorAll(e.target.checked)} />
+              色を個別に変えた建物も変える
+            </label>
+            <button data-gsi-btn="colors-default" style={{ ...ボタン('rgba(100,116,139,0.8)'), marginLeft: 'auto' }}
+              onClick={() => { if (typeof onImpColors === 'function') onImpColors(null); }}>
+              既定の色に戻す
+            </button>
+          </span>
+        </div>
+      )}
 
       {/* 地図 */}
       <div ref={boxRef} data-gsi-map="1" data-gsi-rot={回転}
@@ -784,9 +855,27 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
         </div>
       )}
       {/* 知らせ */}
-      <div style={{ fontSize: 11, padding: '3px 6px', background: '#1e293b', minHeight: 18, lineHeight: '14px' }}>
-        {busy ? busy : (msg || (pickMode ? 範囲の案内 : '水色の点線＝いまの図面の範囲／黄色＝フィールド／中ボタン（または Ctrl＋左ボタン）のドラッグで地図を回す'))}
-      </div>
+      {(() => {
+        const 既定 = pickMode ? 範囲の案内 : '水色の点線＝いまの図面の範囲／黄色＝フィールド／中ボタン（または Ctrl＋左ボタン）のドラッグで地図を回す';
+        const たたむ = !(typeof window !== 'undefined' && window.__GSI_MSG_FOLD === false);
+        const 長い = !busy && !!msg && msg.length > 70;
+        if (!たたむ || !長い) return (
+          <div data-gsi-msg="1" style={{ fontSize: 11, padding: '3px 6px', background: '#1e293b', minHeight: 18, lineHeight: '14px' }}>
+            {busy ? busy : (msg || 既定)}
+          </div>);
+        // たたんだときは1行に収めて、はみ出す分は「…」（知らせの頭＝取り込んだ件数がそのまま要約になる）。
+        //   文字は全部持ったまま見た目だけ1行にする（カーソルを当てると全文・読み上げや検査も全文を読める）
+        const 小ボタン = { background: 'rgba(148,163,184,0.25)', color: '#e2e8f0', border: '1px solid rgba(148,163,184,0.5)', borderRadius: 3,
+          padding: '0 6px', fontSize: 11, cursor: 'pointer', lineHeight: '15px', flexShrink: 0 };
+        return (
+          <div data-gsi-msg="1" data-gsi-msg-open={msgOpen ? '1' : '0'} style={{ fontSize: 11, padding: '3px 6px', background: '#1e293b', minHeight: 18, lineHeight: '14px',
+            display: 'flex', gap: 6, alignItems: msgOpen ? 'flex-start' : 'center' }}>
+            <div data-gsi-msg-text="1" title={msgOpen ? undefined : msg} style={msgOpen ? { flex: 1, maxHeight: 112, overflowY: 'auto', minWidth: 0 }
+              : { flex: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{msg}</div>
+            <button data-gsi-msg-more="1" style={小ボタン} onClick={() => setMsgOpen(o => !o)}>{msgOpen ? 'たたむ' : '詳しく'}</button>
+            <button data-gsi-msg-close="1" title="この知らせを消す" style={小ボタン} onClick={() => setMsg('')}>×</button>
+          </div>);
+      })()}
     </div>
   );
 }

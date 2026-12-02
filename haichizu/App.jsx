@@ -1167,6 +1167,40 @@ function uiSettingDef(id) { return SETTING_DEFS.find(s => s.id === id) || null; 
 function uiSettingDefault(d) { return (typeof d.既定 === 'function') ? d.既定() : d.既定; }
 // 設定の値を読む唯一の口。未設定・数でない・範囲外はここで直す
 // 「取り込んだ建物の名前を出す近さ」の選択肢 → m（0＝出さない・Infinity＝いつも）
+// ══ 取り込んだ建物の色（種類ごと）・2026-12-02 ユーザー要望 ══
+// 「3次元図に描く立方体、色の設定できるようにしろ。単体ではなく何色で読み込むようにするか事前に選んだり
+//   配置後にまとめて色変更したりとかできるようにしろ。また、すでに色を変えたものも含めるか含めないかも」
+// 【単位は種類】地理院の建物の種類（地図の記号コード）でまとめる。既定は従来の色（gsiTiles.js の表の色・いびつなタンクの赤）
+//   ＝何も選ばなければ従来と同じ色で取り込む。選んだ色はこのPCに残る（次に開いたときも同じ色で取り込む）。
+// 【色を個別に変えたかの見分け】取り込み・まとめて変えたときの色を建物の「取込色」に控える。いまの色が控えと違えば「個別に変えた」。
+//   控えの無い古い建物は、いまの色が自動で付く色（従来の表の色・通し番号の色・赤）のどれでもなければ「個別に変えた」とみなす。
+//   旗 window.__IMPORT_COLOR_PICK = false で従来（選んだ色を使わず、表の色・通し番号の色で取り込む）。
+const IMP_COLOR_KINDS = [
+  { key: '建物',   label: '建物（普通・堅ろう・高層）' },
+  { key: '無壁舎', label: '無壁舎（屋根だけの建物）' },
+  { key: 'タンク', label: 'タンク' },
+  { key: '崩れ',   label: '形が崩れたタンク（円と見なせない）' },
+];
+const IMP_COLOR_DEFAULT = { 建物: '#A8B2BD', 無壁舎: '#A8B2BD', タンク: '#B3ACA2', 崩れ: '#EF4444' };
+const IMP_COLOR_KEY = 'wanol_imp_colors_v1';
+function impColorsLoad() {
+  try {
+    const o = JSON.parse((typeof localStorage !== 'undefined' && localStorage.getItem(IMP_COLOR_KEY)) || 'null');
+    const r = { ...IMP_COLOR_DEFAULT };
+    if (o && typeof o === 'object') for (const k of Object.keys(IMP_COLOR_DEFAULT))
+      if (typeof o[k] === 'string' && /^#[0-9a-fA-F]{6}$/.test(o[k])) r[k] = o[k];
+    return r;
+  } catch (_) { return { ...IMP_COLOR_DEFAULT }; }
+}
+function impColorsSave(c) { try { localStorage.setItem(IMP_COLOR_KEY, JSON.stringify(c)); } catch (_) {} }
+// 地物の種類（_src.種別）→ 色の種類。地理院の建物でなければ null（その建物は色の表の対象外＝従来どおり）
+function impColorKindOf(種別, いびつ) {
+  if (いびつ) return '崩れ';
+  if (種別 === 'タンク') return 'タンク';
+  if (種別 === '普通無壁舎' || 種別 === '堅ろう無壁舎') return '無壁舎';
+  if (種別 === '普通建物' || 種別 === '堅ろう建物' || 種別 === '高層建物') return '建物';
+  return null;
+}
 const CESIUM_IMP_LABEL_DISTS = [0, 150, 300, 600, 1200, Infinity];
 function cesiumImpLabelDistOf(v) { const d = CESIUM_IMP_LABEL_DISTS[v]; return d == null ? 300 : d; }
 function uiSettingValue(settings, id) {
@@ -2257,6 +2291,49 @@ window.App = function App() {
     console.log('[地面] 取り込んだ建物 ' + 数 + ' 件を地面の上に乗せた');
     return 数;
   };
+  // 取り込みの色（種類ごと）。窓（国土地理院）で選ぶ。importMapBuildings は ref から読む（取り込みの途中で変わらないように）
+  const [impColors, _setImpColors] = useState(impColorsLoad);
+  const impColorsRef = useRef(impColors); impColorsRef.current = impColors;
+  const setImpColors = useCallback((c) => { const n = { ...IMP_COLOR_DEFAULT, ...(c || {}) }; impColorsSave(n); _setImpColors(n); }, []);
+  // 取り込んだ建物の色の種類（いびつなタンク＝赤 は控え〔_src.いびつ〕で見分ける。控えの無い古い建物は赤ならいびつ）
+  const _取込の色種類 = (b) => {
+    const blk = b && b.blocks && b.blocks[0];
+    const src = blk && blk._src;
+    if (!src || !src.由来) return null;
+    const いびつ = src.いびつ != null ? !!src.いびつ
+      : (src.種別 === 'タンク' && b.取込色 == null && String(b.color || '').toUpperCase() === '#EF4444');
+    return impColorKindOf(src.種別, いびつ);
+  };
+  // 色を個別に変えた建物か（取り込み・まとめて変えたときの色＝取込色 と違えば変えた）
+  const _自動の色 = new Set(['#A8B2BD', '#B3ACA2', '#EF4444', '#9CA3AF',
+    ...((typeof BLD_COLORS !== 'undefined') ? BLD_COLORS : []), ...Object.values(IMP_COLOR_DEFAULT)].map(c => c.toUpperCase()));
+  const _色を個別に変えた = (b) => {
+    const 今 = String(b.color || '').toUpperCase();
+    if (b.取込色) return 今 !== String(b.取込色).toUpperCase();
+    return !_自動の色.has(今);
+  };
+  // 【取り込んだ建物の色をまとめて変える・2026-12-02】種類ごとの色を当てる。個別に変えた建物は「含める」ときだけ変える。
+  //   形（blocks）は触らない。元に戻せる（1回の操作＝1段）。
+  //   ★立体の作り直しを省く仕組みも試したが、建物 1,896件で 715ms→744ms と差が無かった（時間の大半は作り直し以外）ので入れていない
+  //   戻り値 { 変えた, 個別で残した, 対象 }
+  const recolorImportedBuildings = (colors, 個別も) => {
+    const 表 = { ...IMP_COLOR_DEFAULT, ...(colors || {}) };
+    const 今 = buildingsRef.current || [];
+    let 変えた = 0, 残した = 0, 対象 = 0;
+    const 次 = 今.map(b => {
+      const k = _取込の色種類(b);
+      if (!k) return b;
+      対象++;
+      if (!個別も && _色を個別に変えた(b)) { 残した++; return b; }
+      const c = 表[k];
+      if (!c) return b;
+      if (String(b.color || '').toUpperCase() === c.toUpperCase() && b.取込色 && String(b.取込色).toUpperCase() === c.toUpperCase()) return b;
+      変えた++;
+      return { ...b, color: c, 取込色: c };
+    });
+    if (変えた) { bldPushUndo(); setBuildings(次); }
+    return { 変えた, 個別で残した: 残した, 対象 };
+  };
   const importMapBuildings = (items) => {
     const 空 = { 足した: 0, 重複: 0, 重なり: 0 };
     if (!items || !items.length) return 空;
@@ -2377,8 +2454,14 @@ window.App = function App() {
         : ((typeof shapeFromOutline === "function") && shapeFromOutline(pts)));
       // 【色は取り込み元（レイヤの表）が決める・2026-11-24】
       //   ここに `if (種別 === "道路")` を書かない。gsiTiles.js の GSI_IMPORT_LAYERS が it.color を渡す。
-      const 色 = _いびつ ? "#EF4444" : (it.color || BLD_COLORS[(c - 1) % BLD_COLORS.length]);
-      新.push({ id: "bld" + c, label: "取込" + c, color: 色, blocks: [blk] });
+      // 【種類ごとに選んだ色で取り込む・2026-12-02】選んでいなければ既定＝従来と同じ色（IMP_COLOR_DEFAULT）。
+      //   地理院の建物でないもの（Zenodo の実データ等）は従来どおり（取り込み元の色・通し番号の色）
+      const _色の種類 = impColorKindOf(it.種別, _いびつ);
+      const _選んだ色 = (_色の種類 && !(typeof window !== 'undefined' && window.__IMPORT_COLOR_PICK === false))
+        ? (impColorsRef.current || IMP_COLOR_DEFAULT)[_色の種類] : null;
+      const 色 = _選んだ色 || (_いびつ ? "#EF4444" : (it.color || BLD_COLORS[(c - 1) % BLD_COLORS.length]));
+      if (_いびつ) blk._src.いびつ = true;
+      新.push({ id: "bld" + c, label: "取込" + c, color: 色, 取込色: 色, blocks: [blk] });
     }
     if (!新.length && !新面.length) return { 足した: 0, 重複, 重なり, 交差, 塗り: 0 };
     // 【地面があれば、乗せるか聞く・2026-11-27 ユーザー報告
@@ -7373,13 +7456,13 @@ window.App = function App() {
       id: a.id, key: a.key, layer: a.layer, ftCode: a.ftCode, 種別: a.種別, 中心線: a.中心線 || null, 輪: a.輪 || null, 穴: a.穴 || null, 幅m: a.幅m,
       幅左m: a.幅左m || null, 幅右m: a.幅右m || null, 出所: a._src && a._src.幅の出所 }));
     window.__buildingsForCheck = () => (buildingsRef.current || []).map(b => ({
-      id: b.id, label: b.label,
+      id: b.id, label: b.label, color: b.color || null, 取込色: b.取込色 || null,
       棟: (b.blocks || []).map(bl => ({
         形: bl.shape ? bl.shape.type : '多角形', 点: (bl.points || []).length,
         shape: bl.shape ? JSON.parse(JSON.stringify(bl.shape)) : null,
         zBottom: bl.zBottom, zTop: bl.zTop, 壁厚: bl.wallThicknessM || 0,
         // 取り込み元（地面に乗せた標高・高さ）。検査が「地面に乗ったか」を見るのに使う
-        取込: bl._src ? { 由来: bl._src.由来, key: bl._src.key || null,
+        取込: bl._src ? { 由来: bl._src.由来, key: bl._src.key || null, 種別: bl._src.種別 || null, いびつ: !!bl._src.いびつ,
                         GL: bl._src.GL == null ? null : +Number(bl._src.GL).toFixed(3),
                         高さm: bl._src.高さm == null ? null : +Number(bl._src.高さm).toFixed(3) } : null,
         // 上面の傾き（片流れ屋根・擁壁）・2026-10-03
@@ -7517,6 +7600,9 @@ window.App = function App() {
         中心: { x: +x.g.center.x.toFixed(2), y: +x.g.center.y.toFixed(2), z: +x.g.center.z.toFixed(2) },
         再割当: x.再割当 || null }));
     // 保存・読み直し（作った形が記録に運ばれるかを検査から見る）
+    // 1棟の色を変える（建屋エディタで色を変えたのと同じ入口）／元に戻す。取り込んだ建物の色の検査が使う・2026-12-02
+    window.__setBuildingColorForCheck = (bid, color) => onUpdateBuilding(bid, { color });
+    window.__bldUndoForCheck = () => bldUndo();
     window.__exportBuildingsForCheck = () =>
       bcExportBuildings(buildingsRef.current || [], bodiesRef.current || []);
     window.__importBuildingsForCheck = (t) => importBuildingsJson(t);
@@ -7546,7 +7632,7 @@ window.App = function App() {
     // 立体（面の集合）を読む。形が本当に経路に沿っているかを頂点で見る
     window.__solidsForCheck = () => (solidsRef.current || []).map(sd => {
       const zs = (sd.faces || []).flatMap(f => (f.vertices || []).map(v => v.z));
-      return { id: sd.id, buildingId: sd.buildingId, 面数: (sd.faces || []).length,
+      return { id: sd.id, buildingId: sd.buildingId, 面数: (sd.faces || []).length, color: sd.color || null,
                掃引: !!sd._sweep, 経路: sd._sweep && sd._sweep.path && sd._sweep.path.kind || null,
                並び: sd._patternIdx != null ? sd._patternIdx : null,
                zMin: zs.length ? Math.min.apply(null, zs) : null,
@@ -12762,6 +12848,20 @@ window.App = function App() {
     requestAnimationFrame(step);
   }, [sections]);
 
+  // 【📷で国土地理院の地図も寄せる・2026-12-02 ユーザー要望「カメラマーク押すと移動するけど国土地理院でもその移動してくれんの」】
+  //   📷の入口は2つ（建屋・盤・建物の中の機器＝focusGridPos／単結ノード＝focusNode）。どちらもここを呼ぶ。
+  //   図面の座標→緯度経度は gridToGeo 1か所（Cesium と同じ式。図面を回しているときも同じ）。
+  //   halfM＝対象の平面の大きさの半分（m・分からなければ 0＝地図の倍率は変えない）。
+  //   旗 window.__GSI_FOLLOW_FOCUS = false で寄せない＝従来
+  const [gsiFocusReq, setGsiFocusReq] = useState(null);
+  const requestGsiFocus = useCallback((gx, gy, halfM) => {
+    if (typeof window !== 'undefined' && window.__GSI_FOLLOW_FOCUS === false) return;
+    if (typeof gridToGeo !== 'function' || !Number.isFinite(gx) || !Number.isFinite(gy)) return;
+    const g = gridToGeo(gx, gy);
+    if (!g || !Number.isFinite(g.lat) || !Number.isFinite(g.lng)) return;
+    setGsiFocusReq(r => ({ lat: g.lat, lng: g.lng, halfM: halfM > 0 ? halfM : 0, seq: ((r && r.seq) || 0) + 1 }));
+  }, []);
+
   // 単結ノードの📷（カメラアイコン）— 位置を引いて共通の寄せ処理へ渡すだけ
   const focusNode = useCallback((nodeId) => {
     const pos = allMapPos[nodeId]; if (!pos) return;
@@ -12769,7 +12869,11 @@ window.App = function App() {
     if (focusNode3dRef.current) focusNode3dRef.current(nodeId);
     if (focusNode2dRef.current) focusNode2dRef.current(nodeId);
     focusWorldPos(pos);
-  }, [allMapPos, focusWorldPos]);
+    // 単結ノードは大きさを持たない（点）ので地図の倍率は変えない
+    requestGsiFocus(pos.x, pos.y, 0);
+  }, [allMapPos, focusWorldPos, requestGsiFocus]);
+  // 観測（製品は読まない）: 単結ノードの📷を検査から押す
+  useEffect(() => { if (typeof window !== 'undefined') window.__focusNodeForCheck = focusNode; }, [focusNode]);
 
   // 建屋面カメラアイコン用: グリッド座標+建屋バウンディングボックスで各ビューをフォーカス
   // bounds = { bxMin, bxMax, byMin, byMax, bzMin, bzMax } (すべてグリッドpx)
@@ -12787,6 +12891,12 @@ window.App = function App() {
   const focusGridPos = useCallback((gx, gy, gz, bounds, camZoomOverride, meta) => {
     if (bounds) setBldFocusReq(r => ({ bounds, buildingId: (meta && meta.buildingId) || null,
                                        seq: ((r && r.seq) || 0) + 1 }));
+    {
+      const _mppG = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+      // 平面図の大きさ（高さは見ない＝地図は真上から）。半分の長さをメートルで
+      requestGsiFocus(bounds ? (bounds.bxMin + bounds.bxMax) / 2 : gx, bounds ? (bounds.byMin + bounds.byMax) / 2 : gy,
+        bounds ? Math.hypot(bounds.bxMax - bounds.bxMin, bounds.byMax - bounds.byMin) / 2 * _mppG : 0);
+    }
     // 診断: __focusLogOn=true のとき📷の経路を記録する（App→エディタ→3Dのどこで止まるか）
     if (typeof window !== 'undefined' && window.__focusLogOn)
       (window.__focusLog = window.__focusLog || []).push({ 所: 'App:focusGridPos', bounds, meta: meta || null });
@@ -12827,7 +12937,7 @@ window.App = function App() {
       // 高さ範囲を持つ対象（建屋・配電盤）は、断面がその範囲を切っている追加平面図だけを動かす
       zSpan: bounds ? { zMin: bounds.bzMin, zMax: bounds.bzMax } : null,
     });
-  }, [focusWorldPos]);
+  }, [focusWorldPos, requestGsiFocus]);
   // 上方のメッセージ受信（配電盤エディタの📷）から呼べるようにする
   focusGridPosRef.current = focusGridPos;
 
@@ -19084,6 +19194,11 @@ window.App = function App() {
           winState={winState} setWinState={setWinState} bringFront={bringFront}
           overflow="hidden">
           <GsiMapPanel
+            focusReq={gsiFocusReq}
+            impColorKinds={(typeof window !== 'undefined' && window.__IMPORT_COLOR_PICK === false) ? null : IMP_COLOR_KINDS}
+            impColors={impColors}
+            onImpColors={setImpColors}
+            onRecolorImported={recolorImportedBuildings}
             demSource={uiSettingValue(uiSettings, 'terrainSource')}
             importMax={(typeof gsiImportMaxOf === 'function') ? gsiImportMaxOf(uiSettingValue(uiSettings, 'gsiImportMax')) : 2000}
             baseMap={(typeof GSI_BASEMAPS !== 'undefined')
