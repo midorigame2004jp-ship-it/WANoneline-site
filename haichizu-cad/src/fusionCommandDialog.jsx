@@ -2,7 +2,7 @@
 // fusionCommandDialog.jsx — 押し出し・回転などの設定窓（Fusion 360 と同じ）・段U-3・2026-12-02
 // ══════════════════════════════════════════════════════════════════════════
 // 【なぜ作ったか・2026-12-01 ユーザー裁定】「押し出しなども Fusion 360 の操作感と同じにする」。
-//   押し出し・回転・スイープ・らせんを押すと、3次元図の右に設定窓が出る。図にはその場で下見が出て、
+//   押し出し・回転・スイープ・らせんを押すと、3次元図の右に設定窓が出る。形の面をクリックしたとき（プレス/プル）も同じ窓が出る。図にはその場で下見が出て、
 //   OK（Enter）で確定・キャンセル（Esc）で何も残らない。取り消しの帳簿には OK の1回で1段だけ積む。
 //   いまは古い行の数値欄と〔✓ 終える〕が同じ役をしている（古い行は段U-5で外す）。
 //
@@ -25,6 +25,9 @@ const FUSION_DIALOGS = {
              欄: ['profile', 'path', 'orient', 'roll', 'anchor', 'bulge', 'nextZ', 'operation'] },
   helix:   { cmd: 'solid.coil', 絵: 'coil',
              欄: ['profile', 'axis', 'turn', 'rise', 'taper', 'operation'] },
+  // プレス/プル（形の面をクリックすると出る・2026-12-02）。面は1つだけ（いまの矢印と同じ）
+  pushpull: { cmd: 'mod.presspull', 絵: 'presspull',
+             欄: ['faces', 'offset'] },
 };
 if (typeof window !== 'undefined') window.__FUSION_DIALOGS = FUSION_DIALOGS;   // 検査用（製品は読まない）
 

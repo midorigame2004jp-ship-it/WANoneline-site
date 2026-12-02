@@ -1146,6 +1146,9 @@ window.App = function App() {
   useEffect(() => {
     if (_solidSyncBlockedForRef.current === buildings) return; // ブロック中
     if (ppDragRef.current) return; // pushpullドラッグ中はsolids再生成禁止
+    // プレス/プルの設定窓が開いている間も同じ（下見を記録へ書き戻すたびに作り直すと、
+    //   削り出した形では高さの差を2回当ててしまう）。閉じたときに「立体はいまの記録と合っている」と印を付ける
+    if (ppSessRef.current && ppSessRef.current.種 === 'bld') return;
     if (_prevBuildingsRef.current !== buildings) {
       const prevBuildings = _prevBuildingsRef.current;
       // 【形に関係ない変更なら作り直さない】機器・壁・扉・階の編集はここで抜ける。
@@ -1331,19 +1334,23 @@ window.App = function App() {
   //   【陽性対照】window.__CMD_ONE_STEP = false で従来（下見の作り直しのたびに積む）
   const _コマンドは1段か = () => !(typeof window !== 'undefined' && window.__CMD_ONE_STEP === false);
   const _記録の中身 = (bld, bodies2, areas2) => JSON.stringify([bld || [], bodies2 || [], areas2 || []]);
-  const コマンドを始める = useCallback(() => {
+  //   o.立体も … 立体の形も比べる（プレス/プル。削り出した形の側面を押すと建屋の記録は変わらず立体だけが変わる）
+  const コマンドを始める = useCallback((o) => {
     if (!_コマンドは1段か()) return;
     bldCommitSnap();   // 開く前の変化は先に1段にしておく
     bldCmdRef.current = {
       前: _makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current),
       中身: _記録の中身(buildingsRef.current, bodiesRef.current, groundAreasRef.current),
+      立体の中身: (o && o.立体も) ? JSON.stringify(solidsRef.current || []) : null,
       変わった: false,
     };
   }, [bldCommitSnap]);
   const コマンドを閉じる = useCallback(() => {
     const s = bldCmdRef.current; bldCmdRef.current = null;
-    if (!s || !s.変わった) return;
-    if (_記録の中身(buildingsRef.current, bodiesRef.current, groundAreasRef.current) === s.中身) return;
+    if (!s) return;
+    const 立体が違う = s.立体の中身 != null && JSON.stringify(solidsRef.current || []) !== s.立体の中身;
+    if (!立体が違う && !s.変わった) return;
+    if (!立体が違う && _記録の中身(buildingsRef.current, bodiesRef.current, groundAreasRef.current) === s.中身) return;
     bldUndoRef.current.push(s.前);
     if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
     bldRedoRef.current = [];
@@ -2438,6 +2445,18 @@ window.App = function App() {
   const csgSketchRef = useRef(null);
   csgSketchRef.current = csgSketch;
   const ppDragRef = useRef(null); // ppDragのref版（stale closure回避）
+  // ════ プレス/プルの設定窓・段U-3 の残り・2026-12-02 ════
+  //   形の面をクリックすると、矢印と一緒に設定窓（面・距離）が出る。矢印を引くのも距離を打つのも
+  //   距離を書く口1つ（プレスプルの距離を書く）を通る。下見はその場で形に出し、OK で確定・キャンセルで元へ戻す。
+  //   取り消しの帳簿には OK の1回で1段（押し出しなどの設定窓と同じ コマンドを始める／コマンドを閉じる）。
+  //   { 番号, 種:'bld'|'body', solidId, faceId, 面の種類, buildingId, blockIdx, 元の立体, 元の棟, csg, 距離m }
+  //   距離は押し始めた形からの量（何回引いても「押し始めた形 ＋ 距離」）。
+  //   書くのは _ppSessSet だけ（ドラッグ中に同じ瞬間の値を読むので ref も一緒に書く）
+  //   【陽性対照】window.__PRESSPULL_DIALOG = false で従来（離した瞬間に確定・1回引くたびに1段）
+  const [ppSess, setPPSess] = useState(null);
+  const ppSessRef = useRef(null);
+  const _ppSessSet = (s) => { ppSessRef.current = s; setPPSess(s); };
+  const ppSessNoRef = useRef(0);
   const cab3dAnimCancelRef = useRef(null); // 3次元図ダブルクリックアニメーション中断用
   const focusAnimCancelRef = useRef(null); // カメラアイコンフォーカスアニメーション中断用
   // focusGridPos は下方で定義されるため、上方のメッセージ受信から呼べるようrefで橋渡しする
@@ -3542,6 +3561,11 @@ window.App = function App() {
       // 【押しっぱなしは見ない・段1-a advisor】寸法の小窓で Enter を押したまま離さないと、
       //   小窓が閉じた後の連打（repeat）が body に届いて作図まで終えてしまう
       if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      // プレス/プルの設定窓が開いていれば OK と同じ（文字を打っている欄の Enter はその欄に任せる）
+      if (プレスプルの窓を出すか()) {
+        if (typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target)) return;
+        e.preventDefault(); プレスプルを終える('ok'); return;
+      }
       if (!立体にできるか()) return;
       if (typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target)) return;
       e.preventDefault();
@@ -3624,19 +3648,163 @@ window.App = function App() {
     _作った物Ref.current = null; _作った印Ref.current = '';
     setSweepMode(null); setRevolveAxis(null); setSweepWay([]); setSketchNum(null);
   };
-  _設定窓をキャンセルRef.current = 設定窓をキャンセル;
-  const _設定窓が開いている = 設定窓を出すか();
-  const _設定窓が開いていたRef = useRef(false);
+  // ════ プレス/プルの設定窓・段U-3 の残り・2026-12-02 ════
+  //   形の面をクリックすると矢印と設定窓（面・距離）が出る。距離を変えると形がその場で変わり（下見）、
+  //   OK（Enter）で確定・キャンセル（Esc・Ctrl+Z）で押し始めた形に戻る。別の面をクリック・何も無い所をクリックは OK と同じ。
+  const _プレスプルを窓でするか = () => !(typeof window !== 'undefined'
+    && (window.__FUSION_DIALOG === false || window.__FUSION_TOOLBAR === false || window.__PRESSPULL_DIALOG === false));
+  //   スケッチ中＝輪郭を描いている最中（面は素通し）・作業平面にする面を選んでいる最中・押し出しなどの窓が開いている。
+  //   面の役（面の役）と同じ判定を読む。作図の種類（bldDrawMode）は初期値が 'sweep' なので、
+  //   それだけで決めると 🏗 の編集が ON の間ずっとスケッチ中になり、プレス/プルが使えなくなる（検査 bld_mid_button M5 で実測）
+  const _スケッチ中か = () => !!(_3d作図中 || 面を選んでいる最中か() || 設定窓を出すか());
+  // 窓を出すか（窓の描画・取り消しの1段・Enter・Ctrl+Z が同じこれを読む）
+  const プレスプルの窓を出すか = () => !!ppSess && _プレスプルを窓でするか() && !設定窓を出すか() && !_スケッチ中か()
+    && !!cab3dArrow && cab3dArrow.solidId === ppSess.solidId && cab3dArrow.faceId === ppSess.faceId;
+  // 押し引きした立体を建屋の記録（高さ・底面の形）へ書き戻す。矢印のドラッグ（従来）と設定窓が同じこれを呼ぶ
+  //   【2026-09-22】高さだけでなく**底面の形（points）も書き戻す**。側面の押し引きは x/y しか変えないので、
+  //   z だけ書き戻していると、後の同期が元の points から作り直して押し引きが消えていた。
+  //   柱状でない形（底面が分かれた等）は points で表せないので null＝書き戻さない
+  const _押し引きを建屋へ書き戻す = (元, 新) => {
+    const _allZ = 新.faces.flatMap(f => f.vertices.map(v => v.z));
+    if (!_allZ.length) return;
+    const _zTop = Math.max(..._allZ), _zBot = Math.min(..._allZ);
+    const _newPts = _solidBottomOutline(新, _zBot, _zTop);
+    setBuildings(prev => prev.map(bld => {
+      if (bld.id !== 元.buildingId) return bld;
+      return { ...bld, blocks: bld.blocks.map((blk, bi) => {
+        if (bi !== 元.blockIdx) return blk;
+        // 本当に変わったときだけ新しくする（変わっていないのに参照を変えると、形は同じなのに同期・再生成・履歴が走る）
+        const _zSame = Math.abs((blk.zTop != null ? blk.zTop : NEW_BLD_H_M) - _zTop) < 1e-6
+                    && Math.abs((blk.zBottom || 0) - _zBot) < 1e-6;
+        const _pSame = !_newPts || _bldPtsSame(blk.points, _newPts);
+        if (_zSame && _pSame) return blk;
+        return { ...blk, zTop: _zTop, zBottom: _zBot, ...(_newPts && !_pSame ? { points: _newPts } : {}) };
+      }) };
+    }));
+  };
+  // 建屋の面：押し始めた形から距離 d だけ押し引きした形にする（d=0 は押し始めた形そのもの＝キャンセルもこれ）
+  const _プレスプルの形を当てる = (s, d) => {
+    const 元 = s.元の立体;
+    const 新 = (Math.abs(d) < 1e-9 || typeof pushPullFace !== 'function') ? 元 : pushPullFace(元, s.faceId, d);
+    setSolidsDirect(solidsRef.current.map(x => x.id === s.solidId ? 新 : x));
+    if (新 === 元) {   // 0 に戻した・押し引きできない面 ＝ 押した棟（ブロック）も押し始めたときのまま
+      //   建屋を丸ごと戻すと、窓が開いている間に同じ建屋の仕切りなどを直した分まで巻き戻すので、棟だけ戻す
+      if (s.元の棟) setBuildings(prev => prev.map(b => (b.id !== s.buildingId || !b.blocks || b.blocks[s.blockIdx] === s.元の棟) ? b
+        : Object.assign({}, b, { blocks: b.blocks.map((blk, i) => i === s.blockIdx ? s.元の棟 : blk) })));
+      return;
+    }
+    _押し引きを建屋へ書き戻す(元, 新);
+  };
+  // 距離を書く口はこれ1つ（設定窓の欄・矢印のドラッグ）。範囲はここだけ
+  const プレスプルの距離を書く = (m) => {
+    const s = ppSessRef.current; if (!s) return;
+    const x = Number(m); if (!Number.isFinite(x)) return;
+    const d = Math.max(-200, Math.min(200, +x.toFixed(4)));
+    if (d === s.距離m) return;
+    _ppSessSet(Object.assign({}, s, { 距離m: d }));
+    // 立体（ボディ）は形を作り直さず、押し出す箱を薄く重ねて見せる（確定は OK のとき1回）
+    if (s.種 === 'body') { setCsgPush(Math.abs(d) >= 0.01 ? Object.assign({}, s.csg, { depthM: d }) : null); return; }
+    _プレスプルの形を当てる(s, d);
+  };
+  const _プレスプルを開く = (a) => {
+    if (a.csg) {
+      _ppSessSet({ 番号: ++ppSessNoRef.current, 種: 'body', solidId: a.solidId, faceId: a.faceId,
+        面の種類: 'plane', csg: a.csg, 距離m: 0 });
+      return;
+    }
+    const sol = (solidsRef.current || []).find(x => x.id === a.solidId);
+    const f = sol && (sol.faces || []).find(x => x.id === a.faceId);
+    if (!sol || !f) return;
+    const bid = a.buildingId || sol.buildingId;
+    const bld = (buildingsRef.current || []).find(b => b.id === bid) || null;
+    const bi = Number.isFinite(sol.blockIdx) ? sol.blockIdx : 0;
+    _ppSessSet({ 番号: ++ppSessNoRef.current, 種: 'bld', solidId: sol.id, faceId: f.id, 面の種類: f.type || '',
+      buildingId: bid, blockIdx: bi, 元の立体: sol, 元の棟: (bld && bld.blocks && bld.blocks[bi]) || null, 距離m: 0 });
+  };
+  //   how … 'ok'（確定）｜'cancel'（押し始めた形に戻す）
+  //   o.矢印はそのまま … 別の面をクリックし直したとき（新しく出た矢印は消さない）
+  const プレスプルを終える = (how, o) => {
+    const s = ppSessRef.current; if (!s) return;
+    if (s.種 === 'body' && how === 'ok' && Math.abs(s.距離m) > 0.01) {
+      // 確定は唯一の関数を通す（中で窓・下見・矢印・下書きも片付ける。面の番号が変わるので矢印は必ず消す）
+      _csgCommitPushPull(s.csg.bodyId, s.csg.groupIdx, s.距離m);
+      return;
+    }
+    if (how === 'cancel' && s.種 === 'bld') _プレスプルの形を当てる(s, 0);
+    setCsgPush(null);
+    _ppSessSet(null);
+    if (!(o && o.矢印はそのまま)) setCab3dArrow(null);
+  };
+  // 設定窓の「面」の欄の文
+  const プレスプルの面の名前 = (s) => {
+    if (!s) return '未選択：形の面をクリックしてください';
+    if (s.種 === 'body') {
+      const b = (bodiesRef.current || []).find(x => x.id === (s.csg && s.csg.bodyId));
+      return ((b && (b.name || b.label)) || '立体') + ' の平らな面';
+    }
+    const bld = (buildingsRef.current || []).find(x => x.id === s.buildingId);
+    const 種 = { top: '上の面', bottom: '下の面', wall: '側面' }[s.面の種類] || '面';
+    return ((bld && (bld.label || bld.name)) || '建屋') + ' の' + 種;
+  };
+  // 面をクリックしたら開く。別の面に変わった・面の選択が外れた・スケッチを始めた ＝ いまの分を確定する
+  const _スケッチ中 = _スケッチ中か();
   useEffect(() => {
-    const 前 = _設定窓が開いていたRef.current; _設定窓が開いていたRef.current = _設定窓が開いている;
-    if (!前 && _設定窓が開いている) コマンドを始める();
-    else if (前 && !_設定窓が開いている) コマンドを閉じる();
-  }, [_設定窓が開いている]);
+    const s = ppSessRef.current, a = cab3dArrow;
+    if (!_プレスプルを窓でするか()) { if (s) プレスプルを終える('ok', { 矢印はそのまま: true }); return; }
+    if (_スケッチ中) {   // スケッチを始めたら確定して面の選択も外す（Fusion と同じ）
+      if (s) プレスプルを終える('ok'); else if (a) setCab3dArrow(null);
+      return;
+    }
+    if (s && a && a.solidId === s.solidId && a.faceId === s.faceId) return;
+    if (s) {
+      const 立体を確定する = s.種 === 'body' && Math.abs(s.距離m) > 0.01;
+      プレスプルを終える('ok', { 矢印はそのまま: true });
+      if (立体を確定する) return;   // 確定で面の番号が変わるので、新しく出た矢印も消える（_csgCommitPushPull の中）
+    }
+    if (a) _プレスプルを開く(a);
+  }, [cab3dArrow, _スケッチ中]);
+
+  // 3次元図の外（別の窓・ツールバー）を押したら確定（OK と同じ）。その窓での編集が押し引きと同じ1段に混ざらないように。
+  //   Fusion でも別の操作を始めると今の操作は終わる。図の中（面・何も無い所・矢印・窓）は上の流れに任せる
+  const _窓あり = !!ppSess;
+  useEffect(() => {
+    if (!_窓あり) return;
+    const f = (e) => {
+      const t = e.target;
+      if (!t || typeof t.closest !== 'function') return;
+      if (t.closest('[data-cab-canvas]') || t.closest('[data-fusion-dialog]')) return;
+      プレスプルを終える('ok');
+    };
+    window.addEventListener('pointerdown', f, true);
+    return () => window.removeEventListener('pointerdown', f, true);
+  }, [_窓あり]);
+
+  _設定窓をキャンセルRef.current = 設定窓を出すか() ? 設定窓をキャンセル : () => プレスプルを終える('cancel');
+  // 開いている窓の名前（同じ種類の窓が続けて開いた＝別の面を選び直した、も閉じて開き直したと分かるように番号を入れる）
+  const _開いている窓 = 設定窓を出すか() ? 'sketch'
+    : (プレスプルの窓を出すか() ? 'pp-' + ppSess.種 + '-' + ppSess.番号 : '');
+  const _設定窓が開いている = !!_開いている窓;
+  const _開いていた窓Ref = useRef('');
+  useEffect(() => {
+    const 前 = _開いていた窓Ref.current; _開いていた窓Ref.current = _開いている窓;
+    if (前 === _開いている窓) return;
+    if (前) {
+      コマンドを閉じる();
+      // 建屋の押し引きの間は記録から立体を作り直していない。立体はいまの記録と合っているので印を進める
+      //   （進めないと、次に別の所を直したときに押し始めた記録と比べて高さの差をもう一度当てる）
+      if (前.indexOf('pp-bld-') === 0) _prevBuildingsRef.current = buildingsRef.current;
+    }
+    if (_開いている窓) コマンドを始める({ 立体も: _開いている窓.indexOf('pp-bld-') === 0 });
+  }, [_開いている窓]);
   // 設定窓に渡す状態と関数（src/fusionCommandDialog.jsx の c）
-  const 設定窓の入力 = () => ({
+  const 設定窓の入力 = () => 設定窓を出すか() ? ({
     操作: sweepMode, 欄: 設定の欄を作る(),
     OKの可否: 立体にできるか() ? { 可: true, 理由: '' } : { 可: false, 理由: 終えられない理由() },
     OK: 設定窓のOK, キャンセル: 設定窓をキャンセル,
+  }) : ({
+    操作: 'pushpull', 欄: 設定の欄を作る(),
+    OKの可否: { 可: true, 理由: '' },
+    OK: () => プレスプルを終える('ok'), キャンセル: () => プレスプルを終える('cancel'),
   });
 
   // 【3次元図のハンドルを引っ張る・2026-10-06 ユーザー裁定】
@@ -3805,6 +3973,13 @@ window.App = function App() {
         { 刻みm: 0.5, 最小m: -50, 最大m: 200, 説明: 'これから打つ点の高さ（下端からの差）' }),
       roll: 数(sweepRollDeg, (x) => setSweepRollDeg(範囲に(Math.round(x), -180, 180)),
         { 単位: '°', 刻み: 1, 最小: -180, 最大: 180, 説明: '描いた面の向きから、道のまわりに何度回して置くか' }),
+      // ── プレス/プル（面・距離）──
+      faces: { 種: '表示', 良い: !!ppSess, 文: プレスプルの面の名前(ppSess) },
+      offset: 長さ(ppSess ? ppSess.距離m : 0, (x) => プレスプルの距離を書く(Math.round(x / 0.001) * 0.001),
+        { 刻みm: 0.5, 最小m: -200, 最大m: 200,
+          説明: (ppSess && ppSess.種 === 'body')
+            ? '面に垂直にどれだけ足すか。マイナスにするとくり抜きます'
+            : '面に垂直にどれだけ動かすか。マイナスにすると内側へ縮みます' }),
       // ── 選ぶ欄 ──
       type: 選択(sweepRevDeg >= 360 ? 'type.full' : 'type.angle',
         [{ 鍵: 'type.angle' }, { 鍵: 'type.full' }],
@@ -6033,6 +6208,9 @@ window.App = function App() {
   //   別々に書くと、輪郭・元に戻す・面の番号の後始末のどれかが片方だけ抜ける。
   // depthM は符号つき。**正＝面の向きへ足す／負＝くり抜く**。符号の意味はここだけで決める。
   const _csgCommitPushPull = (bodyId, groupIdx, depthM) => {
+    // プレス/プルの設定窓が開いていれば閉じる（確定はこの1回。窓の OK・古い行の〔足す〕〔くり抜く〕どれから来ても同じ）
+    if (ppSessRef.current) _ppSessSet(null);
+    setCsgPush(null);
     const 効く = !!bodyId && Math.abs(depthM) > 0.01;
     if (効く) {
       const sol = (csgSolidsRef.current || []).find(x => x.id === bodyId);
@@ -9292,6 +9470,9 @@ window.App = function App() {
       const _depthM = _depth * _mpp;
       // 【CSG立体・2026-09-28 Codex監査済み】ドラッグ中に manifold を回すと重いので、
       //   ここでは**押し出す箱を薄く重ねるだけ**。形を作り直すのは離したとき1回。
+      // 【プレス/プルの設定窓・2026-12-02】窓が開いているときは、押し始めた形からの量（掴んだ時の距離＋引いた量）を
+      //   距離を書く口へ渡すだけ。0.1m 刻み（押し出しの矢印と同じ）。確定は OK のとき
+      if (ppDrag.窓) { プレスプルの距離を書く(+(Math.round((ppDrag.d0 + _depthM) / 0.1) * 0.1).toFixed(4)); return; }
       if (ppDrag.csg) { _lastNewSolid = _depthM; setCsgPush({ ...ppDrag.csg, depthM: _depthM }); return; }
       const _newSolid = pushPullFace(ppDrag.startSolid, ppDrag.faceId, _depthM);
       // 診断: window.__PP_TRACE = true のときだけ、押し出しの内訳を出す
@@ -9304,32 +9485,13 @@ window.App = function App() {
       if (_newSolid !== ppDrag.startSolid) {
         _lastNewSolid = _newSolid; // mouseup時参照用に保存
         setSolidsDirect(solidsRef.current.map(s => s.id === ppDrag.solidId ? _newSolid : s));
-        // ドラッグ中もbuildingsをリアルタイム同期（断面図・側面図・矢視図に即反映）
-        const _allZ = _newSolid.faces.flatMap(f => f.vertices.map(v => v.z));
-        if (_allZ.length > 0) {
-          const _zTop = Math.max(..._allZ), _zBot = Math.min(..._allZ);
-          // 【2026-09-22】高さだけでなく**底面の形（points）も書き戻す**。
-          //   側面の押し引きは x/y しか変えないので、z だけ書き戻していると
-          //   mouseup 後の同期が元の points から作り直して押し引きが消えていた。
-          //   柱状でない形（底面が分かれた等）は points で表せないので null＝書き戻さない
-          const _newPts = _solidBottomOutline(_newSolid, _zBot, _zTop);
-          setBuildings(prev => prev.map(bld => {
-            if (bld.id !== ppDrag.startSolid.buildingId) return bld;
-            return { ...bld, blocks: bld.blocks.map((blk, bi) => {
-              if (bi !== ppDrag.startSolid.blockIdx) return blk;
-              // 本当に変わったときだけ新しくする（変わっていないのに参照を変えると、
-              // 形は同じなのに同期・再生成・履歴が走る）
-              const _zSame = Math.abs((blk.zTop != null ? blk.zTop : NEW_BLD_H_M) - _zTop) < 1e-6
-                          && Math.abs((blk.zBottom || 0) - _zBot) < 1e-6;
-              const _pSame = !_newPts || _bldPtsSame(blk.points, _newPts);
-              if (_zSame && _pSame) return blk;
-              return { ...blk, zTop: _zTop, zBottom: _zBot, ...(_newPts && !_pSame ? { points: _newPts } : {}) };
-            }) };
-          }));
-        }
+        // ドラッグ中もbuildingsをリアルタイム同期（断面図・側面図・矢視図に即反映）。設定窓と同じ関数
+        _押し引きを建屋へ書き戻す(ppDrag.startSolid, _newSolid);
       }
     };
     const onUp = () => {
+      // 設定窓が開いているときは離しても確定しない（形は下見のまま。確定は OK・戻すのはキャンセル）
+      if (ppDrag.窓) { ppDragRef.current = null; setPPDrag(null); return; }
       if (ppDrag.csg) {
         // 離したときだけ形にする（押した量が形そのものになる）。確定は唯一の関数を通す
         const _d = typeof _lastNewSolid === 'number' ? _lastNewSolid : 0;
@@ -21619,9 +21781,13 @@ window.App = function App() {
           {cab3dArrow && (() => {
             // ppDrag中は現在のsolidsからfaceの重心をリアルタイム計算（矢印追従）
             let cx = cab3dArrow.cx, cy = cab3dArrow.cy, cz = cab3dArrow.cz;
-            if (ppDrag) {
-              const _ls = solids.find(s => s.id === ppDrag.solidId);
-              const _lf = _ls && _ls.faces.find(f => f.id === ppDrag.faceId);
+            // 【プレス/プルの設定窓・2026-12-02】距離を打ったときも矢印が面について行く（ドラッグ中と同じ）
+            const _窓の面 = (ppSess && ppSess.種 === 'bld' && ppSess.solidId === cab3dArrow.solidId
+              && ppSess.faceId === cab3dArrow.faceId) ? ppSess : null;
+            const _追う = ppDrag || _窓の面;
+            if (_追う) {
+              const _ls = solids.find(s => s.id === _追う.solidId);
+              const _lf = _ls && _ls.faces.find(f => f.id === _追う.faceId);
               if (_lf && _lf.vertices.length > 0) {
                 const _lv = _lf.vertices;
                 cx = _lv.reduce((s, v) => s + v.x, 0) / _lv.length;
@@ -21632,6 +21798,14 @@ window.App = function App() {
             // 【下書きがあれば矢印はその中心へ】位置は複製せず、選択面＋下書きから毎回導く
             const _skA = _csgActiveSketch();
             if (_skA && _skA.contour) { cx = _skA.centerG.x; cy = _skA.centerG.y; cz = _skA.centerG.z; }
+            // 立体（ボディ）は確定まで形を作り直さないので、矢印の根元を距離ぶん面の向きへずらす
+            //   （n は x,y がグリッド・z がメートルで揃った向き。押し出す箱の下見と同じ約束）
+            if (ppSess && ppSess.種 === 'body' && cab3dArrow.csg && ppSess.solidId === cab3dArrow.solidId
+                && ppSess.faceId === cab3dArrow.faceId && ppSess.距離m) {
+              const _m1 = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+              cx += cab3dArrow.nx * ppSess.距離m / _m1; cy += cab3dArrow.ny * ppSess.距離m / _m1;
+              cz += cab3dArrow.nz * ppSess.距離m;
+            }
             const { nx, ny, nz, color } = cab3dArrow;
             // 立体の頂点 z はメートル・proj はグリッドpxで受ける（2026-09-22）
             const base = proj(cx, cy, _bldZPx(cz));
@@ -21662,6 +21836,9 @@ window.App = function App() {
                     const _t = proj(cx + nx, cy + ny, _bldZPx(cz + nz * _mpp));
                     const _dux = _t.x - _b.x, _duy = _t.y - _b.y;
                     const _len2 = _dux * _dux + _duy * _duy;
+                    // プレス/プルの設定窓が開いていれば、引いた量はその窓の距離になる（掴んだ時の距離から足す）
+                    const _ss = ppSessRef.current;
+                    const _窓 = !!(_ss && _ss.solidId === cab3dArrow.solidId && _ss.faceId === cab3dArrow.faceId);
                     const _pd = {
                       csg: _csg,
                       faceId: cab3dArrow.faceId,
@@ -21670,6 +21847,7 @@ window.App = function App() {
                       startClientY: e.clientY,
                       startSolid: _solid,
                       dux: _dux, duy: _duy, len2: _len2,
+                      窓: _窓, d0: _窓 ? (_ss.距離m || 0) : 0,
                     };
                     ppDragRef.current = _pd;
                     setPPDrag(_pd);
