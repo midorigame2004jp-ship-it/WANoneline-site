@@ -949,7 +949,15 @@ const SETTING_DEFS = [
   //   そのときは地面ごと上下させて合わせる。＋で地面が上がる（建屋が相対的に沈む）。
   { id: 'terrainLift', label: '地面の上下 [m]', 既定: 0, min: -50, max: 50, step: 1,
     note: '建屋の足元と地面が合わないときに、地面ごと上下させる（すぐ効く）' },
+  // 【長さの単位・2026-12-02 ユーザー要望「ｍ単位だがｍｍ単位も選べるようにしてほしい。あとｃｍも」】
+  //   押し出し・回転などの設定窓と、矢印の横の数値の箱に効く。記録はいつもメートル（換算は表示と入力だけ）。
+  //   設定窓の欄の単位からも同じ値を変えられる（書き手は setUiSetting 1つ）。表は 長さの単位ら（下）
+  { id: 'lengthUnit', label: '長さの単位（設定窓）', 既定: 0, min: 0, max: 2, step: 1,
+    選: [{ v: 0, label: 'm' }, { v: 1, label: 'cm' }, { v: 2, label: 'mm' }],
+    note: '押し出し・回転などの設定窓と、矢印の横の数値の箱で使う単位（すぐ効く）' },
 ];
+// 長さの単位の表（設定 lengthUnit の値の順）。倍＝メートルに掛ける数、桁＝表示の小数の桁
+const 長さの単位ら = [{ 名: 'm', 倍: 1, 桁: 3 }, { 名: 'cm', 倍: 100, 桁: 1 }, { 名: 'mm', 倍: 1000, 桁: 0 }];
 const SETTINGS_KEY = 'wanol_layout_ui_v1';
 if (typeof window !== 'undefined') window.__SETTING_DEFS = SETTING_DEFS;
 
@@ -3718,13 +3726,22 @@ window.App = function App() {
   //   らせんの「上がり」は同じ state を別の範囲で使うので、この規則を通さない（従来どおり）。
   //   【陽性対照】window.__EXTRUDE_BOTH_SIDES = false で従来（[0.1, 200]）。
   const _両側に引き抜くか = () => !(typeof window !== 'undefined' && window.__EXTRUDE_BOTH_SIDES === false);
-  const 引き抜く高さに丸める = (v, 前) => {
-    const r = Math.round(v * 10) / 10;
-    if (!_両側に引き抜くか() || sweepMode === 'helix') return Math.max(0.1, Math.min(200, r));
+  //   【刻み・2026-12-02 段U-3】打ち込んだ値は 1mm 刻み（設定窓で mm・cm を選べるため）。
+  //     引っぱって決めるときは従来どおり 0.1m 刻み（第3引数を渡さない）。いちばん薄くて刻み1つ分
+  const 引き抜く高さに丸める = (v, 前, 刻み) => {
+    const k = (刻み > 0) ? 刻み : 0.1;
+    const r = +(Math.round(v / k) * k).toFixed(6);
+    if (!_両側に引き抜くか() || sweepMode === 'helix') return Math.max(k, Math.min(200, r));
     let x = Math.max(-200, Math.min(200, r));
-    if (Math.abs(x) < 0.1) x = 0.1 * ((x !== 0 ? x : (前 || 0)) < 0 ? -1 : 1);
+    if (Math.abs(x) < k) x = k * ((x !== 0 ? x : (前 || 0)) < 0 ? -1 : 1);
     return x;
   };
+  // ════ 長さの単位（設定窓・矢印の横の数値の箱・矢印の横の文字）・2026-12-02 ════
+  //   記録はメートルのまま。換算はこの3つだけ（表示する値・打った値をメートルへ・単位つきの文字）
+  const 長さの単位 = () => 長さの単位ら[uiSettingValue(uiSettings, 'lengthUnit')] || 長さの単位ら[0];
+  const 表示の長さ = (m) => { const u = 長さの単位(); return +(Number(m || 0) * u.倍).toFixed(u.桁); };
+  const 長さの文字 = (m) => 表示の長さ(m) + u名();
+  const u名 = () => 長さの単位().名;
   // ════ 設定の欄（値と書き手）・段U-3・2026-12-02 ════
   //   設定窓の欄・古い行の数値欄・矢印の横の数値の箱が**同じ書き手**を呼ぶ（書き手1つ）。
   //   丸め・範囲はここだけに書く。打った文字が数として読めないときは何もしない（途中の形・空欄）。
@@ -3734,7 +3751,17 @@ window.App = function App() {
   const 範囲に = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
   const 設定の欄を作る = () => {
     const 回す軸 = revolveAxis || {};
-    const 数 = (値, 書く, o) => Object.assign({ 種: '数', 値, 打つ: (s) => 数で打つ(s, 書く) }, o);
+    // 打つ＝設定窓・矢印の横の数値の箱から（選んでいる単位で打つ）／打つm＝古い行の数値欄から（いつもメートル）
+    const 数 = (値, 書く, o) => Object.assign({ 種: '数', 値, 打つ: (s) => 数で打つ(s, 書く),
+      打つm: (s) => 数で打つ(s, 書く) }, o);
+    // 長さの欄：表示・打つは選んでいる単位、書き手（丸め・範囲）はメートルのまま1つ。単位はその場で選べる
+    const 単位の選択 = { 値: uiSettingValue(uiSettings, 'lengthUnit'),
+      選択肢: 長さの単位ら.map((u, i) => ({ 鍵: i, 名: u.名 })),
+      選ぶ: (i) => setUiSetting('lengthUnit', Number(i)) };
+    const 長さ = (m, 書く, o) => { const u = 長さの単位();
+      return Object.assign({ 種: '数', 値: 表示の長さ(m), 打つ: (s) => 数で打つ(s, (x) => 書く(x / u.倍)),
+        打つm: (s) => 数で打つ(s, 書く), 単位: u.名, 単位の選択,
+        刻み: o.刻みm * u.倍, 最小: o.最小m * u.倍, 最大: o.最大m * u.倍 }, o); };
     const 選択 = (値, 選択肢, 選ぶ, o) => Object.assign({ 種: '選ぶ', 値, 選択肢, 選ぶ }, o);
     const 段2 = { 可: false, 段: '段2', 理由: '建屋との結合・切り取りは段2で入ります' };
     return {
@@ -3759,9 +3786,9 @@ window.App = function App() {
         文: (sweepWay || []).length >= 2 ? (sweepWay.length + '点の通り（図をクリックで点を足す）')
           : '図をクリックして通りの点を置いてください（2点から形になります）' },
       // ── 数の欄 ──
-      distance: 数(sweepRiseM, (x) => setSweepRiseM(引き抜く高さに丸める(x, sweepRiseM)),
-        { 単位: 'm', 刻み: 0.5, 最小: _両側に引き抜くか() ? -200 : 0.1, 最大: 200,
-          説明: '面に垂直に何m伸ばすか。マイナスにすると反対側へ伸びます' }),
+      distance: 長さ(sweepRiseM, (x) => setSweepRiseM(引き抜く高さに丸める(x, sweepRiseM, 0.001)),
+        { 刻みm: 0.5, 最小m: _両側に引き抜くか() ? -200 : 0.001, 最大m: 200,
+          説明: '面に垂直にどれだけ伸ばすか。マイナスにすると反対側へ伸びます' }),
       taper: 数(sweepR1, (x) => setSweepR1(範囲に(x, 0.01, 10)),
         { 単位: '倍', 刻み: 0.1, 最小: 0.01, 最大: 10, 説明: '先の太さが元の何倍か。1 でまっすぐ、0.1 で尖る' }),
       twist: 数(sweepTwistDeg, (x) => setSweepTwistDeg(範囲に(x, -3600, 3600)),
@@ -3770,12 +3797,12 @@ window.App = function App() {
         { 単位: '°', 刻み: 15, 最小: 5, 最大: 360, 隠す: sweepRevDeg >= 360, 説明: '回す角度（360 で一周）' }),
       turn: 数(sweepTurnDeg, (x) => setSweepTurnDeg(範囲に(x, -3600, 3600)),
         { 単位: '°', 刻み: 90, 最小: -3600, 最大: 3600, 説明: '360 で1回転。720 なら2回転' }),
-      rise: 数(sweepRiseM, (x) => setSweepRiseM(範囲に(x, -100, 200)),
-        { 単位: 'm', 刻み: 0.5, 最小: -100, 最大: 200, 説明: '回りきったときに何m上がるか' }),
-      bulge: 数(sweepBulgeM, (x) => setSweepBulgeM(範囲に(x, -200, 200)),
-        { 単位: 'm', 刻み: 0.5, 最小: -200, 最大: 200, 説明: '点を2つだけ置いたときに効きます。0 以外でその区間が円弧になります' }),
-      nextZ: 数(sweepNextZ, (x) => setSweepNextZ(範囲に(x, -50, 200)),
-        { 単位: 'm', 刻み: 0.5, 最小: -50, 最大: 200, 説明: 'これから打つ点の高さ（下端からの差）' }),
+      rise: 長さ(sweepRiseM, (x) => setSweepRiseM(範囲に(x, -100, 200)),
+        { 刻みm: 0.5, 最小m: -100, 最大m: 200, 説明: '回りきったときにどれだけ上がるか' }),
+      bulge: 長さ(sweepBulgeM, (x) => setSweepBulgeM(範囲に(x, -200, 200)),
+        { 刻みm: 0.5, 最小m: -200, 最大m: 200, 説明: '点を2つだけ置いたときに効きます。0 以外でその区間が円弧になります' }),
+      nextZ: 長さ(sweepNextZ, (x) => setSweepNextZ(範囲に(x, -50, 200)),
+        { 刻みm: 0.5, 最小m: -50, 最大m: 200, 説明: 'これから打つ点の高さ（下端からの差）' }),
       roll: 数(sweepRollDeg, (x) => setSweepRollDeg(範囲に(Math.round(x), -180, 180)),
         { 単位: '°', 刻み: 1, 最小: -180, 最大: 180, 説明: '描いた面の向きから、道のまわりに何度回して置くか' }),
       // ── 選ぶ欄 ──
@@ -3839,8 +3866,10 @@ window.App = function App() {
     try { t.setSelectionRange(n, n); } catch (_) {} };
   const 小窓の型 = {
     hint:    { 枠: '#B45309', 字: '#92400E', 中身: (sn) => sn.文 },
-    extrude: { 枠: '#2563EB', 字: '#1D4ED8', 単位: 'm', 刻み: 0.5,
-               値: () => (sweepRiseM || 3), 見せ方: () => (sweepRiseM || 3).toFixed(1) + 'm' },
+    // 【長さの単位・2026-12-02】設定窓の〔距離〕と同じ単位で出す・打つ（打った値は 掴んだ数値を決める → 設定の欄）
+    extrude: { 枠: '#2563EB', 字: '#1D4ED8', get 単位() { return u名(); },
+               get 刻み() { return 0.5 * 長さの単位().倍; },
+               値: () => 表示の長さ(sweepRiseM || 3), 見せ方: () => 長さの文字(sweepRiseM || 3) },
     revolve: { 枠: '#DC2626', 字: '#B91C1C', 単位: '°', 刻み: 15,
                値: () => (sweepRevDeg || 360), 見せ方: () => (sweepRevDeg || 360) + '°' },
     length:  { 枠: '#7C3AED', 字: '#6D28D9', 中身: (sn) => {
@@ -16341,12 +16370,12 @@ window.App = function App() {
               {sweepMode === 'path' && <>
                 曲がり
                 <NumInput type="number" data-bld-sweep-bulge value={sweepBulgeM} min={-200} max={200} step={0.5}
-                  onChange={(e) => 設定の欄を作る().bulge.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().bulge.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="点を2つだけ置いたときに効きます。0 以外にするとその区間が円弧になります（配管のエルボ・曲がった廊下）" />m
                 <span style={{ color: '#1D4ED8', fontWeight: 700 }}>次の点の高さ</span>
                 <NumInput type="number" data-bld-sweep-nextz value={sweepNextZ} min={-50} max={200} step={0.5}
-                  onChange={(e) => 設定の欄を作る().nextZ.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().nextZ.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="これから打つ点の高さ（下端からの差・m）。点ごとに記録されるので、打つ前に変えると上下にうねる通りが引けます" />m
               </>}
@@ -16363,43 +16392,43 @@ window.App = function App() {
                   {revolveDir < 0 ? '↻ 逆回り' : '↺ 正回り'}</button>
                 回す角度
                 <NumInput type="number" data-bld-sweep-revdeg value={sweepRevDeg} min={5} max={360} step={15}
-                  onChange={(e) => 設定の欄を作る().angle.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().angle.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 48, fontSize: 9, padding: '1px 2px' }}
                   title="360 で一周。180 なら半分だけ（切った見せ方・樋）" />°
               </>}
               {sweepMode === 'twist' && <>
                 ひねり
                 <NumInput type="number" data-bld-sweep-twist value={sweepTwistDeg} min={-3600} max={3600} step={90}
-                  onChange={(e) => 設定の欄を作る().twist.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().twist.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 48, fontSize: 9, padding: '1px 2px' }}
                   title="引き抜きながら断面を何度ひねるか。0 でただの押し出し、1080 で3回ねじれる（ドリルの刃）" />°
                 高さ
                 <NumInput type="number" data-bld-sweep-rise value={sweepRiseM}
                   min={_両側に引き抜くか() ? -200 : 0.1} max={200} step={0.5}
-                  onChange={(e) => 設定の欄を作る().distance.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().distance.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title={'①作業平面に垂直へ何m伸ばすか（上から描けば真上へ）。'
                     + (_両側に引き抜くか() ? 'マイナスにすると面の反対側へ伸びます' : '')} />m
                 先の太さ
                 <NumInput type="number" data-bld-sweep-r1 value={sweepR1} min={0.01} max={10} step={0.1}
-                  onChange={(e) => 設定の欄を作る().taper.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().taper.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="上の端の太さが下の何倍か。1 でまっすぐ、0.1 でドリルのように尖る" />倍
               </>}
               {sweepMode === 'helix' && <>
                 回る角度
                 <NumInput type="number" data-bld-sweep-turn value={sweepTurnDeg} min={-3600} max={3600} step={90}
-                  onChange={(e) => 設定の欄を作る().turn.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().turn.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 48, fontSize: 9, padding: '1px 2px' }}
                   title="360 で1回転。720 なら2回転" />°
                 上がり
                 <NumInput type="number" data-bld-sweep-rise value={sweepRiseM} min={-100} max={200} step={0.5}
-                  onChange={(e) => 設定の欄を作る().rise.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().rise.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="回りきったときに何m上がるか" />m
                 先の太さ
                 <NumInput type="number" data-bld-sweep-r1 value={sweepR1} min={0.01} max={10} step={0.1}
-                  onChange={(e) => 設定の欄を作る().taper.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().taper.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="終わりの太さが始めの何倍か。1 で一定、0.1 でドリルの先のようにすぼまる" />倍
               </>}
@@ -16440,7 +16469,7 @@ window.App = function App() {
                 <span style={{ fontSize: 9, color: '#475569' }}>断面の向き</span>
                 <NumInput type="number" data-bld-sweep-roll value={sweepRollDeg}
                   min={-180} max={180} step={1}
-                  onChange={(e) => 設定の欄を作る().roll.打つ(e.target.value)}
+                  onChange={(e) => 設定の欄を作る().roll.打つm(e.target.value)}
                   onClick={(e) => e.stopPropagation()}
                   title="描いた面の向きから、道のまわりに何度回して置くか（1度きざみ）"
                   style={{ width: 46, fontSize: 10, padding: '1px 2px' }} />
@@ -21584,7 +21613,7 @@ window.App = function App() {
                   onMouseDown={押す} />
                 <circle cx={base.x} cy={base.y} r={5} fill="#FFF" stroke="#2563EB" strokeWidth={2} />
                 <text x={tip.x + 12} y={tip.y - 6} fill="#2563EB" fontSize={13} fontWeight={700}
-                  pointerEvents="none">{(sweepRiseM || 3).toFixed(1) + 'm'}</text>
+                  pointerEvents="none">{長さの文字(sweepRiseM || 3)}</text>
               </svg>);
           })()}
           {cab3dArrow && (() => {

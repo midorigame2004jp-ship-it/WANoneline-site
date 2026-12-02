@@ -84,7 +84,14 @@ function FusionCommandDialog({ c }) {
           step: f.刻み, min: f.最小, max: f.最大, title: f.説明 || '',
           onChange: (e) => f.打つ(e.target.value), onKeyDown: 欄のキー,
           style: { width: 76, fontSize: 12, padding: '2px 4px', border: '1px solid #CBD5E1', borderRadius: 3 } })}
-        <span style={{ fontSize: 11, color: '#64748B' }}>{f.単位 || ''}</span>
+        {f.単位の選択
+          // 長さの欄は単位をその場で選べる（m・cm・mm）。どの長さの欄で選んでも同じ設定が変わる（歯車の設定と同じ値）
+          ? (<select data-fusion-unit={k} value={f.単位の選択.値} title="長さの単位（歯車の設定と同じ）"
+              onChange={(e) => f.単位の選択.選ぶ(e.target.value)} onKeyDown={欄のキー}
+              style={{ fontSize: 11, padding: '1px 2px', border: '1px solid #CBD5E1', borderRadius: 3, color: '#334155' }}>
+              {f.単位の選択.選択肢.map(o => <option key={o.鍵} value={o.鍵}>{o.名}</option>)}
+            </select>)
+          : <span style={{ fontSize: 11, color: '#64748B' }}>{f.単位 || ''}</span>}
       </span>);
     } else if (f.種 === '選ぶ') {
       中身 = (<select data-fusion-field={k} value={f.値} title={f.説明 || ''}
