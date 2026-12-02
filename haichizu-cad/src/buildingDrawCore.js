@@ -91,6 +91,27 @@ const BC_WORDS = {
     'sk.fix': '固定', 'sk.measure': '計測',
     'sketch.finish': '✓ スケッチを終了',
   },
+  // ── 設定窓（押し出し・回転などを押すと右に出る窓・段U-3・2026-12-02）──
+  //   欄の名前（Fusion 360 の並び）。並び・どの欄を出すかの正は src/fusionCommandDialog.jsx の台帳 FUSION_DIALOGS、
+  //   欄の値と書き手の正は App の 設定の欄（古い行の数値欄・矢印の横の数値の箱も同じ書き手を呼ぶ）
+  設定: {
+    profile: 'プロファイル', start: '開始', direction: '方向', extent: '範囲', distance: '距離',
+    taper: '先の太さ', twist: 'ひねり', operation: '操作', axis: '軸', type: '種類', angle: '角度',
+    turnDir: '回る向き', path: '経路', orient: '向き', roll: '断面の向き', anchor: '通りに合わせる',
+    bulge: '曲がり', nextZ: '次の点の高さ', turn: '回る角度', rise: '上がり',
+    ok: 'OK', cancel: 'キャンセル',
+  },
+  // 設定窓の選択肢の名前（〔操作〕〔方向〕〔範囲〕〔種類〕〔向き〕〔回る向き〕）
+  設定の選択肢: {
+    'operation.newBld': '新規建屋', 'operation.newBody': '新規ボディ', 'operation.join': '結合',
+    'operation.cut': '切り取り', 'operation.intersect': '交差',
+    'direction.one': '片側', 'direction.sym': '対称', 'direction.two': '2方向',
+    'extent.dist': '距離', 'extent.to': 'オブジェクトまで',
+    'start.plane': 'プロファイル平面', 'start.offset': 'オフセット',
+    'type.angle': '角度', 'type.full': '全周',
+    'orient.upright': '経路に垂直', 'orient.flat': '経路に平行',
+    'turnDir.ccw': '正回り', 'turnDir.cw': '逆回り',
+  },
 };
 // ── 3次元図の面の見た目（2026-10-18）──
 // 【なぜ1か所に置くか】CSG立体にだけ『光の当たり方で陰影を付ける』『継ぎ目に線を引かない』

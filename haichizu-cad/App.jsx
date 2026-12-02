@@ -1242,6 +1242,11 @@ window.App = function App() {
   const bldTimerRef = useRef(null);
   const bldIsUndoRedoRef = useRef(false);
   const bldMouseUpRef = useRef(null);   // mouseupリスナー解除用
+  // 【コマンド（設定窓）の1段・段U-3・2026-12-02】{ 前: 開いた時点の控え, 変わった }。
+  //   開いている間の変化は積まず、閉じたときに「開いた時点と違えば」1段だけ積む。
+  //   キャンセルは作った形を消すので開いた時点と同じになり、何も積まれない（やり直しの山も消さない）
+  const bldCmdRef = useRef(null);
+  const _設定窓をキャンセルRef = useRef(null);   // 開いている間の Ctrl+Z はキャンセルにする
   const buildingsRef = useRef(buildings);
   buildingsRef.current = buildings;
 
@@ -1291,6 +1296,9 @@ window.App = function App() {
       return;
     }
     if (prev.bld === buildings && prev.bodies === bodies && prev.areas === groundAreas) return;
+    // 【設定窓が開いている間は積まない・段U-3】下見の作り直しのたびに1段ずつ積むと、
+    //   OK の後に Ctrl+Z を何回も押さないと消えない。OK で閉じたときに1段だけ積む（コマンドを閉じる）
+    if (bldCmdRef.current) { bldCmdRef.current.変わった = true; return; }
     // バースト最初の変更: 変更前の状態を保存（solids・立体も含む → undoで完全復元）
     if (bldSnapRef.current === null) {
       bldSnapRef.current = _makeEntry(prev.bld, solidsRef.current, prev.bodies, prev.areas);
@@ -1309,7 +1317,33 @@ window.App = function App() {
     bldRedoRef.current = [];
   }, [buildings, bodies, groundAreas, bldCommitSnap]);
 
+  // ── コマンド（設定窓）の1段・段U-3 ──
+  //   開いた瞬間に控えを撮り、閉じたときに「開いた時点と違えば」その控えを1段だけ積む。
+  //   判定は記録（建屋・立体・地面に塗る面）の中身で比べる（キャンセルで作った形を消せば同じ＝積まない）。
+  //   【陽性対照】window.__CMD_ONE_STEP = false で従来（下見の作り直しのたびに積む）
+  const _コマンドは1段か = () => !(typeof window !== 'undefined' && window.__CMD_ONE_STEP === false);
+  const _記録の中身 = (bld, bodies2, areas2) => JSON.stringify([bld || [], bodies2 || [], areas2 || []]);
+  const コマンドを始める = useCallback(() => {
+    if (!_コマンドは1段か()) return;
+    bldCommitSnap();   // 開く前の変化は先に1段にしておく
+    bldCmdRef.current = {
+      前: _makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current),
+      中身: _記録の中身(buildingsRef.current, bodiesRef.current, groundAreasRef.current),
+      変わった: false,
+    };
+  }, [bldCommitSnap]);
+  const コマンドを閉じる = useCallback(() => {
+    const s = bldCmdRef.current; bldCmdRef.current = null;
+    if (!s || !s.変わった) return;
+    if (_記録の中身(buildingsRef.current, bodiesRef.current, groundAreasRef.current) === s.中身) return;
+    bldUndoRef.current.push(s.前);
+    if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
+    bldRedoRef.current = [];
+    _undoLog('COMMAND', {});
+  }, []);
   const bldUndo = useCallback(() => {
+    // 設定窓が開いている間の Ctrl+Z はキャンセル（作った形を消して閉じる。帳簿は触らない）
+    if (bldCmdRef.current && _設定窓をキャンセルRef.current) { _設定窓をキャンセルRef.current(); return; }
     bldCommitSnap();
     if (bldUndoRef.current.length === 0) { _undoLog('UNDO_EMPTY', {}); return; }
     const raw = bldUndoRef.current.pop();
@@ -1334,6 +1368,7 @@ window.App = function App() {
   }, [bldCommitSnap]);
 
   const bldRedo = useCallback(() => {
+    if (bldCmdRef.current) return;   // 設定窓が開いている間はやり直さない（開いた時点の控えと食い違う）
     bldCommitSnap();
     if (bldRedoRef.current.length === 0) { _undoLog('REDO_EMPTY', {}); return; }
     const raw = bldRedoRef.current.pop();
@@ -1356,12 +1391,16 @@ window.App = function App() {
 
   // 削り出し等の操作前にundo snapshotを明示的に保存する関数（solids・立体つき）
   const bldPushUndo = useCallback(() => {
+    if (bldCmdRef.current) return;   // 設定窓が開いている間は閉じるときの1段にまとめる
     bldCommitSnap();
     bldUndoRef.current.push(_makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current));
     if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
     bldRedoRef.current = [];
     _undoLog('PUSH_CARVE', {});
   }, [bldCommitSnap]);
+  // 検査の観測口（製品は読まない）：取り消し・やり直しの段の数と、設定窓の1段が開いているか（段U-3）
+  if (typeof window !== 'undefined') window.__bldUndoForCheck = () => ({
+    取り消し: bldUndoRef.current.length, やり直し: bldRedoRef.current.length, 開いている: !!bldCmdRef.current });
 
   // ===== 階（建物内部 Phase A・buildingCore.js）=====
   // 階のCRUDは全て setBuildings 経由 → 上のuseEffectの自動スナップショットにより
@@ -3498,6 +3537,8 @@ window.App = function App() {
       if (!立体にできるか()) return;
       if (typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target)) return;
       e.preventDefault();
+      // 設定窓が開いていれば OK と同じ（段U-3）。開いていなければ従来の〔✓ 終える〕
+      if (設定窓を出すか()) { 設定窓のOK(); return; }
       作図をやめる(false);   // 作った形は残す
     };
     window.addEventListener('keydown', onKey);
@@ -3539,6 +3580,56 @@ window.App = function App() {
   }, [bldEditMode, bldDrawMode, sweepProfile, sketchDone, polyPoints, bldDrawView, 作業平面,
       sweepMode, sweepBaseM, sweepRiseM, sweepTwistDeg, sweepR1, sweepRevDeg, revolveDir,
       sweepTurnDeg, sweepUpright, revolveAxis, sweepWay, sweepBulgeM]);
+
+  // ════ 設定窓（押し出し・回転・スイープ・らせん）・段U-3・2026-12-02 ════
+  //   出す条件は述語1つ（窓の描画・取り消しの1段・Esc が同じこれを読む）。
+  //   スケッチの閉じた輪郭（図に描く）に操作を選んだときだけ出す。決まった形の断面（断面の型を挿入）は
+  //   「動詞を先に選んでから図を押す」流れで、OK・キャンセルの意味がまだ決まっていないので古い行のまま。
+  //   【陽性対照】window.__FUSION_DIALOG = false で出さない（古い行の〔✓ 終える〕だけ＝従来）
+  const 設定窓を出すか = () => !(typeof window !== 'undefined'
+      && (window.__FUSION_DIALOG === false || window.__FUSION_TOOLBAR === false))
+    && bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw' && sketchDone && !!sweepMode;
+  // 終えられない理由（古い〔✓ 終える〕の説明と設定窓の OK が同じ文を読む）
+  const 終えられない理由 = () => 立体にできるか() ? ''
+    : (!sweepMode ? '③操作を選ぶと形ができます。できてから終えられます'
+      : (sweepMode === 'revolve' && !(revolveAxis && revolveAxis.b))
+      ? '回す軸を2点クリックしてください。形ができてから終えられます'
+      : (sweepMode === 'path' && !(sweepWay && sweepWay.length >= 2))
+      ? '通りの点を図で2つ以上クリックしてください。形ができてから終えられます'
+      : '形ができたら押せます');
+  // OK＝いまの形を残して作図の状態を抜ける（Fusion と同じ＝OK の後はソリッドのタブに戻る。
+  //   次を描くときは〔スケッチを作成〕から）。古い〔✓ 終える〕は作図の状態に残る（段U-5で外す）
+  const 設定窓のOK = () => {
+    if (!立体にできるか()) return;
+    作図をやめる(false);
+    setBldEditMode(false); setSelectedBld(null); setBldDraw(null);
+  };
+  // キャンセル＝作った形を消して窓を閉じる。スケッチ（閉じた輪郭）は残す（Fusion と同じ）。
+  //   作った建屋の番号も戻す（次に作る建屋の名前が1つ飛ばないように）
+  const 設定窓をキャンセル = () => {
+    const 旧 = _作った物Ref.current;
+    if (旧) {
+      setBuildings(prev => prev.filter(x => x.id !== 旧));
+      if (旧 === 'bld' + bldCounter.current) bldCounter.current--;
+      setSelectedBld(p => (p === 旧 ? null : p));
+    }
+    _作った物Ref.current = null; _作った印Ref.current = '';
+    setSweepMode(null); setRevolveAxis(null); setSweepWay([]); setSketchNum(null);
+  };
+  _設定窓をキャンセルRef.current = 設定窓をキャンセル;
+  const _設定窓が開いている = 設定窓を出すか();
+  const _設定窓が開いていたRef = useRef(false);
+  useEffect(() => {
+    const 前 = _設定窓が開いていたRef.current; _設定窓が開いていたRef.current = _設定窓が開いている;
+    if (!前 && _設定窓が開いている) コマンドを始める();
+    else if (前 && !_設定窓が開いている) コマンドを閉じる();
+  }, [_設定窓が開いている]);
+  // 設定窓に渡す状態と関数（src/fusionCommandDialog.jsx の c）
+  const 設定窓の入力 = () => ({
+    操作: sweepMode, 欄: 設定の欄を作る(),
+    OKの可否: 立体にできるか() ? { 可: true, 理由: '' } : { 可: false, 理由: 終えられない理由() },
+    OK: 設定窓のOK, キャンセル: 設定窓をキャンセル,
+  });
 
   // 【3次元図のハンドルを引っ張る・2026-10-06 ユーザー裁定】
   //   『引っ張る・回すの処理は3次元じゃないと操作できない』。数値を打つだけでは決められない。
@@ -3634,11 +3725,84 @@ window.App = function App() {
     if (Math.abs(x) < 0.1) x = 0.1 * ((x !== 0 ? x : (前 || 0)) < 0 ? -1 : 1);
     return x;
   };
+  // ════ 設定の欄（値と書き手）・段U-3・2026-12-02 ════
+  //   設定窓の欄・古い行の数値欄・矢印の横の数値の箱が**同じ書き手**を呼ぶ（書き手1つ）。
+  //   丸め・範囲はここだけに書く。打った文字が数として読めないときは何もしない（途中の形・空欄）。
+  //   【関数にしている理由】中で読む述語（面がそろったか・立体にできるか…）がこの宣言より後ろにある。
+  //     描画のとき・押したときに作るので、そのときには全部そろっている。
+  const 数で打つ = (s, 書く) => { const x = 数か(s, NaN); if (Number.isFinite(x)) 書く(x); };
+  const 範囲に = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const 設定の欄を作る = () => {
+    const 回す軸 = revolveAxis || {};
+    const 数 = (値, 書く, o) => Object.assign({ 種: '数', 値, 打つ: (s) => 数で打つ(s, 書く) }, o);
+    const 選択 = (値, 選択肢, 選ぶ, o) => Object.assign({ 種: '選ぶ', 値, 選択肢, 選ぶ }, o);
+    const 段2 = { 可: false, 段: '段2', 理由: '建屋との結合・切り取りは段2で入ります' };
+    return {
+      // ── 状態の表示 ──
+      profile: { 種: '表示', 良い: 面がそろったか(),
+        文: 面がそろったか() ? '1つ選択（閉じた輪郭）' : '未選択：スケッチで輪郭を閉じてください' },
+      start: 選択('start.plane', [{ 鍵: 'start.plane' },
+        { 鍵: 'start.offset', 可: false, 段: 'U-4', 理由: 'オフセット平面（U-4）で入ります' }], () => {}),
+      direction: 選択('direction.one', [{ 鍵: 'direction.one' },
+        { 鍵: 'direction.sym', 可: false, 段: '後回し', 理由: '後回し。反対側へは距離をマイナスにします' },
+        { 鍵: 'direction.two', 可: false, 段: '後回し', 理由: '後回し' }], () => {}),
+      extent: 選択('extent.dist', [{ 鍵: 'extent.dist' },
+        { 鍵: 'extent.to', 可: false, 段: '後回し', 理由: '後回し' }], () => {}),
+      axis: (sweepMode === 'helix')
+        ? { 種: '表示', 良い: true, 文: '輪郭の中心を通る軸（自動）' }
+        : { 種: '表示', 良い: !!(回す軸.a && 回す軸.b),
+            文: !回す軸.a ? '図で軸の1点目をクリックしてください'
+              : !回す軸.b ? '軸の2点目をクリックしてください'
+              : '2点で決まりました' + (軸をまたぐか() ? '（輪郭の両側を通るので外側を作ります）' : ''),
+            ボタン: 回す軸.a ? { 名: '置き直す', 押す: () => setRevolveAxis(null) } : null },
+      path: { 種: '表示', 良い: (sweepWay || []).length >= 2,
+        文: (sweepWay || []).length >= 2 ? (sweepWay.length + '点の通り（図をクリックで点を足す）')
+          : '図をクリックして通りの点を置いてください（2点から形になります）' },
+      // ── 数の欄 ──
+      distance: 数(sweepRiseM, (x) => setSweepRiseM(引き抜く高さに丸める(x, sweepRiseM)),
+        { 単位: 'm', 刻み: 0.5, 最小: _両側に引き抜くか() ? -200 : 0.1, 最大: 200,
+          説明: '面に垂直に何m伸ばすか。マイナスにすると反対側へ伸びます' }),
+      taper: 数(sweepR1, (x) => setSweepR1(範囲に(x, 0.01, 10)),
+        { 単位: '倍', 刻み: 0.1, 最小: 0.01, 最大: 10, 説明: '先の太さが元の何倍か。1 でまっすぐ、0.1 で尖る' }),
+      twist: 数(sweepTwistDeg, (x) => setSweepTwistDeg(範囲に(x, -3600, 3600)),
+        { 単位: '°', 刻み: 90, 最小: -3600, 最大: 3600, 説明: '伸ばしながら断面を何度ひねるか（配置図だけの欄）' }),
+      angle: 数(sweepRevDeg, (x) => setSweepRevDeg(範囲に(Math.round(x), 5, 360)),
+        { 単位: '°', 刻み: 15, 最小: 5, 最大: 360, 隠す: sweepRevDeg >= 360, 説明: '回す角度（360 で一周）' }),
+      turn: 数(sweepTurnDeg, (x) => setSweepTurnDeg(範囲に(x, -3600, 3600)),
+        { 単位: '°', 刻み: 90, 最小: -3600, 最大: 3600, 説明: '360 で1回転。720 なら2回転' }),
+      rise: 数(sweepRiseM, (x) => setSweepRiseM(範囲に(x, -100, 200)),
+        { 単位: 'm', 刻み: 0.5, 最小: -100, 最大: 200, 説明: '回りきったときに何m上がるか' }),
+      bulge: 数(sweepBulgeM, (x) => setSweepBulgeM(範囲に(x, -200, 200)),
+        { 単位: 'm', 刻み: 0.5, 最小: -200, 最大: 200, 説明: '点を2つだけ置いたときに効きます。0 以外でその区間が円弧になります' }),
+      nextZ: 数(sweepNextZ, (x) => setSweepNextZ(範囲に(x, -50, 200)),
+        { 単位: 'm', 刻み: 0.5, 最小: -50, 最大: 200, 説明: 'これから打つ点の高さ（下端からの差）' }),
+      roll: 数(sweepRollDeg, (x) => setSweepRollDeg(範囲に(Math.round(x), -180, 180)),
+        { 単位: '°', 刻み: 1, 最小: -180, 最大: 180, 説明: '描いた面の向きから、道のまわりに何度回して置くか' }),
+      // ── 選ぶ欄 ──
+      type: 選択(sweepRevDeg >= 360 ? 'type.full' : 'type.angle',
+        [{ 鍵: 'type.angle' }, { 鍵: 'type.full' }],
+        (k) => { if (k === 'type.full') setSweepRevDeg(360);
+                 else if (sweepRevDeg >= 360) setSweepRevDeg(180); }),
+      turnDir: 選択(revolveDir < 0 ? 'turnDir.cw' : 'turnDir.ccw',
+        [{ 鍵: 'turnDir.ccw' }, { 鍵: 'turnDir.cw' }],
+        (k) => setRevolveDir(k === 'turnDir.cw' ? -1 : 1), { 説明: '回る向きを逆にします（形は同じで、回り始める側が変わります）' }),
+      orient: 選択(実効の断面の向き('path') === 'upright' ? 'orient.upright' : 'orient.flat',
+        [{ 鍵: 'orient.upright' }, { 鍵: 'orient.flat', 可: 断面の向きを選べるか('path'),
+          理由: '描いた輪郭はいつも経路に垂直に立てます（寝かせると厚みが0に潰れるため）' }],
+        (k) => { if (断面の向きを選べるか('path')) setSweepUpright(k === 'orient.upright'); }),
+      anchor: 選択(sweepAnchor,
+        ((typeof BC_ANCHORS !== 'undefined' && BC_ANCHORS) || [['bottom', '下の中央']]).map(([k, 名]) => ({ 鍵: k, 名 })),
+        (k) => setSweepAnchor(k || 'bottom'), { 説明: '断面のどこを通り（橙の線）に合わせるか' }),
+      operation: 選択('operation.newBld', [{ 鍵: 'operation.newBld' },
+        { 鍵: 'operation.newBody', 可: false, 段: '段2', 理由: '押し出し・回転などで作った形はいまは建屋になります' },
+        Object.assign({ 鍵: 'operation.join' }, 段2), Object.assign({ 鍵: 'operation.cut' }, 段2),
+        Object.assign({ 鍵: 'operation.intersect' }, 段2)], () => {}),
+    };
+  };
   const 掴んだ数値を決める = (v) => {
-    const x = parseFloat(v); if (!Number.isFinite(x)) return;
-    if (sketchNum && sketchNum.kind === 'revolve')
-      setSweepRevDeg(Math.max(5, Math.min(360, Math.round(x))));
-    else setSweepRiseM(引き抜く高さに丸める(x, sweepRiseM));
+    const 欄 = 設定の欄を作る();
+    if (sketchNum && sketchNum.kind === 'revolve') 欄.angle.打つ(v);
+    else 欄.distance.打つ(v);
   };
   // ════ 数値の小窓は型の表・段1-a・2026-11-21 advisor監査 ════
   //   旧は kind の三項演算子で色・中身を書き分けていた（hint / extrude / revolve）。
@@ -8819,6 +8983,7 @@ window.App = function App() {
         && e.target.closest(掴み口の列マウス)) return;
       if (e.target.closest && e.target.closest('[data-panel-detail-drag]')) return; // 制限UIパネルドラッグ中はカメラドラッグ抑制
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON' || e.target.tagName === 'LABEL' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return; // 配電盤制限UI操作はカメラドラッグ抑制
+      if (e.target.closest && e.target.closest('[data-fusion-dialog]')) return; // 設定窓の上ではカメラを動かさない（段U-3）
       if (cabSecMode && isRot) return; // 矢視図描画中はorbitのみ禁止、pan（左ボタン）は許可
       // 【作図中もカメラは回せる・2026-10-13 ユーザー裁定】
       //   「中央ボタンを押して回転できないのも悪い」「面を作る→視点を斜めにする→
@@ -9002,6 +9167,8 @@ window.App = function App() {
       }
     };
     const onWheel = (e) => {
+      // 設定窓の上のホイールは窓の中を送る（図を拡大しない・段U-3）
+      if (e.target && e.target.closest && e.target.closest('[data-fusion-dialog]')) return;
       e.preventDefault();
       // ダブルクリックアニメーション中断
       if (cab3dAnimCancelRef.current) { cab3dAnimCancelRef.current(); cab3dAnimCancelRef.current = null; }
@@ -15621,6 +15788,25 @@ window.App = function App() {
     // 確定したスケッチは消さない（操作を切り替えて試すのが Fusion の流れ）
     if (!sketchDone) { setPolyPoints([]); setPolyMousePos(null); }
   };
+  // 【新しいツールバーの押し出し・回転など・段U-3】閉じられる輪郭を描いている最中に押したら、
+  //   先に輪郭を閉じてから操作に入る（Fusion と同じ＝スケッチを終えて押し出しへ）。
+  //   古い 操作を選ぶ は面ができる前に押すと打った点を捨てる（決まった形の断面の流れ用）ので、ここで分ける。
+  //   図に描く流れで閉じた輪郭が無ければ押せない（押せるかの判定は ツールバーの入力 の 操作を選べるか）
+  const 操作を始める = (k) => {
+    if (!操作が押せるか(k).可) return;
+    if (sweepProfile === 'draw' && bldDrawMode === 'sweep' && !sketchDone) {
+      if (!輪郭は面か) return;
+      輪郭を完成させる();
+      setSweepMode(k); if (k === 'revolve') setRevolveAxis(null);
+      return;
+    }
+    操作を選ぶ(k);
+  };
+  const ツールバーで操作が押せるか = (k) => {
+    if (bldDrawMode === 'sweep' && sweepProfile === 'draw' && !sketchDone && !輪郭は面か)
+      return { 可: false, 理由: '閉じた輪郭がありません。スケッチで輪郭を描いて閉じてから押してください' };
+    return 操作が押せるか(k);
+  };
   // 断面の型（いまの〔②輪郭〕の選択欄）。選択欄と新しいツールバーの ▾ が同じ表を出す
   const 断面の型ら = [
     ['draw', '── 図に描く（自由な形）──'], ['rect', '矩形'], ['circle', '円（配管）'], ['hbeam', 'H形鋼'],
@@ -15673,7 +15859,7 @@ window.App = function App() {
     作図中: bldEditMode, 描き方: bldDrawMode, 操作: sweepMode, 面ができた: sketchDone,
     断面: sweepProfile, 道具: sketchSegTool, 選んだ建屋: selectedBld, 断面の型ら,
     平面を選んでいる: 面を選んでいる最中か(),
-    スケッチを始める, スケッチを終了, 操作を選ぶ, 操作を選べるか: 操作が押せるか,
+    スケッチを始める, スケッチを終了, 操作を選ぶ: 操作を始める, 操作を選べるか: ツールバーで操作が押せるか,
     描き方を選ぶ: (k) => 描き方を選ぶ(k),
     道具を選ぶ: (k) => {
       if (bldDrawMode !== 'sweep' || sweepProfile !== 'draw') { setSweepProfile('draw'); 輪郭を描き始める(); }
@@ -16095,10 +16281,7 @@ window.App = function App() {
                       作図をやめる(false); }}
                     title={立体にできるか()
                       ? 'いまの形を残して作図を終えます（Enter でも同じ）。次の面はまた図をクリック'
-                      : (!sweepMode ? '③操作を選ぶと形ができます。できてから終えられます'
-                        : (sweepMode === 'revolve' && !(revolveAxis && revolveAxis.b))
-                        ? '回す軸を2点クリックしてください。形ができてから終えられます'
-                        : '形ができたら押せます')}
+                      : 終えられない理由()}
                     style={{ border: '1px solid ' + (立体にできるか() ? '#86EFAC' : '#CBD5E1'),
                       borderRadius: 4, padding: '2px 10px',
                       cursor: 立体にできるか() ? 'pointer' : 'not-allowed',
@@ -16158,12 +16341,12 @@ window.App = function App() {
               {sweepMode === 'path' && <>
                 曲がり
                 <NumInput type="number" data-bld-sweep-bulge value={sweepBulgeM} min={-200} max={200} step={0.5}
-                  onChange={(e) => setSweepBulgeM(Math.max(-200, Math.min(200, +e.target.value || 0)))}
+                  onChange={(e) => 設定の欄を作る().bulge.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="点を2つだけ置いたときに効きます。0 以外にするとその区間が円弧になります（配管のエルボ・曲がった廊下）" />m
                 <span style={{ color: '#1D4ED8', fontWeight: 700 }}>次の点の高さ</span>
                 <NumInput type="number" data-bld-sweep-nextz value={sweepNextZ} min={-50} max={200} step={0.5}
-                  onChange={(e) => setSweepNextZ(Math.max(-50, Math.min(200, +e.target.value || 0)))}
+                  onChange={(e) => 設定の欄を作る().nextZ.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="これから打つ点の高さ（下端からの差・m）。点ごとに記録されるので、打つ前に変えると上下にうねる通りが引けます" />m
               </>}
@@ -16180,43 +16363,43 @@ window.App = function App() {
                   {revolveDir < 0 ? '↻ 逆回り' : '↺ 正回り'}</button>
                 回す角度
                 <NumInput type="number" data-bld-sweep-revdeg value={sweepRevDeg} min={5} max={360} step={15}
-                  onChange={(e) => setSweepRevDeg(Math.max(5, Math.min(360, +e.target.value || 360)))}
+                  onChange={(e) => 設定の欄を作る().angle.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 48, fontSize: 9, padding: '1px 2px' }}
                   title="360 で一周。180 なら半分だけ（切った見せ方・樋）" />°
               </>}
               {sweepMode === 'twist' && <>
                 ひねり
                 <NumInput type="number" data-bld-sweep-twist value={sweepTwistDeg} min={-3600} max={3600} step={90}
-                  onChange={(e) => setSweepTwistDeg(Math.max(-3600, Math.min(3600, +e.target.value || 0)))}
+                  onChange={(e) => 設定の欄を作る().twist.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 48, fontSize: 9, padding: '1px 2px' }}
                   title="引き抜きながら断面を何度ひねるか。0 でただの押し出し、1080 で3回ねじれる（ドリルの刃）" />°
                 高さ
                 <NumInput type="number" data-bld-sweep-rise value={sweepRiseM}
                   min={_両側に引き抜くか() ? -200 : 0.1} max={200} step={0.5}
-                  onChange={(e) => setSweepRiseM(引き抜く高さに丸める(+e.target.value || 4, sweepRiseM))}
+                  onChange={(e) => 設定の欄を作る().distance.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title={'①作業平面に垂直へ何m伸ばすか（上から描けば真上へ）。'
                     + (_両側に引き抜くか() ? 'マイナスにすると面の反対側へ伸びます' : '')} />m
                 先の太さ
                 <NumInput type="number" data-bld-sweep-r1 value={sweepR1} min={0.01} max={10} step={0.1}
-                  onChange={(e) => setSweepR1(Math.max(0.01, Math.min(10, +e.target.value || 1)))}
+                  onChange={(e) => 設定の欄を作る().taper.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="上の端の太さが下の何倍か。1 でまっすぐ、0.1 でドリルのように尖る" />倍
               </>}
               {sweepMode === 'helix' && <>
                 回る角度
                 <NumInput type="number" data-bld-sweep-turn value={sweepTurnDeg} min={-3600} max={3600} step={90}
-                  onChange={(e) => setSweepTurnDeg(Math.max(-3600, Math.min(3600, +e.target.value || 360)))}
+                  onChange={(e) => 設定の欄を作る().turn.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 48, fontSize: 9, padding: '1px 2px' }}
                   title="360 で1回転。720 なら2回転" />°
                 上がり
                 <NumInput type="number" data-bld-sweep-rise value={sweepRiseM} min={-100} max={200} step={0.5}
-                  onChange={(e) => setSweepRiseM(Math.max(-100, Math.min(200, +e.target.value || 0)))}
+                  onChange={(e) => 設定の欄を作る().rise.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="回りきったときに何m上がるか" />m
                 先の太さ
                 <NumInput type="number" data-bld-sweep-r1 value={sweepR1} min={0.01} max={10} step={0.1}
-                  onChange={(e) => setSweepR1(Math.max(0.01, Math.min(10, +e.target.value || 1)))}
+                  onChange={(e) => 設定の欄を作る().taper.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()} style={{ width: 44, fontSize: 9, padding: '1px 2px' }}
                   title="終わりの太さが始めの何倍か。1 で一定、0.1 でドリルの先のようにすぼまる" />倍
               </>}
@@ -16257,8 +16440,7 @@ window.App = function App() {
                 <span style={{ fontSize: 9, color: '#475569' }}>断面の向き</span>
                 <NumInput type="number" data-bld-sweep-roll value={sweepRollDeg}
                   min={-180} max={180} step={1}
-                  onChange={(e) => setSweepRollDeg(
-                    Math.max(-180, Math.min(180, Math.round(+e.target.value || 0))))}
+                  onChange={(e) => 設定の欄を作る().roll.打つ(e.target.value)}
                   onClick={(e) => e.stopPropagation()}
                   title="描いた面の向きから、道のまわりに何度回して置くか（1度きざみ）"
                   style={{ width: 46, fontSize: 10, padding: '1px 2px' }} />
@@ -19146,6 +19328,11 @@ window.App = function App() {
           })()}
           {/* 配電盤 Canvas（Z-buffer描画・zIndex37でSVGクリック判定層より下） */}
           <canvas ref={panelCanvasRef} style={{ position:'absolute', inset:0, width:'100%', height:'100%', zIndex:37, pointerEvents:'none' }} />
+          {/* 【設定窓・段U-3・2026-12-02】押し出し・回転・スイープ・らせんを選ぶと図の右上に出る。
+              欄の並びは台帳 FUSION_DIALOGS（src/fusionCommandDialog.jsx）、値と書き手は 設定の欄を作る。
+              出す条件は 設定窓を出すか 1つ（取り消しの1段も同じ述語で開閉を見る） */}
+          {_設定窓が開いている && typeof FusionCommandDialog === 'function'
+            && <FusionCommandDialog c={設定窓の入力()} />}
           {/* 地下視点: 薄い土色オーバーレイ */}
           {camEl < 0 && <div style={{ position: "absolute", inset: 0, zIndex: 1, background: "rgba(90,50,20,0.18)", pointerEvents: "none" }} />}
           {/* 地下視点バッジ（右上・小さめ） */}
