@@ -25,6 +25,39 @@ const _cpRgb2hsv = (r, g, b) => { r /= 255; g /= 255; b /= 255; const mx = Math.
 const _cpHsv2rgb = (h, s, v) => { const c = v * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = v - c;
   const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
   return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 }; };
+// ── 国土地理院の窓の道具の帯のボタン（2026-12-03・見た目は主／副／消すの3種類だけ）──
+//   属性をまとめて渡す {...} は使わない（変換後に補助関数が App.jsx と二重に出来て読み込みが止まる）
+function GsiTbBtn({ gsi, neu, v, o, disabled, onClick, style, compact, expanded, children }) {
+  const x = o || {};
+  if (!neu) return (
+    <button data-gsi-btn={gsi} title={x.title} disabled={disabled} onClick={onClick}
+      style={Object.assign({ background: x.old || 'rgba(100,116,139,0.9)', color: '#fff', border: 'none', borderRadius: 3,
+        padding: '3px 10px', cursor: 'pointer', fontSize: 12, fontFamily: 'sans-serif' }, style || {})}>{children}</button>);
+  return (
+    <button data-gsi-btn={gsi} className="gsi-tb-btn" data-v={v} data-mode={x.mode || undefined}
+      aria-pressed={x.pressed == null ? undefined : !!x.pressed} aria-expanded={expanded == null ? undefined : !!expanded}
+      aria-haspopup={expanded == null ? undefined : 'menu'} aria-label={compact ? x.title : undefined} data-compact={compact ? '1' : undefined}
+      title={x.title} disabled={disabled} onClick={onClick} style={style}>{children}</button>);
+}
+// 新しい帯は中に1段かませる（行の頭に来た区切り線を切り取るため左へずらす）。従来はそのまま
+function GsiTbRow({ neu, children }) { return neu ? <div className="gsi-tb-row">{children}</div> : <>{children}</>; }
+// 道具の帯のアイコン（14px・線の色は文字と同じ）
+function gsiTbIcon(name) {
+  const h = React.createElement;
+  const 枠 = (w, kids) => h('svg', { width: w, height: w, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6,
+    strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, style: { flex: 'none' } }, ...kids);
+  const 点 = (cx, cy, r) => h('circle', { cx, cy, r, fill: 'currentColor', stroke: 'none' });
+  if (name === 'range') return 枠(14, [h('rect', { x: 2.5, y: 2.5, width: 11, height: 11, rx: 1, strokeDasharray: '2.6 2' }), 点(2.5, 2.5, 1.3), 点(13.5, 13.5, 1.3)]);
+  if (name === 'ground') return 枠(14, [h('path', { d: 'M1.5 13.5 L6 6 L8.5 9.5 L10.5 7 L14.5 13.5 Z' })]);
+  if (name === 'building') return 枠(14, [h('rect', { x: 3, y: 2.5, width: 7, height: 11 }), h('path', { d: 'M10 6.5 h3 v7 h-3' }), h('path', { d: 'M5 5 h1 M7.5 5 h1 M5 7.5 h1 M7.5 7.5 h1 M5 10 h1 M7.5 10 h1' })]);
+  if (name === 'eye') return 枠(14, [h('path', { d: 'M1.5 8 C3.5 4.5 12.5 4.5 14.5 8 C12.5 11.5 3.5 11.5 1.5 8 Z' }), h('circle', { cx: 8, cy: 8, r: 2 })]);
+  if (name === 'eyeoff') return 枠(14, [h('path', { d: 'M1.5 8 C3.5 4.5 12.5 4.5 14.5 8 C12.5 11.5 3.5 11.5 1.5 8 Z', opacity: 0.55 }), h('path', { d: 'M2.5 13.5 L13.5 2.5' })]);
+  if (name === 'palette') return 枠(14, [h('path', { d: 'M8 1.8 C4.3 1.8 1.8 4.6 1.8 7.9 C1.8 11.4 4.6 14.2 7.6 14.2 C8.8 14.2 9.2 13.4 8.8 12.5 C8.3 11.4 9 10.4 10.2 10.4 H11.6 C13.2 10.4 14.2 9.3 14.2 7.8 C14.2 4.5 11.4 1.8 8 1.8 Z' }), 点(5, 7.5, 0.9), 点(7.5, 4.8, 0.9), 点(10.8, 6.3, 0.9)]);
+  if (name === 'trash') return 枠(14, [h('path', { d: 'M2.5 4.5 h11 M6 4.5 V3 h4 v1.5 M4 4.5 l0.7 9 h6.6 l0.7 -9' }), h('path', { d: 'M6.8 7 v4.5 M9.2 7 v4.5' })]);
+  if (name === 'caret') return 枠(10, [h('path', { d: 'M4 6 L8 10 L12 6' })]);
+  return null;
+}
+
 function ColorPickPop({ value, onChange, presets, defaultColor, anchor, onClose, keyName }) {
   const rgb0 = _cpHex2rgb(value) || { r: 168, g: 178, b: 189 };
   const [hsv, setHsv] = React.useState(() => _cpRgb2hsv(rgb0.r, rgb0.g, rgb0.b));
@@ -152,6 +185,17 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
   const [msgOpen, setMsgOpen] = React.useState(false);
   // 【取り込む建物の色・2026-12-02】「建物の色」で開く欄。色の表は App が持つ（取り込みで使う・このPCに残す）
   const [colorOpen, setColorOpen] = React.useState(false);
+  // 「消す ▾」の小メニュー（2026-12-03）。開いている間は、外を押す・Esc で閉じる
+  const [消す開, set消す開] = React.useState(false);
+  const 消すRef = React.useRef(null);
+  React.useEffect(() => {
+    if (!消す開) return undefined;
+    const 外 = (e) => { const el = 消すRef.current; if (el && !el.contains(e.target)) set消す開(false); };
+    const 鍵 = (e) => { if (e.key === 'Escape') set消す開(false); };
+    document.addEventListener('mousedown', 外, true);
+    window.addEventListener('keydown', 鍵, true);
+    return () => { document.removeEventListener('mousedown', 外, true); window.removeEventListener('keydown', 鍵, true); };
+  }, [消す開]);
   const [recolorAll, setRecolorAll] = React.useState(false);
   // 【決まった色からも選べる・2026-12-02 ユーザー指摘「16進数だけでなくこの8色も選べるべきではないか」】
   //   各色の「▾」で色見本（建物の色の8色＋その種類の既定の色）を出し、押すとその色にする。開いている種類を1つ持つ
@@ -981,58 +1025,140 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
     background: 色, color: '#fff', border: 'none', borderRadius: 3,
     padding: '3px 10px', cursor: 'pointer', fontSize: 12, fontFamily: 'sans-serif',
   });
+  // ══ 道具の帯（2026-12-03 ユーザー指摘「ボタン類がセンスがない。UIUXの観点でわかりやすく統一感があり操作しやすいものにしろ」）══
+  //   ・見た目は3種類だけ: 主（取り込む＝この窓でいちばん使う操作）／副（範囲・表示・色＝切り替え。押している間は青い枠）／消す（赤い文字だけ・押し間違えにくい）
+  //   ・働きで4つに分け、区切り線で並べる: 範囲 ｜ 取り込む ｜ 表示 ｜ 消す。ズームと場所は地図の左下へ（帯を1行に収める）
+  //   ・高さ・角の丸み・文字の大きさ・アイコンをそろえる。使えないときは消さずに薄くする（ボタンの位置が飛ばない）。どのボタンにも説明（title）
+  //   旗 window.__GSI_TOOLBAR_V2 = false で従来（色ごとのボタン）
+  const _新道具 = !(typeof window !== 'undefined' && window.__GSI_TOOLBAR_V2 === false);
+  const 印 = (name) => _新道具 ? gsiTbIcon(name) : null;
+  const 区切り = () => null;   // 区切り線は組の左の線（.gsi-tb-group::before）。折り返したとき行の頭の線は切り取られる
+  const 組 = (children) => _新道具 ? <div className="gsi-tb-group">{children}</div> : children;
+  const _道具の見た目 = _新道具 ? (
+    <style>{`
+      .gsi-tb{position:relative;z-index:6;padding:6px 8px;background:#1e293b;border-bottom:1px solid #334155;clip-path:inset(-100vh -100vw -100vh 0)}
+      .gsi-tb-row{display:flex;align-items:center;flex-wrap:wrap;row-gap:6px;margin-left:-16px}
+      .gsi-tb-group{position:relative;display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin-left:8px;padding-left:7px}
+      .gsi-tb-group::before{content:"";position:absolute;left:-1px;top:4px;bottom:4px;width:1px;background:#334155}
+      .gsi-tb-group.gsi-tb-right::before{display:none}
+      .gsi-tb-btn{height:26px;padding:0 9px;display:inline-flex;align-items:center;gap:6px;border-radius:6px;border:1px solid transparent;
+        font:500 12px/1 system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif;white-space:nowrap;cursor:pointer;
+        transition:background-color .12s,border-color .12s,color .12s;user-select:none}
+      .gsi-tb-btn[data-v=primary]{background:#2563eb;color:#fff}
+      .gsi-tb-btn[data-v=primary]:hover:not(:disabled){background:#1d4ed8}
+      .gsi-tb-btn[data-v=secondary]{background:#0f172a;border-color:#334155;color:#e2e8f0}
+      .gsi-tb-btn[data-v=secondary]:hover:not(:disabled){background:#273449;border-color:#475569}
+      .gsi-tb-btn[data-v=secondary][aria-pressed=true]{background:rgba(59,130,246,.18);border-color:#3b82f6;color:#bfdbfe}
+      .gsi-tb-btn[data-mode=picking]{background:rgba(245,158,11,.16);border-color:#f59e0b;color:#fde68a}
+      .gsi-tb-btn[data-v=danger]{background:#0f172a;border-color:rgba(239,68,68,.35);color:#fca5a5}
+      .gsi-tb-btn[data-v=danger]:hover:not(:disabled){background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.6)}
+      .gsi-tb-btn:disabled{opacity:.4;cursor:default}
+      .gsi-tb-btn:focus-visible{outline:2px solid #60a5fa;outline-offset:1px}
+      .gsi-tb-btn[data-v=danger][aria-expanded=true]{background:rgba(239,68,68,.14);border-color:rgba(239,68,68,.6)}
+      .gsi-tb-group.gsi-tb-right{margin-left:auto}
+      .gsi-tb-menu{position:relative}
+      .gsi-tb-pop{position:absolute;right:0;top:calc(100% + 4px);min-width:230px;padding:4px;display:flex;flex-direction:column;gap:2px;
+        background:#0f172a;border:1px solid #334155;border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.5);z-index:40}
+      .gsi-tb-item{display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 10px;border:none;border-radius:6px;background:transparent;
+        color:#fca5a5;text-align:left;cursor:pointer;font:500 12px/1.3 system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif}
+      .gsi-tb-item:hover:not(:disabled){background:rgba(239,68,68,.14)}
+      .gsi-tb-item:focus-visible{outline:2px solid #60a5fa;outline-offset:-2px}
+      .gsi-tb-item:disabled{opacity:.4;cursor:default}
+      .gsi-tb-item small{display:block;color:#94a3b8;font-weight:400;font-size:11px}
+      .gsi-tb{container-type:inline-size}
+      @container (max-width: 690px){ .gsi-tb-btn[data-compact] .gsi-tb-label{display:none} .gsi-tb-btn[data-compact]{padding:0 7px} }
+    `}</style>) : null;
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', background: '#0f172a', color: '#e2e8f0' }}>
       {/* 道具 */}
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center', padding: '4px 6px', background: '#1e293b', flexWrap: 'wrap' }}>
-        <button data-gsi-btn="range" style={ボタン(pickMode ? 'rgba(234,88,12,0.95)' : 'rgba(59,130,246,0.85)')}
-          onClick={() => { setPickMode(m => !m); setPts([]); set四角(null); setHover(null); setMsg(pickMode ? '' : 範囲の案内); }}>
-          {pickMode ? '範囲の指定をやめる' : '3次元範囲を設定'}
-        </button>
-        <button data-gsi-btn="ground" style={ボタン(busy ? 'rgba(100,116,139,0.8)' : 'rgba(22,163,74,0.9)')}
-          disabled={!!busy} onClick={地面を作る}>
-          {busy ? '取得中…' : '地面を作る'}
-        </button>
-        {(typeof window === 'undefined' || window.__GSI_BUILDINGS !== false) && (
-          <button data-gsi-btn="buildings"
-            style={ボタン(busy ? 'rgba(100,116,139,0.8)' : 'rgba(139,92,246,0.9)')}
-            disabled={!!busy} onClick={建物を取り込む}>
-            {busy ? '取得中…' : '建物を取り込む'}
-          </button>
+      {_道具の見た目}
+      <div className={_新道具 ? 'gsi-tb' : undefined} data-gsi-toolbar="1"
+        style={_新道具 ? undefined : { display: 'flex', gap: 6, alignItems: 'center', padding: '4px 6px', background: '#1e293b', flexWrap: 'wrap' }}>
+       <GsiTbRow neu={_新道具}>
+        {組(<>
+          <GsiTbBtn gsi="range" neu={_新道具} v="secondary" o={{ mode: pickMode ? 'picking' : null, pressed: !!pickMode, old: pickMode ? 'rgba(234,88,12,0.95)' : 'rgba(59,130,246,0.85)',
+            title: pickMode ? '範囲の指定をやめる（Esc でもやめられます）' : '地図の上で3次元図にする範囲を決める（ドラッグで四角・クリックで点をつなぐ）' }}
+            onClick={() => { setPickMode(m => !m); setPts([]); set四角(null); setHover(null); setMsg(pickMode ? '' : 範囲の案内); }}>
+            {印('range')}{pickMode ? '範囲の指定をやめる' : '3次元範囲を設定'}
+          </GsiTbBtn>
+        </>)}
+        {区切り()}
+        {組(<>
+          <GsiTbBtn gsi="ground" neu={_新道具} v="primary" o={{ old: busy ? 'rgba(100,116,139,0.8)' : 'rgba(22,163,74,0.9)', title: '3次元範囲の標高を取り込んで地面（起伏）を作る' }}
+            disabled={!!busy} onClick={地面を作る}>
+            {印('ground')}{busy ? '取得中…' : '地面を作る'}
+          </GsiTbBtn>
+          {(typeof window === 'undefined' || window.__GSI_BUILDINGS !== false) && (
+            <GsiTbBtn gsi="buildings" neu={_新道具} v="primary" o={{ old: busy ? 'rgba(100,116,139,0.8)' : 'rgba(139,92,246,0.9)', title: '3次元範囲の建物・タンク・水面・道路を地図から取り込む' }}
+              disabled={!!busy} onClick={建物を取り込む}>
+              {印('building')}{busy ? '取得中…' : '建物を取り込む'}
+            </GsiTbBtn>
+          )}
+        </>)}
+        {(_建物を描ける || (typeof onRecolorImported === 'function' && Array.isArray(impColorKinds))) && 区切り()}
+        {組(<>
+          {_建物を描ける && (
+            <GsiTbBtn gsi="show-bld" neu={_新道具} v="secondary" compact o={{ pressed: !!建物表示, old: 建物表示 ? 'rgba(14,165,233,0.9)' : 'rgba(100,116,139,0.9)',
+              title: 建物表示 ? '地図の上の図面の建物を隠す' : '図面の建物（3次元図などと同じ建物）を地図の上に建物の色で重ねる' }}
+              onClick={() => set建物表示(v => { const n = !v; try { localStorage.setItem('wanol_gsi_show_bld', n ? '1' : '0'); } catch (_) {} return n; })}>
+              {印(建物表示 ? 'eye' : 'eyeoff')}{_新道具 ? <span className="gsi-tb-label">建物を表示</span> : (建物表示 ? '✓ 建物を表示' : '建物を表示')}
+            </GsiTbBtn>
+          )}
+          {(typeof onRecolorImported === 'function' && Array.isArray(impColorKinds)) && (
+            <GsiTbBtn gsi="bld-colors" neu={_新道具} v="secondary" compact o={{ pressed: !!colorOpen, old: colorOpen ? 'rgba(234,88,12,0.95)' : 'rgba(100,116,139,0.9)', title: '取り込む建物の色を種類ごとに決める・取り込み済みの建物に当てる' }}
+              onClick={() => setColorOpen(o => !o)}>
+              {印('palette')}{_新道具 ? <span className="gsi-tb-label">建物の色</span> : '建物の色'}{印('caret')}
+            </GsiTbBtn>
+          )}
+        </>)}
+        {/* 消す（2026-12-03）: 押し間違えると困る操作なので帯の右端の「消す ▾」の中にまとめる。従来は2つのボタンを並べる */}
+        {_新道具 ? (
+          <div className="gsi-tb-group gsi-tb-right gsi-tb-menu" ref={消すRef}>
+            <GsiTbBtn gsi="clear-menu" neu={_新道具} v="danger" compact expanded={!!消す開} o={{ title: '取り込んだ建物・作った地面を消す（元に戻すで戻せます）' }}
+              onClick={() => set消す開(v => !v)}>
+              {印('trash')}<span className="gsi-tb-label">消す</span>{印('caret')}
+            </GsiTbBtn>
+            <div className="gsi-tb-pop" role="menu" data-gsi-clear-menu="1" style={消す開 ? undefined : { display: 'none' }}>
+              {(typeof onRemoveBuildings === 'function') && (
+                <button data-gsi-btn="buildings-clear" className="gsi-tb-item" role="menuitem" title="地図から取り込んだ建物をすべて消す（元に戻すで戻せます）"
+                  onClick={() => { set消す開(false); (() => {
+                const n = onRemoveBuildings();
+                setMsg(n ? ('取り込んだ建物 ' + n + ' 件を消しました') : '取り込んだ建物はありません');
+              })(); }}>
+                  {印('trash')}<span>取り込んだ建物を消す<small>元に戻すで戻せます</small></span>
+                </button>
+              )}
+              <button data-gsi-btn="clear" className="gsi-tb-item" role="menuitem" disabled={!terrain}
+                title={terrain ? '作った地面を消す' : '地面はまだ作っていません'}
+                onClick={() => { set消す開(false); (() => { if (typeof onTerrain === 'function') onTerrain(null); setMsg('地面を消しました'); })(); }}>
+                {印('trash')}<span>地面を消す<small>{terrain ? '元に戻すで戻せます' : 'まだ作っていません'}</small></span>
+              </button>
+            </div>
+          </div>
+        ) : (<>
+          {(typeof onRemoveBuildings === 'function') && (
+            <GsiTbBtn gsi="buildings-clear" neu={false} v="danger" o={{ old: 'rgba(239,68,68,0.6)', title: '地図から取り込んだ建物をすべて消す（元に戻すで戻せます）' }}
+              onClick={() => {
+                const n = onRemoveBuildings();
+                setMsg(n ? ('取り込んだ建物 ' + n + ' 件を消しました') : '取り込んだ建物はありません');
+              }}>
+              取り込んだ建物を消す
+            </GsiTbBtn>
+          )}
+          {terrain && (
+            <GsiTbBtn gsi="clear" neu={false} v="danger" o={{ old: 'rgba(239,68,68,0.75)', title: '作った地面を消す' }}
+              onClick={() => { if (typeof onTerrain === 'function') onTerrain(null); setMsg('地面を消しました'); }}>
+              地面を消す
+            </GsiTbBtn>
+          )}
+        </>)}
+        {!_新道具 && (
+          <span style={{ fontSize: 11, opacity: 0.8, marginLeft: 'auto' }}>
+            ズーム {z}／{view.lat.toFixed(5)}, {view.lng.toFixed(5)}
+          </span>
         )}
-        {(typeof onRemoveBuildings === 'function') && (
-          <button data-gsi-btn="buildings-clear"
-            style={ボタン('rgba(239,68,68,0.6)')}
-            onClick={() => {
-              const n = onRemoveBuildings();
-              setMsg(n ? ('取り込んだ建物 ' + n + ' 件を消しました') : '取り込んだ建物はありません');
-            }}>
-            取り込んだ建物を消す
-          </button>
-        )}
-        {(typeof onRecolorImported === 'function' && Array.isArray(impColorKinds)) && (
-          <button data-gsi-btn="bld-colors" style={ボタン(colorOpen ? 'rgba(234,88,12,0.95)' : 'rgba(100,116,139,0.9)')}
-            onClick={() => setColorOpen(o => !o)}>
-            建物の色
-          </button>
-        )}
-        {_建物を描ける && (
-          <button data-gsi-btn="show-bld" title="図面の建物（3次元図などと同じ建物）を地図の上に建物の色で重ねる"
-            style={ボタン(建物表示 ? 'rgba(14,165,233,0.9)' : 'rgba(100,116,139,0.9)')}
-            onClick={() => set建物表示(v => { const n = !v; try { localStorage.setItem('wanol_gsi_show_bld', n ? '1' : '0'); } catch (_) {} return n; })}>
-            {建物表示 ? '✓ 建物を表示' : '建物を表示'}
-          </button>
-        )}
-        {terrain && (
-          <button data-gsi-btn="clear" style={ボタン('rgba(239,68,68,0.75)')}
-            onClick={() => { if (typeof onTerrain === 'function') onTerrain(null); setMsg('地面を消しました'); }}>
-            地面を消す
-          </button>
-        )}
-        <span style={{ fontSize: 11, opacity: 0.8, marginLeft: 'auto' }}>
-          ズーム {z}／{view.lat.toFixed(5)}, {view.lng.toFixed(5)}
-        </span>
+      </GsiTbRow>
       </div>
 
       {/* 取り込む建物の色（種類ごと）。次の取り込みから使い、「取り込み済みに当てる」でまとめて塗り替える */}
@@ -1096,7 +1222,7 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
               </span>);
           })()}
           <span style={{ display: 'flex', gap: 8, alignItems: 'center', width: '100%' }}>
-            <button data-gsi-btn="recolor" style={ボタン('rgba(139,92,246,0.9)')}
+            <GsiTbBtn gsi="recolor" neu={_新道具} v="primary" o={{ old: 'rgba(139,92,246,0.9)', title: '上の色を、もう取り込んである建物にも当てる' }}
               onClick={() => {
                 const r = onRecolorImported(impColors, recolorAll) || {};
                 if (!r.対象) { setMsg('取り込んだ建物はありません'); return; }
@@ -1104,15 +1230,15 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
                   + (r.個別で残した ? '（色を個別に変えた ' + r.個別で残した + ' 件はそのまま）' : ''));
               }}>
               取り込み済みの建物に当てる
-            </button>
+            </GsiTbBtn>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
               <input type="checkbox" data-gsi-recolor-all="1" checked={recolorAll} onChange={(e) => setRecolorAll(e.target.checked)} />
               色を個別に変えた建物も変える
             </label>
-            <button data-gsi-btn="colors-default" style={{ ...ボタン('rgba(100,116,139,0.8)'), marginLeft: 'auto' }}
+            <GsiTbBtn gsi="colors-default" neu={_新道具} v="secondary" o={{ old: 'rgba(100,116,139,0.8)', title: '全種類の色を既定の色に戻す' }} style={{ marginLeft: 'auto' }}
               onClick={() => { if (typeof onImpColors === 'function') onImpColors(null); }}>
               既定の色に戻す
-            </button>
+            </GsiTbBtn>
           </span>
         </div>
       )}
@@ -1257,6 +1383,13 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
             </div>);
         })()}
 
+        {/* ズームと地図の真ん中（2026-12-03 道具の帯から地図の左下へ移した） */}
+        {_新道具 && (
+          <div data-gsi-zoom-info="1" style={{ position: 'absolute', left: 4, bottom: 3, fontSize: 10, color: '#cbd5e1', background: 'rgba(15,23,42,0.75)', padding: '1px 6px', borderRadius: 3,
+            fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' }}>
+            ズーム {z}／{view.lat.toFixed(5)}, {view.lng.toFixed(5)}
+          </div>
+        )}
         {/* 出典（地理院タイルの利用条件） */}
         <div style={{ position: 'absolute', right: 4, bottom: 3, fontSize: 10, background: 'rgba(15,23,42,0.75)', padding: '1px 5px', borderRadius: 3 }}>
           出典：<a href={GSI_ATTR_URL} target="_blank" rel="noreferrer" style={{ color: '#93c5fd' }}>{GSI_ATTR_TEXT}</a>
