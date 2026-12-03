@@ -1151,9 +1151,9 @@ const SETTING_DEFS = [
   // 【建物の名前（3次元図・平面図・国土地理院）・2026-12-03 ユーザー要望「カーソルあてたら名前出るようにして。設定次第ではある一定の拡大状況だと
   //   カーソルを当てなくても表示するようにして。文字が被らない程度の距離感。3次元図も平面図も国土地理院も同じ見え方にして」】
   //   どれを出すかは panelDrawCore の pdcBldNamePick 1つ（3つの図が同じ関数を呼ぶ）
-  { id: 'bldNameShow', label: '建物の名前（3次元図・平面図・国土地理院）', 既定: 1, min: 0, max: 1, step: 1,
-    選: [{ v: 0, label: 'カーソルを当てた建物・選んだ建物だけ' }, { v: 1, label: '寄ったら出す（文字が重ならない分だけ）' }],
-    note: 'カーソルを当てた建物と選んだ建物の名前はいつも出る。「寄ったら出す」は、文字がその建物に収まるほど寄った建物の名前を、文字どうしが重ならない分だけ出す（手前・大きい建物が先。3次元図で手前の建物に隠れた名前は出さない・すぐ効く）' },
+  { id: 'bldNameShow', label: '建物の名前', 既定: 1, min: 0, max: 1, step: 1,
+    選: [{ v: 0, label: '当てた建物だけ' }, { v: 1, label: '寄ったら出す' }],
+    note: '3次元図・平面図・国土地理院で共通。カーソルを当てた建物と選んだ建物の名前はいつも出る。「寄ったら出す」は、建物が一定の大きさに写るまで寄った建物の名前を、文字どうしが重ならない分だけ出す（大きい建物が先。同じ大きさの建物は名前の長さに依らず同じ扱い。3次元図で手前の建物に隠れた名前は出さない・すぐ効く）' },
   // 【取り込んだ建物の名前・2026-12-02 ユーザー要望「建物の名前は出てほしい。ただしそれなりに近づいてからでよい」】
   //   CesiumJS の窓で、カメラから建物までがこの距離より近いときだけ名前を出す。距離の表は CESIUM_IMP_LABEL_DISTS 1か所
   { id: 'cesiumImpLabelDist', label: '取り込んだ建物の名前（CesiumJS）', 既定: 2, min: 0, max: 5, step: 1,
@@ -12198,7 +12198,8 @@ window.App = function App() {
       for (const [px, py] of [[g.x0, g.y0], [g.x1, g.y0], [g.x1, g.y1], [g.x0, g.y1]]) {
         const r = 回(px, py); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
       const c = 回(g.cx, g.cy);
-      const size = Math.max(x1 - x0, y1 - y0);
+      // 揃える規則（pdcBldNamePick）では、図面を回しても変わらない建物の実際の大きさ（外枠の長い辺）で比べる
+      const size = (typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn()) ? Math.max(g.x1 - g.x0, g.y1 - g.y0) : Math.max(x1 - x0, y1 - y0);
       候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size, order: -size });
     }
     const 出 = pdcBldNamePick(候, { mode: uiSettingValue(uiSettings, 'bldNameShow'), hoverId: hovId, selectedId: selectedBld, fontPx: lm.fs, padPx: 3 / z });
@@ -19236,20 +19237,23 @@ window.App = function App() {
                         </div>
                       );
                       // 「選ぶ」型（台帳に 選 がある）はスライダーでなく選択欄
-                      if (s.選) return (
+                      // 【名前の列を細くしない・2026-12-03 ユーザー報告「なんだこのセンスないレイアウト」】選ぶ欄の文字が長いと、選ぶ欄が幅を取り切って
+                      //   名前の列が1文字幅の縦書きになっていた。名前の列は最低 96px を保ち、選ぶ欄は幅に上限（長い文字は欄の中で省略）。
+                      //   旗 window.__GEAR_ROW_LAYOUT = false で従来（上限なし）
+                      if (s.選) { const _並 = !(typeof window !== 'undefined' && window.__GEAR_ROW_LAYOUT === false); return (
                         <div key={s.id} style={{ padding: '3px 12px 5px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <span style={{ flex: 1, fontSize: 11, color: '#F8FAFC' }}>{s.label}</span>
+                            <span data-setting-label={s.id} style={{ flex: 1, fontSize: 11, color: '#F8FAFC', ...(_並 ? { minWidth: 96 } : {}) }}>{s.label}</span>
                             <select data-setting={s.id} value={値}
                               onChange={(e) => { setUiSetting(s.id, Number(e.target.value)); setSettingDraft(null); }}
                               style={{ fontSize: 11, background: '#0F172A', color: '#F8FAFC',
-                                border: '1px solid #475569', borderRadius: 3, padding: '1px 4px' }}>
+                                border: '1px solid #475569', borderRadius: 3, padding: '1px 4px', ...(_並 ? { maxWidth: 170, minWidth: 0, flexShrink: 1, textOverflow: 'ellipsis' } : {}) }}>
                               {s.選.map(o => <option key={o.v} value={o.v}>{o.label}</option>)}
                             </select>
                           </div>
                           <div style={{ fontSize: 9, color: '#64748B', marginTop: 1 }}>{s.note}</div>
                         </div>
-                      );
+                      ); }
                       return (
                         <div key={s.id} style={{ padding: '3px 12px 5px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -24304,6 +24308,7 @@ window.App = function App() {
                 const _csc = cabSvgScale || 1;
                 const _lm = pdcLabelMetrics(1, _csc, true, {});
                 const _mode = uiSettingValue(uiSettings, 'bldNameShow');
+                const _uni = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn(), _cz = _camNow()[2] || 1;
                 const _候 = [];
                 // 見えている範囲（図の座標）。横長の窓では図の枠（0〜CAB_W）の左右にも描かれるので、窓の大きさから求める
                 const _box = cabRef.current ? cabRef.current.getBoundingClientRect() : null;
@@ -24317,7 +24322,11 @@ window.App = function App() {
                   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
                   for (const [px, py] of [[g.x0, g.y0], [g.x1, g.y0], [g.x1, g.y1], [g.x0, g.y1]]) {
                     const r = proj(px, py, z); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
-                  _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: Math.max(x1 - x0, y1 - y0), order: q.depth, q });
+                  // 大きさ: 揃える規則では建物の実際の大きさ（外枠の長い辺・グリッド）×拡大率（図の座標/グリッド）＝向きで変わらない。
+                  //   並べる順は大きい建物から、同じ大きさなら手前から（pdcBldNamePick の order・order2）
+                  if (_uni) { const _sz = Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz;
+                    _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _sz, order: -_sz, order2: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) }); }
+                  else _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: Math.max(x1 - x0, y1 - y0), order: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
                 }
                 // 隠れているか（止まっている間だけ。動かしている間は面の列を作らない＝重くしない）
                 // 旗 window.__BLD_NAME_OCCLUDE = false で隠れの判定をしない（陽性対照）
@@ -24326,6 +24335,9 @@ window.App = function App() {
                 const _st = {};
                 const _出 = pdcBldNamePick(_候, { mode: _mode, hoverId: _hovBldIdNow, selectedId: selectedBld, fontPx: _lm.fs, padPx: 3 / _csc, hidden: _隠れ, stats: _st });
                 if (typeof window !== 'undefined') window.__cabBldNameStats = Object.assign(_st, { 画面に入った: _候.length, 例: _候.slice(0, 3).map(it => ({ id: it.id, size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1) })) });
+                // 検査用（旗 __CAB_NAME_POS のときだけ）: 候補ごとの置き場・大きさ・文字の幅（図の座標）
+                if (typeof window !== 'undefined' && window.__CAB_NAME_POS) window.__cabNameCand = _候.map(it => ({ id: it.id, label: it.label, x: +it.q.x.toFixed(1), y: +it.q.y.toFixed(1),
+                  size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1), ref: +pdcLabelWidth(PDC_LABEL.NAME_REF, _lm.fs).toFixed(1), real: it.real, order: +(+it.order).toFixed(1) }));
                 const _out = { labels: [], cams: [] };
                 for (const it of _出) {
                   _renderLabelLayer({
