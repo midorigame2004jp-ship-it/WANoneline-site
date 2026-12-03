@@ -865,6 +865,19 @@ function _cabGLScale() {
 //   - items（描く建物の配列）は要素の参照で比べる。同じなら描き直さない（選んだ建物を動かしている間に他を描き直さない）。
 //   - draw(ctx) は図の座標で描く（ここで 倍率×dpr と範囲の左上への平行移動を掛けてから呼ぶ）。
 // 旗 window.__PLAN_BLD_CANVAS = false で使わない（従来＝全部 SVG）＝陽性対照（判定は呼ぶ側）。
+// 【見えている範囲が変わったら作り直す箱・2026-12-03】平面図はずらす（スクロール）だけでは App を作り直さないので、
+//   見えている範囲で選ぶもの（建物の名前）はスクロールと窓の大きさの変化を見て、コマに1回だけ作り直す
+function ScrollScope({ getScrollEl, render }) {
+  const [, 起こす] = React.useState(0);
+  React.useEffect(() => {
+    const sc = getScrollEl && getScrollEl(); if (!sc) return undefined;
+    let raf = 0; const 予約 = () => { if (raf) return; raf = requestAnimationFrame(() => { raf = 0; 起こす(x => x + 1); }); };
+    sc.addEventListener('scroll', 予約, { passive: true });
+    const ro = (typeof ResizeObserver !== 'undefined') ? new ResizeObserver(予約) : null; if (ro) ro.observe(sc);
+    return () => { sc.removeEventListener('scroll', 予約); if (ro) ro.disconnect(); if (raf) cancelAnimationFrame(raf); };
+  }, [getScrollEl]);
+  return render();
+}
 function BldCanvasLayer({ items, drawSig, draw, getVisible, getScrollEl, W, H, zoom, name }) {
   const ref = React.useRef(null);
   const st = React.useRef({ items: null, sig: null, reg: null, dirty: true });
@@ -1135,6 +1148,12 @@ const SETTING_DEFS = [
       ? GSI_IMPORT_MAX_CHOICES.map(c => ({ v: c.v, label: c.label }))
       : [{ v: 2, label: '2,000件' }],
     note: '国土地理院の窓の「建物を取り込む」で一度に取り込む数。多いと3次元図が重くなる。超えたときは取り込む前に聞く（次に取り込むとき効く）' },
+  // 【建物の名前（3次元図・平面図・国土地理院）・2026-12-03 ユーザー要望「カーソルあてたら名前出るようにして。設定次第ではある一定の拡大状況だと
+  //   カーソルを当てなくても表示するようにして。文字が被らない程度の距離感。3次元図も平面図も国土地理院も同じ見え方にして」】
+  //   どれを出すかは panelDrawCore の pdcBldNamePick 1つ（3つの図が同じ関数を呼ぶ）
+  { id: 'bldNameShow', label: '建物の名前（3次元図・平面図・国土地理院）', 既定: 1, min: 0, max: 1, step: 1,
+    選: [{ v: 0, label: 'カーソルを当てた建物・選んだ建物だけ' }, { v: 1, label: '寄ったら出す（文字が重ならない分だけ）' }],
+    note: 'カーソルを当てた建物と選んだ建物の名前はいつも出る。「寄ったら出す」は、文字がその建物に収まるほど寄った建物の名前を、文字どうしが重ならない分だけ出す（手前・大きい建物が先。3次元図で手前の建物に隠れた名前は出さない・すぐ効く）' },
   // 【取り込んだ建物の名前・2026-12-02 ユーザー要望「建物の名前は出てほしい。ただしそれなりに近づいてからでよい」】
   //   CesiumJS の窓で、カメラから建物までがこの距離より近いときだけ名前を出す。距離の表は CESIUM_IMP_LABEL_DISTS 1か所
   { id: 'cesiumImpLabelDist', label: '取り込んだ建物の名前（CesiumJS）', 既定: 2, min: 0, max: 5, step: 1,
@@ -1175,6 +1194,9 @@ function uiSettingDefault(d) { return (typeof d.既定 === 'function') ? d.既�
 // 【色を個別に変えたかの見分け】取り込み・まとめて変えたときの色を建物の「取込色」に控える。いまの色が控えと違えば「個別に変えた」。
 //   控えの無い古い建物は、いまの色が自動で付く色（従来の表の色・通し番号の色・赤）のどれでもなければ「個別に変えた」とみなす。
 //   旗 window.__IMPORT_COLOR_PICK = false で従来（選んだ色を使わず、表の色・通し番号の色で取り込む）。
+// 【建物の名前を3つの図で同じ見え方に・2026-12-03】3次元図・平面図・国土地理院の名前は panelDrawCore の pdcBldNamePick 1つで決める。
+//   旗 window.__BLD_NAME_UNIFIED = false で従来（3次元図は画面px/m の規則・平面図は図面の大きさの文字・国土地理院は §72 の作り）
+function _bldNameUnifiedOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_UNIFIED === false) && typeof pdcBldNamePick === 'function'; }
 const IMP_COLOR_KINDS = [
   { key: '建物',   label: '建物（普通・堅ろう・高層）' },
   { key: '無壁舎', label: '無壁舎（屋根だけの建物）' },
@@ -2483,10 +2505,24 @@ window.App = function App() {
         // 縁に触れていない＝大きいタンクの中にある別の小さなタンク → 自分の円柱として作る（下へ進む）
       }
       // 円を決められなかったかけらが、ほかのタンクの円の中に収まる → 同じタンクの切れ端なので足さない
-      const _包む相手 = (!shape && !_補正 && !_切った && it.種別 === "タンク" && !_丸い && _タンク円の下見.length)
-        ? _タンク円の下見.find(o => o.key !== it.key && pts.every(q => Math.hypot(q.x - o.cx, q.y - o.cy) <= o.r * 1.05)) : null;
+      const _かけら = !shape && !_補正 && !_切った && it.種別 === "タンク" && !_丸い && _タンク円の下見.length > 0;
+      let _包む相手 = _かけら ? _タンク円の下見.find(o => o.key !== it.key && pts.every(q => Math.hypot(q.x - o.cx, q.y - o.cy) <= o.r * 1.05)) : null;
+      // 【円の縁から少しはみ出したかけら・2026-12-03 ユーザー指示「二つ目の赤いのはなぜ？赤くならないよう処理しろ」】
+      //   川崎の範囲で1件だけ赤く残ったのは、3点の細いかけらで、隣のタンクの円のすぐ外側に縁に沿って並んでいた（全部の点が円の中、の条件を外れた）。
+      //   かけらの真ん中がタンクの円の中にあり、点が円の縁の近く（0.85〜1.25倍）にもあれば、そのタンクのかけらとしてまとめる
+      let _はみ出し = false;
+      if (_かけら && !_包む相手 && _まとめ有効 && !(typeof window !== 'undefined' && window.__TANK_NO_RED === false)) {
+        let gx2 = 0, gy2 = 0; for (const q of pts) { gx2 += q.x; gy2 += q.y; } gx2 /= pts.length; gy2 /= pts.length;
+        // ①真ん中が円の中で、点の1つ以上が縁の近く ②全部の点が縁の近く（縁に沿った細い帯＝円のすぐ外側でも同じタンク）
+        //   実測（川崎）: 残った1件は3点とも半径の1.11〜1.16倍・真ん中は1.02倍＝①を外れ②に当たる
+        const _縁の近く = (q, o) => { const d = Math.hypot(q.x - o.cx, q.y - o.cy); return d >= o.r * 0.85 && d <= o.r * 1.25; };
+        _包む相手 = _タンク円の下見.find(o => o.key !== it.key
+          && ((Math.hypot(gx2 - o.cx, gy2 - o.cy) <= o.r && pts.some(q => _縁の近く(q, o)))
+            || pts.every(q => _縁の近く(q, o)))) || null;
+        _はみ出し = !!_包む相手;
+      }
       if (_包む相手) {
-        const _縁 = _縁に乗る(pts, _包む相手);
+        const _縁 = _はみ出し || _縁に乗る(pts, _包む相手);
         _切れ端を控える(it, '円を決められないかけら', { 相手: _包む相手, 縁に乗る: _縁 });
         if (!_まとめ有効) { 重複++; 補正で重なった++; continue; }
         if (!まとめない && _縁) { 既.delete(it.key); _まとめる.push({ it, 相手key: _包む相手.key }); continue; }
@@ -2497,7 +2533,11 @@ window.App = function App() {
         const f = circleFromCompactOutline(pts);
         if (f) { _補正 = f; shape = makeCircleShape(f.cx, f.cy, f.r); }
       }
-      if (!shape && !_切った && it.種別 === "タンク" && typeof circleFromOutline === "function") {
+      // 【円を決められないタンクも赤くしない・2026-12-03 ユーザー指示「赤くならないよう処理しろ」】
+      //   角の平均の円（大きさも場所も当てにならない円柱もどき・赤）にせず、地図の形のまま普通のタンクの色で立てる（印 _src.形のまま）。
+      //   旗 window.__TANK_NO_RED = false で従来（角の平均の円・赤）
+      const _形のまま = !shape && !_切った && it.種別 === "タンク" && !_丸い && !_補正 && !(typeof window !== 'undefined' && window.__TANK_NO_RED === false);
+      if (!shape && !_切った && it.種別 === "タンク" && !_形のまま && typeof circleFromOutline === "function") {
         shape = circleFromOutline(pts);
       }
       // 同じタンクが2つに切れて両方入ってきたとき、円に戻すと同じ円が2つ重なる → 後の方は足さない（重複に数える）
@@ -2552,7 +2592,7 @@ window.App = function App() {
       // 範囲で切り取ったタンクは丸くないのが正しいので、いびつの印（赤）を付けない（2026-11-28）
       // 【円と言える点列は普通の色・2026-11-28 ユーザー指示「赤い円柱を普通の円柱になるように」】判定は solidModel の tankOutlineIsRound 1つ
       // 円に戻せたタンク（_補正）は形が崩れていても普通の色（赤い円柱もどきを作らない）
-      const _いびつ = !_切った && (it.種別 === "タンク") && !_丸い && !_補正;
+      const _いびつ = !_切った && (it.種別 === "タンク") && !_丸い && !_補正 && !_形のまま;
       // 【色は取り込み元（レイヤの表）が決める・2026-11-24】
       //   ここに `if (種別 === "道路")` を書かない。gsiTiles.js の GSI_IMPORT_LAYERS が it.color を渡す。
       // 【種類ごとに選んだ色で取り込む・2026-12-02】選んでいなければ既定＝従来と同じ色（IMP_COLOR_DEFAULT）。
@@ -2563,6 +2603,7 @@ window.App = function App() {
       const 色 = _選んだ色 || (_いびつ ? "#EF4444" : (it.color || BLD_COLORS[(c - 1) % BLD_COLORS.length]));
       if (_いびつ) blk._src.いびつ = true;
       if (_補正) blk._src.円に補正 = true;   // 形が崩れていたが本来の円に戻した印（色は普通・検査と後の確かめ用）
+      if (_形のまま) blk._src.形のまま = true;   // 円を決められず地図の形のまま立てた印（色は普通）
       新.push({ id: "bld" + c, label: "取込" + c, color: 色, 取込色: 色, blocks: [blk] });
     }
     };
@@ -5737,6 +5778,8 @@ window.App = function App() {
   // 寄せの間（focusWorldPos が立てる）は見積りの枠のまま置き、確定時に DOM に残っているラベルだけ1回で測る
   const _labelMeasurePausedRef = useRef(false);
   const [, _setLabelBoxVer] = useState(0);
+  const _labelBoxBumpTimerRef = useRef(0);
+  useEffect(() => () => { if (_labelBoxBumpTimerRef.current) clearTimeout(_labelBoxBumpTimerRef.current); }, []);
   // 書体の読み込みが終わる前に測った値は代わりの書体の寸法なので、読み込み後に捨てて測り直す
   useEffect(() => {
     if (!document.fonts || !document.fonts.ready) return;
@@ -5766,7 +5809,17 @@ window.App = function App() {
       r.setAttribute('width', b.width); r.setAttribute('height', b.height);
     }
     // 次の作り直しから JSX がキャッシュの値を出す（setAttribute だけだと見積りへ書き戻される）
-    _setLabelBoxVer(v => v + 1);
+    // 【まとめて1回・2026-12-03】建物の名前を3つの図で出すようにしたら、3次元図を回して初めて見える名前が出るたびに
+    //   ここで App 全体を作り直していた（実測: 建物約1,900件で2回回すと12回・1回 約35ms。名前を出さない版は1回）。
+    //   測った枠はもう setAttribute で入っていて、ほかの作り直しが来ても JSX はキャッシュの値を出す＝急いで作り直す理由は無い。
+    //   最後に測ってから 200ms 何も測らず、3次元図も動いていなければ1回だけ作り直す（📷の位置など、測った幅を使う物はそこで揃う）。
+    //   旗 window.__LABEL_BOX_BUMP_LATER = false で従来（測るたびにすぐ作り直す）
+    if (typeof window !== 'undefined' && window.__LABEL_BOX_BUMP_LATER === false) { _setLabelBoxVer(v => v + 1); return; }
+    if (_labelBoxBumpTimerRef.current) clearTimeout(_labelBoxBumpTimerRef.current);
+    const _後で = () => { _labelBoxBumpTimerRef.current = setTimeout(() => {
+      if (typeof window !== 'undefined' && window.__cabMoving) { _後で(); return; }   // 回している間は待つ（止まってから1回）
+      _labelBoxBumpTimerRef.current = 0; _setLabelBoxVer(v => v + 1); }, 200); };
+    _後で();
   }, []);
   // ══ 作図モード中の入力を1枚の透明な板で受ける（唯一の実装）・2026-09-15 ══
   // 【症状】「⊟ 平面追加」で線をドラッグするとき、建屋・機器・盤・ラベルの上から始めると作れなかった。
@@ -6277,7 +6330,8 @@ window.App = function App() {
       if (b.pxMinY < o.y0) o.y0 = b.pxMinY; if (b.pxMaxY > o.y1) o.y1 = b.pxMaxY;
       const zt = b.zTop != null ? b.zTop : 40; if (zt > o.zTop) o.zTop = zt;
     }
-    const list = [...m.values()].map(o => ({ bid: o.bid, label: String(o.label), cx: (o.x0 + o.x1) / 2, cy: (o.y0 + o.y1) / 2, zTop: o.zTop }));
+    const list = [...m.values()].map(o => ({ bid: o.bid, label: String(o.label), cx: (o.x0 + o.x1) / 2, cy: (o.y0 + o.y1) / 2, zTop: o.zTop,
+      x0: o.x0, y0: o.y0, x1: o.x1, y1: o.y1 }));
     _cabBldNameRef.current = { src: flatBlocks, list };
     return list;
   };
@@ -7614,7 +7668,7 @@ window.App = function App() {
         shape: bl.shape ? JSON.parse(JSON.stringify(bl.shape)) : null,
         zBottom: bl.zBottom, zTop: bl.zTop, 壁厚: bl.wallThicknessM || 0,
         // 取り込み元（地面に乗せた標高・高さ）。検査が「地面に乗ったか」を見るのに使う
-        取込: bl._src ? { 由来: bl._src.由来, key: bl._src.key || null, 種別: bl._src.種別 || null, いびつ: !!bl._src.いびつ, 円に補正: !!bl._src.円に補正,
+        取込: bl._src ? { 由来: bl._src.由来, key: bl._src.key || null, 種別: bl._src.種別 || null, いびつ: !!bl._src.いびつ, 円に補正: !!bl._src.円に補正, 形のまま: !!bl._src.形のまま,
                         切れ端: Array.isArray(bl._src.切れ端) ? bl._src.切れ端.slice() : [],
                         GL: bl._src.GL == null ? null : +Number(bl._src.GL).toFixed(3),
                         高さm: bl._src.高さm == null ? null : +Number(bl._src.高さm).toFixed(3) } : null,
@@ -7763,6 +7817,8 @@ window.App = function App() {
     window.__rebuildSolidsForCheck = () => setSolids(buildingsToSolids(buildingsRef.current || []));
     // 指定の範囲へカメラを寄せる（建屋のカメラマークと同じ寄り方）。
     // 作った形を検査の絵で確かめるのに使う
+    // 画面の点 → 図の座標（検査が平面図で建物の上にカーソルを置くのに使う。製品は読まない）
+    window.__viewClientToContentForCheck = (view, x, y) => viewClientToContent(view, x, y);
     window.__focusBoundsForCheck = (x0, y0, x1, y1, zTopM) => {
       const _m = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
       return focusGridPos((x0 + x1) / 2, (y0 + y1) / 2, 0,
@@ -12123,10 +12179,44 @@ window.App = function App() {
     }
     return () => 外す.forEach(f => f());
   }, []);
+  // 【平面図の建物の名前・2026-12-03 ユーザー要望「3次元図も平面図も国土地理院も同じ見え方にして」】
+  //   図面の大きさの文字（拡大で育つ・縮小で消える）をやめ、3次元図・国土地理院と同じ画面の大きさの文字にする。どれを出すかは pdcBldNamePick 1つ
+  //   （当てた建物・選んだ建物は必ず。設定「寄ったら出す」なら、文字が建物に収まるほど寄った建物を、大きい建物から、文字が重ならない分だけ）。
+  //   図面を回していても文字は画面に正対させる（3次元図・地図と同じ）。重なりは画面の向き（回した後）で見る
+  const _planBldNames = (hovId) => {
+    if (!_bldNameUnifiedOn() || typeof pdcLabelMetrics !== 'function') return null;
+    const z = planZoom || 1, deg = planRotate || 0, org = planRotateOrigin || { x: TW / 2, y: TH / 2 };
+    const ca = Math.cos(deg * Math.PI / 180), sa = Math.sin(deg * Math.PI / 180);
+    const 回 = (x, y) => ({ x: org.x + (x - org.x) * ca - (y - org.y) * sa, y: org.y + (x - org.x) * sa + (y - org.y) * ca });
+    const 戻 = (x, y) => ({ x: org.x + (x - org.x) * ca + (y - org.y) * sa, y: org.y - (x - org.x) * sa + (y - org.y) * ca });
+    const lm = pdcLabelMetrics(1, z, true, {});
+    const vis = _planVisible();
+    const 候 = [];
+    for (const g of _cabBldNameGeo()) {
+      if (vis && (g.x1 < vis.x0 - 40 || g.x0 > vis.x1 + 40 || g.y1 < vis.y0 - 40 || g.y0 > vis.y1 + 40)) continue;
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+      for (const [px, py] of [[g.x0, g.y0], [g.x1, g.y0], [g.x1, g.y1], [g.x0, g.y1]]) {
+        const r = 回(px, py); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
+      const c = 回(g.cx, g.cy);
+      const size = Math.max(x1 - x0, y1 - y0);
+      候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size, order: -size });
+    }
+    const 出 = pdcBldNamePick(候, { mode: uiSettingValue(uiSettings, 'bldNameShow'), hoverId: hovId, selectedId: selectedBld, fontPx: lm.fs, padPx: 3 / z });
+    if (typeof window !== 'undefined') window.__planBldNamesForCheck = 出.map(it => it.id);
+    if (!出.length) return null;
+    return (<g data-plan-bld-names="1" style={{ pointerEvents: 'none' }}>
+      {出.map(it => { const w = 戻(it.x, it.y);
+        return (<text key={it.id} data-plan-bld-name={it.id} x={w.x} y={w.y + lm.fs * 0.35} fontSize={lm.fs} textAnchor="middle"
+          transform={deg ? 'rotate(' + (-deg) + ' ' + w.x + ' ' + w.y + ')' : undefined}
+          fill={PDC_LABEL.TEXT} fontWeight={PDC_LABEL.WEIGHT} stroke={PDC_LABEL.HALO} strokeWidth={lm.strokeW} paintOrder="stroke"
+          style={{ userSelect: 'none' }}>{it.label}</text>); })}
+    </g>);
+  };
   // 平面図の絵を描く（部品のときの見た目と同じ: 塗り 0.18・外周線 1・名前・編集中は高さの文字）
   const _planCanvasDraw = (ctx, items) => {
     const _pz = planZoom || 1;
-    const 文字 = !_textTooSmall(8, _pz);
+    // 名前は統一した名前の層（_planBldNames・画面の大きさの文字）が描く。旗を切ったときだけ従来の図面の大きさの文字
+    const 文字 = !_textTooSmall(8, _pz) && !_bldNameUnifiedOn();
     const 字体 = (ctx.canvas && typeof getComputedStyle === 'function') ? getComputedStyle(ctx.canvas).fontFamily : 'sans-serif';
     const 頂点も = (typeof window !== 'undefined' && window.__PLAN_VERTEX_LABELS_ALL === true) && !_textTooSmall(7, _pz);
     for (const b of items) {
@@ -16939,11 +17029,70 @@ window.App = function App() {
     }
     return null;
   };
+  // 【その点でいちばん手前に見えている建物・2026-12-03】名前が手前の建物に隠れているかを見る（地図のラベルと同じ）。
+  //   当たりを探す面の列（_cabPickList・カメラが同じ間は使い回す）に、32px の升目の索引を一度だけ付けて引く。
+  //   返り値: 建物の id ／ null（何も無い）／ undefined（面の列が無い）。CSG の立体は id をそのまま返す（建物ではない＝隠す側にだけなる）
+  // 【面の列は、止まって少し経ってから作る・2026-12-03 回帰検査 cab_always_gpu の G9 で発覚】
+  //   名前の層がカメラが止まるたびに面の列を作ると、「動かした直後につかみ直す」ときに一覧作りで止まる（G9 の決め＝__CAB_PICK_LAZY に反する）。
+  //   面の列が古いうちは隠れの判定をせず（回している間と同じ）、3次元図が止まりボタンも押していない状態が 200ms 続いたら作って、名前の層だけ描き直す。
+  //   旗 window.__CAB_PICK_LAZY = false（面の列をすぐ作る従来）のときは、その場で作って判定する
+  const cabOccStoreRef = useRef(null);
+  if (!cabOccStoreRef.current) cabOccStoreRef.current = _makeStore({ v: 0 });
+  const cabOccStore = cabOccStoreRef.current;
+  const _cabOccTimerRef = useRef(0), _cabOccBtnRef = useRef(0);
+  useEffect(() => {
+    const dn = () => { _cabOccBtnRef.current = 1; }, up = () => { _cabOccBtnRef.current = 0; };
+    window.addEventListener('pointerdown', dn, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+    return () => { window.removeEventListener('pointerdown', dn, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true);
+      if (_cabOccTimerRef.current) clearTimeout(_cabOccTimerRef.current); };
+  }, []);
+  const _cabOccLater = () => {
+    if (_cabOccTimerRef.current) return;
+    const 待つ = () => { _cabOccTimerRef.current = setTimeout(() => {
+      if ((typeof window !== 'undefined' && window.__cabMoving) || _cabOccBtnRef.current) { 待つ(); return; }   // 回している・押している間は待つ
+      _cabOccTimerRef.current = 0;
+      const 新 = _cabPickListFreshRef.current, 作 = _cabPickListRef2.current;
+      if (新 && 作 && !新()) 作();
+      cabOccStore.set({ v: cabOccStore.get().v + 1 });
+    }, 200); };
+    待つ();
+  };
+  // 隠れの判定をしてよいか（面の列が新しい／すぐ作る従来の旗）。まだなら作る予約だけして false
+  const _cabOccReady = () => { if (!_cabPickLazyOn() || _cabPickListFresh()) return true; _cabOccLater(); return false; };
+  const _cabFrontBldAt = (x, y) => {
+    const L = _cabPickList(); if (!L || !L.当) return undefined;
+    const S = 32;
+    if (!L._升) { const m = new Map();
+      L.当.forEach((e, k) => { for (let gx = Math.floor(e.x0 / S); gx <= Math.floor(e.x1 / S); gx++) for (let gy = Math.floor(e.y0 / S); gy <= Math.floor(e.y1 / S); gy++) {
+        const key = gx + ',' + gy; let a = m.get(key); if (!a) m.set(key, a = []); a.push(k); } });
+      L._升 = m; }
+    const a = L._升.get(Math.floor(x / S) + ',' + Math.floor(y / S)); if (!a) return null;
+    for (let n = a.length - 1; n >= 0; n--) {   // 後ろの番号ほど手前
+      const e = L.当[a[n]];
+      if (x < e.x0 || x > e.x1 || y < e.y0 || y > e.y1) continue;
+      if (!_ptInPoly(e.p, x, y)) continue;
+      const sd = e.it.solid; return (sd && (sd.buildingId || sd.id)) || null;
+    }
+    return null;
+  };
+  // 【3次元図でカーソルを当てた建物・2026-12-03 ユーザー要望「3次元図でもカーソルあてたら名前出るようにして」】
+  //   ほかの図と同じ「乗せている建物」の箱（hovBldStore）に入れる。名前の層はその箱だけを読む（App 全体は作り直さない）。
+  //   GPU で描いている間はマウスの下の面（cabPickStore）から、部品で描いている間は面の onMouseEnter から呼ぶ。編集中は乗せない（ほかの図と同じ）
+  const _cabHovRef = useRef(null);
+  const _cabHoverBld = (bid) => {
+    if (bldEditModeRef2.current) return;
+    if (bid) { if (_cabHovRef.current === bid) return; _cabHovRef.current = bid; setHovBldId(bid); setHovBldView('cab'); }
+    else if (_cabHovRef.current) { _cabHovRef.current = null; setHovBldId(null); setHovBldView(null); }
+  };
   const _cabSetPick = (v) => {
     const cur = cabPickStore.get();
     if ((cur.key || null) === ((v && v.key) || null) && (cur.cam || null) === ((v && v.cam) || null)) return;
     const 今すぐ = (f) => { if (typeof ReactDOM !== 'undefined' && ReactDOM.flushSync) { try { ReactDOM.flushSync(f); return; } catch (e) {} } f(); };
     今すぐ(() => cabPickStore.set({ key: (v && v.key) || null, cam: (v && v.cam) || null }));
+    if (_bldNameUnifiedOn()) {
+      const L = cabPickListRef.current, it = (v && v.key && L && L.byKey) ? L.byKey.get(v.key) : null;
+      _cabHoverBld((it && it.solid && !it.solid._csg && !it.solid._sketch && it.solid.buildingId) || null);
+    }
   };
   // 文書に付けた見張りは最初の1回しか作らないので、探す関数は毎回の最新を ref で渡す（古い立体の列で探さない）
   const _cabPickAtRef = useRef(null); _cabPickAtRef.current = _cabPickAt;
@@ -18877,7 +19026,7 @@ window.App = function App() {
           return _bldDimLabels({ keyPrefix: 'p' + bid, edges: _dimEdges, zoom: planZoom, color: '#2563EB',
             inside: (x, y) => _外P.some(b4 => _ptInPoly(b4.points, x, y)) });
         })()}
-        {!_textTooSmall(8, planZoom) && <text x={cx} y={cy + 4} textAnchor="middle" fontSize={8} fontWeight={700} fill="#475569" opacity={0.5} pointerEvents="none">{blocks[0].label}</text>}
+        {!_textTooSmall(8, planZoom) && !_bldNameUnifiedOn() && <text x={cx} y={cy + 4} textAnchor="middle" fontSize={8} fontWeight={700} fill="#475569" opacity={0.5} pointerEvents="none">{blocks[0].label}</text>}
         {bldEditMode && <text x={cx} y={cy + 14} textAnchor="middle" fontSize={7} fill="#94A3B8" pointerEvents="none">{Math.round((blocks[0].zBottom || 0) * 10) / 10}~{Math.round((blocks[0].zTop != null ? blocks[0].zTop : 40) * 10) / 10}m</text>}
         {/* 頂点ラベル (a, b, c, ...) — 箱の外側にオフセット */}
         {blocks.filter(b2 => !b2._sharedWall).map((b2, bi2) => {
@@ -19415,6 +19564,7 @@ window.App = function App() {
             showBldBadges={selectedBldView === 'gsi' && !bldEditMode}
             onSelectBld={(bid) => _selectBuilding(bid || null, 'gsi')}
             onHoverBld={(bid) => { setHovBldId(bid || null); setHovBldView(bid ? 'gsi' : null); }}
+            bldNameMode={uiSettingValue(uiSettings, 'bldNameShow')}
             onFocusBld={focusBld}
             onDeleteBld={_deleteBldFromBadge}
             impColorPresets={(typeof BLD_COLORS !== 'undefined') ? BLD_COLORS : null}
@@ -20037,6 +20187,8 @@ window.App = function App() {
             getVisible={_planVisible} getScrollEl={_planScrollEl} W={TW} H={TH} zoom={planZoom || 1} />
           <svg style={{ position: "absolute", inset: 0, width: TW, height: TH, pointerEvents: "none" }}>
             <StoreScope store={bldPickStores.plan} render={({ id: _絵の上 }) => _planBldEls(_絵の上, '上')} />
+            {/* 建物の名前（画面の大きさ・3つの図で同じ規則）。乗せている建物の箱だけを読む（乗せ替えてもここだけ作り直す） */}
+            <StoreScope store={hovBldStore} render={({ id: _hovId }) => <ScrollScope getScrollEl={_planScrollEl} render={() => _planBldNames(_hovId)} />} />
             {/* 矢視: 確定済み矩形+矢印 */}
             <defs>
               <marker id="arrowhead" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
@@ -22802,8 +22954,10 @@ window.App = function App() {
                     {...(_光る ? { 'data-bld-face-hot': '1' } : {})}
                     {...(solid && solid._sketch ? { 'data-bld-sketch-face': '1' } : {})}
                     onMouseEnter={_役 === 'pick' ? (() => set面候補({ key: _候補鍵,
-                      可: 面を作業平面にする(solid, face).可 })) : undefined}
-                    onMouseLeave={_役 === 'pick' ? (() => set面候補(p => (p && p.key === _候補鍵) ? null : p)) : undefined}
+                      可: 面を作業平面にする(solid, face).可 }))
+                      : (_bldNameUnifiedOn() && solid && !solid._csg && !solid._sketch && solid.buildingId ? (() => _cabHoverBld(solid.buildingId)) : undefined)}
+                    onMouseLeave={_役 === 'pick' ? (() => set面候補(p => (p && p.key === _候補鍵) ? null : p))
+                      : (_bldNameUnifiedOn() && !_cabAlwaysGPU() ? (() => _cabHoverBld(null)) : undefined)}
                     style={{ pointerEvents: _面が入力を受けるか(solid),
                       cursor: (solid && solid._sketch && sketchDone) ? 'move'
                         : _役 === 'pick' ? 'cell'
@@ -24141,9 +24295,52 @@ window.App = function App() {
                 【数】画面の外は飛ばし、1回に描くのは 400 件まで（近づいたときしか出ないので普段は数件）。
                 作りは _renderLabelLayer（唯一の実装）。押すと選び、選ぶと📷が出る（ほかのラベルと同じ）。
                 旗 window.__CAB_BLD_NAMES = false で出さない（従来） */}
-            {(() => {
-              if (typeof window !== 'undefined' && window.__CAB_BLD_NAMES === false) return null;
+            {(typeof window !== 'undefined' && window.__CAB_BLD_NAMES === false) ? null : (
+            <StoreScope store={cabOccStore} render={() => <StoreScope store={hovBldStore} render={({ id: _hovBldIdNow }) => (() => {
               if (typeof pdcLabelMetrics !== 'function') return null;
+              // 【3つの図で同じ見え方・2026-12-03】当てた建物・選んだ建物は必ず。設定「寄ったら出す」なら、文字が建物に収まるほど寄った建物を
+              //   手前から、文字どうしが重ならない分だけ。手前の建物に隠れた名前は出さない（地図のラベルと同じ作り）。決めるのは pdcBldNamePick 1つ
+              if (_bldNameUnifiedOn()) {
+                const _csc = cabSvgScale || 1;
+                const _lm = pdcLabelMetrics(1, _csc, true, {});
+                const _mode = uiSettingValue(uiSettings, 'bldNameShow');
+                const _候 = [];
+                // 見えている範囲（図の座標）。横長の窓では図の枠（0〜CAB_W）の左右にも描かれるので、窓の大きさから求める
+                const _box = cabRef.current ? cabRef.current.getBoundingClientRect() : null;
+                const _vw = (_box && _box.width > 0) ? _box.width / _csc : CAB_W, _vh = (_box && _box.height > 0) ? _box.height / _csc : CAB_H;
+                const _vx0 = (CAB_W - _vw) / 2 - 80, _vx1 = (CAB_W + _vw) / 2 + 80, _vy0 = (CAB_H - _vh) / 2 - 40, _vy1 = (CAB_H + _vh) / 2 + 60;
+                for (const g of _cabBldNameGeo()) {
+                  const z = _bldZPx(g.zTop);
+                  const q = proj(g.cx, g.cy, z);
+                  if (typeof window !== 'undefined' && window.__CAB_NAME_DEBUG) (window.__cabNameDbg = window.__cabNameDbg || {})[g.bid] = [Math.round(q.x), Math.round(q.y), Math.round(_vx0), Math.round(_vx1), Math.round(_vy0), Math.round(_vy1)];
+                  if (!(q.x > _vx0 && q.x < _vx1 && q.y > _vy0 && q.y < _vy1)) continue;
+                  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+                  for (const [px, py] of [[g.x0, g.y0], [g.x1, g.y0], [g.x1, g.y1], [g.x0, g.y1]]) {
+                    const r = proj(px, py, z); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
+                  _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: Math.max(x1 - x0, y1 - y0), order: q.depth, q });
+                }
+                // 隠れているか（止まっている間だけ。動かしている間は面の列を作らない＝重くしない）
+                // 旗 window.__BLD_NAME_OCCLUDE = false で隠れの判定をしない（陽性対照）
+                const _隠れ = (typeof window !== 'undefined' && (window.__cabMoving || window.__BLD_NAME_OCCLUDE === false)) || !_cabOccReady() ? null
+                  : (it) => { const b = _cabFrontBldAt(it.q.x, it.q.y); return b != null && b !== it.id; };
+                const _st = {};
+                const _出 = pdcBldNamePick(_候, { mode: _mode, hoverId: _hovBldIdNow, selectedId: selectedBld, fontPx: _lm.fs, padPx: 3 / _csc, hidden: _隠れ, stats: _st });
+                if (typeof window !== 'undefined') window.__cabBldNameStats = Object.assign(_st, { 画面に入った: _候.length, 例: _候.slice(0, 3).map(it => ({ id: it.id, size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1) })) });
+                const _out = { labels: [], cams: [] };
+                for (const it of _出) {
+                  _renderLabelLayer({
+                    key: 'cbn-' + it.id, text: it.label, lm: _lm, scale: _lm.csc, anchor: 'middle', into: _out,
+                    at: { x: it.q.x, y: it.q.y - _lm.gap }, dataAttr: 'data-cab-bld-name', 入力: 置いた物が入力を受けるか(),
+                    selected: selectedBld === it.id, hovered: false,
+                    onEnter: () => { setHovBldId(it.id); setHovBldView('cab'); },
+                    onLeave: () => { setHovBldId(null); setHovBldView(null); },
+                    onPick: (e) => { e.stopPropagation(); if (_consumeDragClick()) return; _selectBuilding(it.id, 'cab'); },
+                    onFocus: () => { if (_consumeDragClick()) return; focusBld(it.id); },
+                  });
+                }
+                if (typeof window !== 'undefined') { window.__cabBldNameCount = _出.length; window.__cabBldNamesForCheck = _出.map(it => it.id); }
+                return [..._out.labels, ..._out.cams];
+              }
               const _ppm = _cabPxPerMeter();
               const _lmAll = pdcLabelMetrics(1, cabSvgScale, false, { pxPerMeter: _ppm });
               if (!_lmAll.show && !selectedBld) { if (typeof window !== 'undefined') window.__cabBldNameCount = 0; return null; }
@@ -24169,7 +24366,7 @@ window.App = function App() {
               }
               if (typeof window !== 'undefined') window.__cabBldNameCount = Math.min(_数, 400);
               return [..._out.labels, ..._out.cams];
-            })()}
+            })()} />} />)}
           </svg>
           {/* 配電盤 配置レイヤー（レイヤー分離: パス1=不可視ヒット領域 → パス2=可視要素 → パス3=可視ラベル）
               盤ごとの<g>一体構造だと「後から配置した盤」の不可視ヒット拡大領域（天頂面の太stroke・

@@ -116,7 +116,7 @@ function ColorPickPop({ value, onChange, presets, defaultColor, anchor, onClose,
   return (typeof ReactDOM !== 'undefined' && ReactDOM.createPortal && typeof document !== 'undefined') ? ReactDOM.createPortal(中身, document.body) : 中身;
 }
 
-function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
+function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
                        impColorKinds, impColors, impColorDefaults, onImpColors, onRecolorImported, mapBuildings,
                        focusMarkClear, selectedBldId, showBldBadges, onSelectBld, onHoverBld, onFocusBld, onDeleteBld, impColorPresets }) {
   const boxRef = React.useRef(null);
@@ -393,6 +393,29 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     if (!_建物を描ける || !建物表示 || !建物の形.length || 飛倍 !== 1 || typeof pdcLabelMetrics !== 'function') return null;
     const 緯 = Math.atan(Math.sinh(Math.PI * (1 - 2 * cy / Math.pow(2, z))));
     const ppm = Math.pow(2, z) * GSI_TILE_SIZE / (40075016.686 * Math.cos(緯));
+    // 【3つの図で同じ見え方・2026-12-03】3次元図・平面図と同じ pdcBldNamePick で決める（当てた建物・選んだ建物は必ず。
+    //   設定「寄ったら出す」なら、文字が建物に収まるほど寄った建物を、大きい建物から、文字どうしが重ならない分だけ）。旗を切ると §72 の作り
+    if (!(typeof window !== 'undefined' && window.__BLD_NAME_UNIFIED === false) && typeof pdcBldNamePick === 'function') {
+      const k = Math.pow(2, z) * GSI_TILE_SIZE;
+      const 集 = new Map();
+      for (const f of 建物の形) {
+        let a = 集.get(f.id); if (!a) { a = { id: f.id, label: f.label, sx: 0, sy: 0, n: 0, x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity }; 集.set(f.id, a); }
+        for (let i = 0; i < f.xy.length; i += 2) {
+          const q = _回す(f.xy[i] * k - cx * GSI_TILE_SIZE + 半W, f.xy[i + 1] * k - cy * GSI_TILE_SIZE + 半H);
+          a.sx += q.x; a.sy += q.y; a.n++;
+          if (q.x < a.x0) a.x0 = q.x; if (q.x > a.x1) a.x1 = q.x; if (q.y < a.y0) a.y0 = q.y; if (q.y > a.y1) a.y1 = q.y;
+        }
+      }
+      const 候 = [];
+      for (const a of 集.values()) {
+        if (!a.n || !a.label || a.x1 < -60 || a.y1 < -20 || a.x0 > size.w + 60 || a.y0 > size.h + 20) continue;
+        const sz = Math.max(a.x1 - a.x0, a.y1 - a.y0);
+        候.push({ id: a.id, label: a.label, x: a.sx / a.n, y: a.sy / a.n, size: sz, order: -sz });
+      }
+      const lm = pdcLabelMetrics(1, 1, true, {});
+      const 出 = pdcBldNamePick(候, { mode: bldNameMode == null ? 1 : bldNameMode, hoverId: ホバー建物, selectedId: selectedBldId, fontPx: lm.fs });
+      return { ppm, 字: 出.map(it => ({ id: it.id, label: it.label, x: it.x, y: it.y, lm, 選: it.id === selectedBldId, 乗: it.id === ホバー建物 })) };
+    }
     const 全部 = pdcLabelMetrics(1, 1, false, { pxPerMeter: ppm });
     const 固定 = new Set([ホバー建物, selectedBldId].filter(Boolean));
     if (!全部.show && !固定.size) return { ppm, 字: [] };
