@@ -13,6 +13,109 @@
 // ・「地面を作る」は terrain.js の parseTerrainJSON が受ける形を作って onTerrain へ渡す。
 //   3次元図は既存の terrainMesh の経路でそのまま描く（描き手を増やさない）。
 
+// ===== 色を選ぶ小窓（自前・2026-12-03 ユーザー要望「建物の8色選択は、画像の256色の時に合わせて下に表示するようにして」）=====
+// ブラウザの色選び（<input type=color> の窓）には部品を足せないので、同じ部品（色の面・色相の帯・スポイト・RGB）を自前で作り、
+// その下に決まった色（既定の色＋建物の色の8色）を並べる。外部の部品は使わない。
+// 色は動かしている間も今の色として渡す（ブラウザの色選びと同じ）。決まった色を押すと、その色にして閉じる。外を押す・Esc で閉じる。
+const _cpHex2rgb = (h) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '').trim()); if (!m) return null; const n = parseInt(m[1], 16); return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 }; };
+const _cpRgb2hex = (r, g, b) => '#' + [r, g, b].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('').toUpperCase();
+const _cpRgb2hsv = (r, g, b) => { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+  let h = 0; if (d) { if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h *= 60; if (h < 0) h += 360; }
+  return { h, s: mx ? d / mx : 0, v: mx }; };
+const _cpHsv2rgb = (h, s, v) => { const c = v * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = v - c;
+  const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+  return { r: (r + m) * 255, g: (g + m) * 255, b: (b + m) * 255 }; };
+function ColorPickPop({ value, onChange, presets, defaultColor, anchor, onClose, keyName }) {
+  const rgb0 = _cpHex2rgb(value) || { r: 168, g: 178, b: 189 };
+  const [hsv, setHsv] = React.useState(() => _cpRgb2hsv(rgb0.r, rgb0.g, rgb0.b));
+  const _今の色 = _cpHsv2rgb(hsv.h, hsv.s, hsv.v);
+  const 今 = _cpRgb2hex(_今の色.r, _今の色.g, _今の色.b);
+  // 外から色が変わった（↺・決まった色）ときは合わせる（色相は保てる限り保つ）
+  React.useEffect(() => { const c = _cpHex2rgb(value); if (c && _cpRgb2hex(c.r, c.g, c.b) !== 今) { const n = _cpRgb2hsv(c.r, c.g, c.b); setHsv(o => ({ h: n.s ? n.h : o.h, s: n.s, v: n.v })); } }, [value]);
+  const 渡す = (n) => { setHsv(n); const c = _cpHsv2rgb(n.h, n.s, n.v); if (typeof onChange === 'function') onChange(_cpRgb2hex(c.r, c.g, c.b)); };
+  const 箱 = React.useRef(null);
+  React.useEffect(() => {
+    const 外 = (e) => { if (箱.current && !箱.current.contains(e.target) && !(e.target.closest && e.target.closest('[data-color-pick-opener]'))) onClose(); };
+    const 鍵 = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('mousedown', 外, true); document.addEventListener('keydown', 鍵, true);
+    return () => { document.removeEventListener('mousedown', 外, true); document.removeEventListener('keydown', 鍵, true); };
+  }, [onClose]);
+  const 掴む = (ev, 計算) => {
+    ev.preventDefault(); ev.stopPropagation();
+    const el = ev.currentTarget, r = el.getBoundingClientRect();
+    const 動 = (e) => 計算((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+    動(ev);
+    const 上 = () => { window.removeEventListener('pointermove', 動); window.removeEventListener('pointerup', 上); };
+    window.addEventListener('pointermove', 動); window.addEventListener('pointerup', 上);
+  };
+  const 切る = (v) => Math.max(0, Math.min(1, v));
+  const c = _cpHsv2rgb(hsv.h, hsv.s, hsv.v), R = Math.round(c.r), G = Math.round(c.g), B = Math.round(c.b);
+  const 並 = [...new Set([...(defaultColor ? [defaultColor] : []), ...(Array.isArray(presets) ? presets : [])].map(x => String(x).toUpperCase()))];
+  const W = 240, H = 140;
+  const 置き = anchor ? { left: Math.max(4, Math.min(anchor.left, (typeof window !== 'undefined' ? window.innerWidth : 1200) - W - 24)),
+    top: (anchor.bottom + 4 + 330 > (typeof window !== 'undefined' ? window.innerHeight : 800)) ? Math.max(4, anchor.top - 334) : anchor.bottom + 4 } : { left: 100, top: 100 };
+  const 数 = (ch, v) => (
+    <label style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, fontSize: 11, color: '#334155' }}>
+      <input data-color-pick-rgb={ch} type="number" min={0} max={255} value={v}
+        style={{ width: 50, fontSize: 13, padding: '3px 2px', textAlign: 'center', border: '1px solid #cbd5e1', borderRadius: 4 }}
+        onChange={(e) => { const n = Math.max(0, Math.min(255, parseInt(e.target.value, 10) || 0)); const q = { r: R, g: G, b: B, [ch]: n }; const h2 = _cpRgb2hsv(q.r, q.g, q.b); 渡す({ h: h2.s ? h2.h : hsv.h, s: h2.s, v: h2.v }); }} />
+      {ch.toUpperCase()}
+    </label>);
+  const 中身 = (
+    <div ref={箱} data-color-pick={keyName || '1'} onMouseDown={(e) => e.stopPropagation()}
+      style={{ position: 'fixed', left: 置き.left, top: 置き.top, zIndex: 100000, width: W + 20, background: '#fff', borderRadius: 8, padding: 10,
+        boxShadow: '0 6px 24px rgba(0,0,0,0.35)', border: '1px solid #cbd5e1', fontFamily: "'Segoe UI',sans-serif", userSelect: 'none' }}>
+      {/* 色の面（横＝鮮やかさ・縦＝明るさ） */}
+      <div data-color-pick-sv="1" onPointerDown={(e) => 掴む(e, (x, y) => 渡す({ h: hsv.h, s: 切る(x), v: 1 - 切る(y) }))}
+        style={{ position: 'relative', width: W, height: H, borderRadius: 4, cursor: 'crosshair', touchAction: 'none',
+          background: 'linear-gradient(to top, #000, rgba(0,0,0,0)), linear-gradient(to right, #fff, hsl(' + hsv.h + ',100%,50%))' }}>
+        <div style={{ position: 'absolute', left: hsv.s * W - 7, top: (1 - hsv.v) * H - 7, width: 14, height: 14, borderRadius: '50%',
+          border: '2px solid #fff', boxShadow: '0 0 0 1px rgba(0,0,0,0.6)', pointerEvents: 'none' }} />
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 10 }}>
+        {typeof window !== 'undefined' && 'EyeDropper' in window && (
+          <button data-color-pick-eye="1" title="画面の色を拾う（スポイト）"
+            style={{ width: 26, height: 26, border: 'none', background: 'none', cursor: 'pointer', padding: 0 }}
+            onClick={() => { try { new window.EyeDropper().open().then(r => { const q = _cpHex2rgb(r && r.sRGBHex); if (q) { const h2 = _cpRgb2hsv(q.r, q.g, q.b); 渡す({ h: h2.s ? h2.h : hsv.h, s: h2.s, v: h2.v }); } }).catch(() => {}); } catch (_) {} }}>
+            <svg width="20" height="20" viewBox="0 0 24 24"><path d="M20.7 5.6l-2.3-2.3a1 1 0 0 0-1.4 0l-3.1 3.1-1.9-1.9-1.4 1.4 1.4 1.4L4 15.3V20h4.7l8-8 1.4 1.4 1.4-1.4-1.9-1.9 3.1-3.1a1 1 0 0 0 0-1.4zM7.9 18H6v-1.9l7.9-7.9 1.9 1.9L7.9 18z" fill="#334155"/></svg>
+          </button>)}
+        <div data-color-pick-now={今} style={{ width: 30, height: 30, borderRadius: '50%', background: 今, border: '1px solid #94a3b8', flex: 'none' }} />
+        {/* 色相の帯 */}
+        <div data-color-pick-hue="1" onPointerDown={(e) => 掴む(e, (x) => 渡す({ h: 切る(x) * 359.9, s: hsv.s, v: hsv.v }))}
+          style={{ position: 'relative', flex: 1, height: 12, borderRadius: 6, cursor: 'pointer', touchAction: 'none',
+            background: 'linear-gradient(to right, #f00 0%, #ff0 17%, #0f0 33%, #0ff 50%, #00f 67%, #f0f 83%, #f00 100%)' }}>
+          <div style={{ position: 'absolute', left: 'calc(' + (hsv.h / 360 * 100) + '% - 7px)', top: -1, width: 14, height: 14, borderRadius: '50%',
+            border: '2px solid #fff', boxShadow: '0 0 0 1px rgba(0,0,0,0.6)', background: 'hsl(' + hsv.h + ',100%,50%)', pointerEvents: 'none', boxSizing: 'border-box' }} />
+        </div>
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginTop: 10 }}>
+        {数('r', R)}{数('g', G)}{数('b', B)}
+        <label style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 2, fontSize: 11, color: '#334155' }}>
+          <input data-color-pick-hex="1" key={今} defaultValue={今}
+            style={{ width: 70, fontSize: 13, padding: '3px 2px', textAlign: 'center', border: '1px solid #cbd5e1', borderRadius: 4 }}
+            onInput={(e) => { const q = _cpHex2rgb(e.target.value); if (q) { const h2 = _cpRgb2hsv(q.r, q.g, q.b); 渡す({ h: h2.s ? h2.h : hsv.h, s: h2.s, v: h2.v }); } }} />
+          16進
+        </label>
+      </div>
+      {/* 決まった色（既定の色＋建物の色の8色） */}
+      {並.length > 0 && (
+        <div data-color-pick-swatches="1" style={{ borderTop: '1px solid #e2e8f0', marginTop: 10, paddingTop: 8 }}>
+          <div style={{ fontSize: 11, color: '#475569', marginBottom: 5 }}>決まった色</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(9, 1fr)', gap: 4 }}>
+            {並.map(x => {
+              const 選 = x === 今, 既 = defaultColor && String(defaultColor).toUpperCase() === x;
+              return (
+                <button key={x} data-color-pick-swatch={x} title={x + (既 ? '（既定）' : '')}
+                  style={{ height: 22, background: x, cursor: 'pointer', borderRadius: 4, padding: 0, boxSizing: 'border-box',
+                    border: 選 ? '2px solid #f97316' : '1px solid #94a3b8', outline: 既 ? '1px dashed #64748b' : 'none', outlineOffset: 1 }}
+                  onClick={() => { if (typeof onChange === 'function') onChange(x); onClose(); }} />);
+            })}
+          </div>
+        </div>)}
+    </div>);
+  return (typeof ReactDOM !== 'undefined' && ReactDOM.createPortal && typeof document !== 'undefined') ? ReactDOM.createPortal(中身, document.body) : 中身;
+}
+
 function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
                        impColorKinds, impColors, impColorDefaults, onImpColors, onRecolorImported, mapBuildings,
                        focusMarkClear, selectedBldId, showBldBadges, onSelectBld, onHoverBld, onFocusBld, onDeleteBld, impColorPresets }) {
@@ -53,6 +156,12 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
   // 【決まった色からも選べる・2026-12-02 ユーザー指摘「16進数だけでなくこの8色も選べるべきではないか」】
   //   各色の「▾」で色見本（建物の色の8色＋その種類の既定の色）を出し、押すとその色にする。開いている種類を1つ持つ
   const [色見本, set色見本] = React.useState(null);
+  // 【色を選ぶ小窓・2026-12-03】色の四角を押すと自前の色選び（色の面・色相・RGB・スポイト）＋その下に決まった色。
+  //   旗 window.__GSI_COLOR_PICKER_OWN = false で従来（ブラウザの色選び＋「▾」で決まった色）
+  const _自前の色選び = !(typeof window !== 'undefined' && window.__GSI_COLOR_PICKER_OWN === false);
+  const [色選び, set色選び] = React.useState(null);   // { key, anchor: 押した四角の位置 }
+  const _色選びを閉じる = React.useCallback(() => set色選び(null), []);
+  React.useEffect(() => { if (!colorOpen) set色選び(null); }, [colorOpen]);
   React.useEffect(() => { setMsgOpen(false); }, [msg]);
   // 【📷の寄せ先へ地図を動かす・2026-12-02】寄せ先（App の requestGsiFocus が作る）が来たら、その点を地図の真ん中にする。
   //   倍率は「対象が窓の短辺の7割に収まる一番細かい段」（ほかの窓の寄せ方と同じ考え。上限は地図の18段）。
@@ -156,7 +265,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
 
   // 観測（製品は読まない）: 検査が画面と緯度経度の変換・回転・つないだ点を読む
   React.useEffect(() => { if (typeof window !== 'undefined') window.__gsiMapForCheck = { 画面から, 画面へ, 回転, pts, w: size.w, h: size.h,
-    建物を探す, ホバー: ホバー建物, 印: 寄せ印 ? { lat: 寄せ印.lat, lng: 寄せ印.lng } : null }; });
+    建物を探す, ホバー: ホバー建物, 印: 寄せ印 ? { lat: 寄せ印.lat, lng: 寄せ印.lng } : null, 名前の画面pxm: 名前ら ? 名前ら.ppm : null }; });
   // 並べるタイル（回しても窓の隅まで埋まるよう、真ん中から対角線の半分まで並べる）
   const タイルら = [];
   {
@@ -206,7 +315,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
           xy[i * 2] = X; xy[i * 2 + 1] = Y;
           if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
         }
-        if (ok) 出.push({ xy, x0, y0, x1, y1, color: b.color || '#94a3b8', id: b.id });
+        if (ok) 出.push({ xy, x0, y0, x1, y1, color: b.color || '#94a3b8', id: b.id, label: b.label || '' });
       }
     }
     return 出;
@@ -274,6 +383,37 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
     if (typeof window !== 'undefined') window.__gsiBldDrawn = 描いた;
   });
 
+  // 【地図の建物の名前・2026-12-03 ユーザー要望「カーソルあてたときに建物名も出して。3次元図と同じ仕様」】
+  //   出すかと大きさは3次元図・平面図と同じ1つの規則（pdcLabelMetrics・この地図の画面px/m）。近いときは全部、
+  //   遠いときはカーソルを当てた建物と選んでいる建物だけ（ホバー・選択は必ず出す＝3次元図と同じ）。文字は画面に正対（回転させない）。
+  //   置き場は建物の真ん中（重心）。文字は入力を取らない（当てた・押したの判定は今までどおり建物の形で行う）。寄せている途中は出さない。
+  //   旗 window.__GSI_BLD_NAMES = false で出さない（従来）
+  const 名前ら = (() => {
+    if (typeof window !== 'undefined' && window.__GSI_BLD_NAMES === false) return null;
+    if (!_建物を描ける || !建物表示 || !建物の形.length || 飛倍 !== 1 || typeof pdcLabelMetrics !== 'function') return null;
+    const 緯 = Math.atan(Math.sinh(Math.PI * (1 - 2 * cy / Math.pow(2, z))));
+    const ppm = Math.pow(2, z) * GSI_TILE_SIZE / (40075016.686 * Math.cos(緯));
+    const 全部 = pdcLabelMetrics(1, 1, false, { pxPerMeter: ppm });
+    const 固定 = new Set([ホバー建物, selectedBldId].filter(Boolean));
+    if (!全部.show && !固定.size) return { ppm, 字: [] };
+    const k = Math.pow(2, z) * GSI_TILE_SIZE;
+    const 集 = new Map();   // 建物ごとに全部の棟の点の重心
+    for (const f of 建物の形) {
+      if (!全部.show && !固定.has(f.id)) continue;
+      let a = 集.get(f.id); if (!a) { a = { id: f.id, label: f.label, x: 0, y: 0, n: 0 }; 集.set(f.id, a); }
+      for (let i = 0; i < f.xy.length; i += 2) { a.x += f.xy[i] * k - cx * GSI_TILE_SIZE + 半W; a.y += f.xy[i + 1] * k - cy * GSI_TILE_SIZE + 半H; a.n++; }
+    }
+    const 字 = [];
+    for (const a of 集.values()) {
+      if (!a.n || !a.label) continue;
+      const q = _回す(a.x / a.n, a.y / a.n);
+      if (q.x < -60 || q.y < -20 || q.x > size.w + 60 || q.y > size.h + 20) continue;
+      const lm = 全部.show ? 全部 : pdcLabelMetrics(1, 1, true, { pxPerMeter: ppm });
+      字.push({ id: a.id, label: a.label, x: q.x, y: q.y, lm, 選: a.id === selectedBldId, 乗: a.id === ホバー建物 });
+      if (字.length >= 400) break;
+    }
+    return { ppm, 字 };
+  })();
   // いまのフィールド（図面の範囲）を枠で出す
   const 枠 = (() => {
     const poly = (typeof getSavedFieldPolygon === 'function') ? getSavedFieldPolygon() : null;
@@ -465,6 +605,7 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
       if (r.切れ) 行.push('タイルの境目で切れた形 ' + r.切れ + ' 件（端がまっすぐに見えます）');
       if (res && res.交差) 行.push('形が自分と交わっていた ' + res.交差 + ' 件は落としました');
       if (res && res.円に戻した) 行.push('形が崩れていたタンク ' + res.円に戻した + ' 件は本来の円に戻して円柱にしました');
+      if (res && res.まとめた) 行.push('タイルの境目で切れて届いた同じタンクのかけら ' + res.まとめた + ' 件は、そのタンクの円柱にまとめました（同じ所に円柱を2本重ねない）');
       if (r.上限超過) 行.push('読み取りの安全上限（1種類 10万件）に達したので途中で止めました（範囲を狭めてください）');
       if (上限で削った) 行.push('上限（1種類 ' + 上限で削った.上限.toLocaleString() + ' 件）を超えた ' + 上限で削った.落とした + ' 件は取り込んでいません（図面の真ん中に近いものから残しました。上限は歯車で変えられます）');
       // 【高さの知らせは「実データの高さを持たないもの」だけに言う・2026-11-24】
@@ -875,12 +1016,20 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
           <span style={{ opacity: 0.85, width: '100%' }}>取り込む建物の色（種類ごと・次の取り込みから使います。このPCに残ります）</span>
           {impColorKinds.map(k => (
             <label key={k.key} style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+              {_自前の色選び ? (
+                <button data-gsi-color={k.key} data-color-pick-opener={k.key} data-value={impColors[k.key] || '#A8B2BD'} title="色を選ぶ"
+                  style={{ width: 26, height: 18, padding: 0, border: 色選び && 色選び.key === k.key ? '2px solid #f97316' : '1px solid #475569',
+                    background: impColors[k.key] || '#A8B2BD', cursor: 'pointer', borderRadius: 2, boxSizing: 'border-box' }}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
+                    set色選び(v => v && v.key === k.key ? null : { key: k.key, anchor: { left: r.left, top: r.top, bottom: r.bottom } }); }} />
+              ) : (
               <input type="color" data-gsi-color={k.key} value={impColors[k.key] || '#A8B2BD'}
                 style={{ width: 26, height: 18, padding: 0, border: '1px solid #475569', background: 'none', cursor: 'pointer' }}
                 onChange={(e) => { if (typeof onImpColors === 'function') onImpColors({ ...impColors, [k.key]: e.target.value }); }} />
+              )}
               {k.label}
               {/* 【色ごとに既定へ戻す・2026-12-02 ユーザー要望「デフォルトに戻すボタンも欲しい。各色で」】既定と同じなら押せない */}
-              {Array.isArray(impColorPresets) && impColorPresets.length > 0 && (
+              {!_自前の色選び && Array.isArray(impColorPresets) && impColorPresets.length > 0 && (
                 <button data-gsi-color-more={k.key} title="決まった色から選ぶ"
                   style={{ background: 色見本 === k.key ? 'rgba(234,88,12,0.9)' : 'rgba(148,163,184,0.25)', color: '#e2e8f0', border: '1px solid rgba(148,163,184,0.5)',
                     borderRadius: 3, padding: '0 3px', fontSize: 10, lineHeight: '15px', cursor: 'pointer' }}
@@ -897,7 +1046,13 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
               })()}
             </label>
           ))}
-          {色見本 && Array.isArray(impColorPresets) && (() => {
+          {色選び && _自前の色選び && (
+            <ColorPickPop keyName={色選び.key} value={impColors[色選び.key] || '#A8B2BD'} anchor={色選び.anchor}
+              presets={impColorPresets} defaultColor={impColorDefaults && impColorDefaults[色選び.key]}
+              onChange={(c) => { if (typeof onImpColors === 'function') onImpColors({ ...impColors, [色選び.key]: c }); }}
+              onClose={_色選びを閉じる} />
+          )}
+          {!_自前の色選び && 色見本 && Array.isArray(impColorPresets) && (() => {
             const 名 = (impColorKinds.find(k => k.key === 色見本) || {}).label || 色見本;
             const 並 = [...new Set([...(impColorDefaults && impColorDefaults[色見本] ? [impColorDefaults[色見本]] : []), ...impColorPresets].map(c => c.toUpperCase()))];
             return (
@@ -1026,6 +1181,16 @@ function GsiMapPanel({ onTerrain, terrain, gridN, demSource, onClose, onBuilding
             </g>);
           })()}
         </svg>
+        {/* 建物の名前は寄せ先の印より上に描く（印に文字が隠れないように） */}
+        {名前ら && 名前ら.字.length > 0 && (
+          <svg data-gsi-bld-names="1" style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, pointerEvents: 'none', overflow: 'visible' }}>
+            {名前ら.字.map(t => (
+              <text key={t.id} data-gsi-bld-name={t.id} x={t.x} y={t.y + t.lm.fs * 0.35} fontSize={t.lm.fs} textAnchor="middle"
+                fill={PDC_LABEL.TEXT} fontWeight={PDC_LABEL.WEIGHT} stroke={PDC_LABEL.HALO} strokeWidth={t.lm.strokeW} paintOrder="stroke"
+                style={{ userSelect: 'none' }}>{t.label}</text>
+            ))}
+          </svg>
+        )}
         </div>
 
         {/* 方位: 針は北を指す。押すと北を上に戻す（中ボタン／Ctrl＋左ボタンのドラッグで回す・Shift で 15° 刻み） */}

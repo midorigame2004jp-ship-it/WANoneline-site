@@ -2344,7 +2344,10 @@ window.App = function App() {
     if (!items || !items.length) return 空;
     const 今 = buildingsRef.current || [];
     const 既 = new Set();
-    for (const b of 今) for (const blk of (b.blocks || [])) if (blk && blk._src && blk._src.key) 既.add(blk._src.key);
+    for (const b of 今) for (const blk of (b.blocks || [])) if (blk && blk._src && blk._src.key) {
+      既.add(blk._src.key);
+      if (Array.isArray(blk._src.切れ端)) for (const k of blk._src.切れ端) 既.add(k);   // まとめた同じタンクの切れ端
+    }
     for (const a of (groundAreasRef.current || [])) if (a && a.key) 既.add(a.key);
     // 手で作った建屋（取り込み以外）の外接。そこに重なる建物は足さない
     const 手の枠 = [];
@@ -2367,6 +2370,20 @@ window.App = function App() {
       }
     }
     const 新 = [];
+    // 観測専用: 同じタンクの切れ端として足さなかったもの（理由・輪・相手の円）
+    const _切れ端を控える = (it, 理由, 相手) => { if (typeof window === 'undefined') return;
+      (window.__tankMergeLog = window.__tankMergeLog || []).push({ key: it.key, 理由, 輪: (it.points || []).map(q => [+q.x.toFixed(2), +q.y.toFixed(2)]), 相手 });
+      if (window.__tankMergeLog.length > 400) window.__tankMergeLog.shift(); };
+    // 【同じタンクの切れ端は「作らない」でなく、そのタンクの円柱にまとめる・2026-12-03 ユーザー指示「作らないという選択肢はない」】
+    //   タイルの境目で切れたかけらは、必ず円の縁（円周）に触れている。縁に触れていない物（大きいタンクの中にある小さなタンク）は
+    //   切れ端ではないので、自分の円柱として作る（従来はこれも足していなかった）。
+    //   まとめた切れ端の key は、まとめ先の _src.切れ端 に残す（もう一度取り込んでも足し直さない・何も捨てない）。
+    //   旗 window.__TANK_FRAGMENT_MERGE = false で従来（足さない・中の小さなタンクも足さない）＝陽性対照
+    const _まとめ有効 = !(typeof window !== 'undefined' && window.__TANK_FRAGMENT_MERGE === false);
+    const _まとめる = [];
+    let まとめた = 0;
+    const _縁に乗る = (pts, o) => !!o && pts.every(q => Math.hypot(q.x - o.cx, q.y - o.cy) <= o.r * 1.05)
+      && pts.filter(q => Math.hypot(q.x - o.cx, q.y - o.cy) >= o.r * 0.85).length >= 2;
     // 地面の高さに乗せた建物（下で「乗せますか？」と聞き、いいえなら基準面 0 に戻す）
     const 乗せた棟 = [];
     // 【塗る面（道路など）を分ける・2026-11-24】立体にせず「地面に塗る面」として持つ。
@@ -2374,7 +2391,9 @@ window.App = function App() {
     //   ここに `if (種別 === "道路")` を書かない＝レイヤを増やしてもここは変えない（SPEC §1）。
     const 新面 = [];
     let c = bldCounter.current;
-    for (const it of items) {
+    // まとめない＝まとめ先が見つからなかった切れ端をもう一度通すとき（自分の円柱として作る）
+    const _回す = (列, まとめない) => {
+    for (const it of 列) {
       if (it.塗る) {
         // 【形（輪）で来る面・2026-11-27】交差点の角（隅切り）など、中心線でなく輪郭で持つ面
         if (Array.isArray(it.輪) && it.輪.length >= 3) {
@@ -2454,14 +2473,23 @@ window.App = function App() {
         }
       }
       // 円に戻したかけらの円が、ほかのもっと大きいタンクの円の中にすっぽり入る → 同じタンクの切れ端なので足さない
-      if (_補正 && _タンク円の下見.some(o => o.key !== it.key && o.r > _補正.r * 1.2
-          && Math.hypot(o.cx - _補正.cx, o.cy - _補正.cy) + _補正.r <= o.r * 1.05)) {
-        重複++; 補正で重なった++; continue;
+      const _大きい相手 = _補正 ? _タンク円の下見.find(o => o.key !== it.key && o.r > _補正.r * 1.2
+          && Math.hypot(o.cx - _補正.cx, o.cy - _補正.cy) + _補正.r <= o.r * 1.05) : null;
+      if (_大きい相手) {
+        const _縁 = _縁に乗る(pts, _大きい相手);
+        _切れ端を控える(it, '大きい円の中', { 自分: _補正, 相手: _大きい相手, 縁に乗る: _縁 });
+        if (!_まとめ有効) { 重複++; 補正で重なった++; continue; }
+        if (!まとめない && _縁) { 既.delete(it.key); _まとめる.push({ it, 相手key: _大きい相手.key }); continue; }
+        // 縁に触れていない＝大きいタンクの中にある別の小さなタンク → 自分の円柱として作る（下へ進む）
       }
       // 円を決められなかったかけらが、ほかのタンクの円の中に収まる → 同じタンクの切れ端なので足さない
-      if (!shape && !_補正 && !_切った && it.種別 === "タンク" && !_丸い && _タンク円の下見.length
-          && _タンク円の下見.some(o => o.key !== it.key && pts.every(q => Math.hypot(q.x - o.cx, q.y - o.cy) <= o.r * 1.05))) {
-        重複++; 補正で重なった++; continue;
+      const _包む相手 = (!shape && !_補正 && !_切った && it.種別 === "タンク" && !_丸い && _タンク円の下見.length)
+        ? _タンク円の下見.find(o => o.key !== it.key && pts.every(q => Math.hypot(q.x - o.cx, q.y - o.cy) <= o.r * 1.05)) : null;
+      if (_包む相手) {
+        const _縁 = _縁に乗る(pts, _包む相手);
+        _切れ端を控える(it, '円を決められないかけら', { 相手: _包む相手, 縁に乗る: _縁 });
+        if (!_まとめ有効) { 重複++; 補正で重なった++; continue; }
+        if (!まとめない && _縁) { 既.delete(it.key); _まとめる.push({ it, 相手key: _包む相手.key }); continue; }
       }
       // 角の点から円を決められなかった小さな四角のタンク（地図で四角に描かれた 1m 前後のタンク）は、詰まった形なら角の平均の円にする
       if (!shape && !_補正 && !_切った && it.種別 === "タンク" && !_丸い && typeof circleFromCompactOutline === "function"
@@ -2473,11 +2501,19 @@ window.App = function App() {
         shape = circleFromOutline(pts);
       }
       // 同じタンクが2つに切れて両方入ってきたとき、円に戻すと同じ円が2つ重なる → 後の方は足さない（重複に数える）
+      let _この円 = null;
       if (shape && shape.type === 'circle' && it.種別 === "タンク" && !(typeof window !== 'undefined' && window.__TANK_FIT_CIRCLE === false)) {
-        const 同じ = タンクの円.some(o => Math.hypot(o.cx - shape.cx, o.cy - shape.cy) < 0.2 * Math.max(o.r, shape.r)
+        const 同じ = タンクの円.find(o => Math.hypot(o.cx - shape.cx, o.cy - shape.cy) < 0.2 * Math.max(o.r, shape.r)
           && Math.abs(o.r - shape.r) < 0.2 * Math.max(o.r, shape.r));
-        if (同じ && _補正) { 重複++; 補正で重なった++; continue; }
-        タンクの円.push({ cx: shape.cx, cy: shape.cy, r: shape.r });
+        if (同じ && _補正) {
+          const _縁 = _縁に乗る(pts, 同じ);
+          _切れ端を控える(it, '同じ円', { 自分: { cx: shape.cx, cy: shape.cy, r: shape.r }, 相手: { cx: 同じ.cx, cy: 同じ.cy, r: 同じ.r }, 縁に乗る: _縁 });
+          if (!_まとめ有効) { 重複++; 補正で重なった++; continue; }
+          // 自分の円と相手の円がほぼ同じ（中心・半径とも 20% 以内）＝同じタンク。縁の判定は使わない（かけらの角が円から少しはみ出すことがある）
+          if (!まとめない) { 既.delete(it.key); _まとめる.push({ it, 相手: 同じ }); continue; }
+        }
+        _この円 = { cx: shape.cx, cy: shape.cy, r: shape.r };
+        タンクの円.push(_この円);
       }
       const 点 = (shape && typeof blockShapePoints === "function") ? blockShapePoints(shape) : pts;
       c++;
@@ -2506,6 +2542,7 @@ window.App = function App() {
                 ...(it.srcAdd || {}) },
       };
       if (shape) blk.shape = shape;
+      if (_この円) _この円.blk = blk;   // 同じ円の切れ端をまとめる先
       if (_GL.乗せた && Math.abs(高底) > 1e-6) 乗せた棟.push({ blk, 高 });
       // 【円と判定できなかった印・2026-11-23 ユーザー指示「どれかわかるように赤い図形にしろ」】
       //   地図でタンク（円）として描かれているのに shapeFromOutline が円と見なせなかったもの。
@@ -2528,7 +2565,33 @@ window.App = function App() {
       if (_補正) blk._src.円に補正 = true;   // 形が崩れていたが本来の円に戻した印（色は普通・検査と後の確かめ用）
       新.push({ id: "bld" + c, label: "取込" + c, color: 色, 取込色: 色, blocks: [blk] });
     }
-    if (!新.length && !新面.length) return { 足した: 0, 重複, 重なり, 交差, 塗り: 0 };
+    };
+    _回す(items, false);
+    // 切れ端のまとめ先を探す（このたび作った円柱 → 前に取り込んだ円柱 の順。まとめ先がさらにまとめられていれば辿る）
+    const _既存へ = new Map();   // 前に取り込んだ円柱（state の物）へ足す key（元の物は書き換えず、作り直して入れる）
+    if (_まとめる.length) {
+      const _新の棟 = new Map(), _今の棟 = new Map();
+      for (const b of 新) for (const bl of b.blocks) if (bl._src && bl._src.key) _新の棟.set(bl._src.key, bl);
+      for (const b of 今) for (const bl of (b.blocks || [])) if (bl && bl._src && bl._src.key) _今の棟.set(bl._src.key, bl);
+      const _合流 = new Map();
+      for (const m of _まとめる) { const k = m.相手 ? (m.相手.blk && m.相手.blk._src && m.相手.blk._src.key) : m.相手key; if (k) _合流.set(m.it.key, k); }
+      const 未解決 = [];
+      for (const m of _まとめる) {
+        let k = _合流.get(m.it.key), 先 = null, 前から = false;
+        for (let i = 0; i < 30 && k && !先; i++) {
+          if (_新の棟.has(k)) 先 = _新の棟.get(k);
+          else if (_今の棟.has(k)) { 先 = _今の棟.get(k); 前から = true; }
+          else k = _合流.get(k);
+        }
+        if (!先) { 未解決.push(m); continue; }
+        if (前から) { if (!_既存へ.has(先)) _既存へ.set(先, []); _既存へ.get(先).push(m.it.key); }
+        else 先._src.切れ端 = [...(先._src.切れ端 || []), m.it.key];
+        既.add(m.it.key); まとめた++;
+      }
+      // まとめ先が無い（まとめ先が手の建屋と重なって足さなかった等）切れ端は、自分の円柱として作る＝何も捨てない
+      if (未解決.length) _回す(未解決.map(m => m.it), true);
+    }
+    if (!新.length && !新面.length && !_既存へ.size) return { 足した: 0, 重複, 重なり, 交差, 塗り: 0 };
     // 【地面があれば、乗せるか聞く・2026-11-27 ユーザー報告
     //   「地面を作った後、建物を作るにしたときに地面の上に置くか確認がなく地面を無視して配置される」】
     //   逆の順（建物 → 地面）では _liftBuildingsToGround が「乗せますか？」と聞くのに、
@@ -2553,10 +2616,12 @@ window.App = function App() {
       + 乗せた数 + ' 件を地面の上に乗せた');
     bldPushUndo();
     bldCounter.current = c;
-    if (新.length) setBuildings(prev => [...prev, ...新]);
+    if (新.length || _既存へ.size) setBuildings(prev => [...prev.map(b => (b.blocks || []).some(bl => _既存へ.has(bl))
+      ? { ...b, blocks: b.blocks.map(bl => _既存へ.has(bl) ? { ...bl, _src: { ...bl._src, 切れ端: [...(bl._src.切れ端 || []), ..._既存へ.get(bl)] } } : bl) } : b), ...新]);
     if (新面.length) setGroundAreas(prev => [...prev, ...新面]);
     if (補正で重なった) console.log('[取り込み] 形が崩れたタンクを円に戻したら同じ円になった ' + 補正で重なった + ' 件は足していません（タイルの境目で2つに切れた同じタンク）');
-    return { 足した: 新.length, 重複, 重なり, 交差, 塗り: 新面.length, 円に戻した: 新.filter(b => b.blocks[0] && b.blocks[0]._src && b.blocks[0]._src.円に補正).length,
+    if (まとめた) console.log('[取り込み] 同じタンクの切れ端 ' + まとめた + ' 件を、そのタンクの円柱にまとめた（タイルの境目で切れた同じタンク・何も捨てていない）');
+    return { 足した: 新.length, まとめた, 重複, 重なり, 交差, 塗り: 新面.length, 円に戻した: 新.filter(b => b.blocks[0] && b.blocks[0]._src && b.blocks[0]._src.円に補正).length,
       地面に乗せた: 乗せた数, 地面に乗せなかった: 乗せた棟.length - 乗せた数 };
   };
   // 観測（製品は読まない）: 取り込みの入口を検査から呼ぶ（実データの建物〔種類を持たない〕と同じ形の物を入れて色を確かめる）
@@ -7550,6 +7615,7 @@ window.App = function App() {
         zBottom: bl.zBottom, zTop: bl.zTop, 壁厚: bl.wallThicknessM || 0,
         // 取り込み元（地面に乗せた標高・高さ）。検査が「地面に乗ったか」を見るのに使う
         取込: bl._src ? { 由来: bl._src.由来, key: bl._src.key || null, 種別: bl._src.種別 || null, いびつ: !!bl._src.いびつ, 円に補正: !!bl._src.円に補正,
+                        切れ端: Array.isArray(bl._src.切れ端) ? bl._src.切れ端.slice() : [],
                         GL: bl._src.GL == null ? null : +Number(bl._src.GL).toFixed(3),
                         高さm: bl._src.高さm == null ? null : +Number(bl._src.高さm).toFixed(3) } : null,
         // 上面の傾き（片流れ屋根・擁壁）・2026-10-03
