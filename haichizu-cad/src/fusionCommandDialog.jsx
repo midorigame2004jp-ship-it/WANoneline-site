@@ -28,6 +28,9 @@ const FUSION_DIALOGS = {
   // プレス/プル（形の面をクリックすると出る・2026-12-02）。面は1つだけ（いまの矢印と同じ）
   pushpull: { cmd: 'mod.presspull', 絵: 'presspull',
              欄: ['faces', 'offset'] },
+  // オフセット平面（〔構築 ▾ オフセット平面〕・段U-4・2026-12-03）。元の平面か面を図でクリックし、距離を決める
+  offsetPlane: { cmd: 'plane.offset', 絵: 'offplane',
+             欄: ['plane', 'planeDist'] },
 };
 if (typeof window !== 'undefined') window.__FUSION_DIALOGS = FUSION_DIALOGS;   // 検査用（製品は読まない）
 

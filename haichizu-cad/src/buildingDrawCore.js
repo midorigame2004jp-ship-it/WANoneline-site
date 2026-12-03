@@ -99,7 +99,7 @@ const BC_WORDS = {
     taper: '先の太さ', twist: 'ひねり', operation: '操作', axis: '軸', type: '種類', angle: '角度',
     turnDir: '回る向き', path: '経路', orient: '向き', roll: '断面の向き', anchor: '通りに合わせる',
     bulge: '曲がり', nextZ: '次の点の高さ', turn: '回る角度', rise: '上がり',
-    faces: '面', offset: '距離',
+    faces: '面', offset: '距離', plane: '平面', planeDist: '距離',
     ok: 'OK', cancel: 'キャンセル',
   },
   // 設定窓の選択肢の名前（〔操作〕〔方向〕〔範囲〕〔種類〕〔向き〕〔回る向き〕）
