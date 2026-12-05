@@ -1253,16 +1253,18 @@ window.App = function App() {
   // 【ブラウザの目のアイコン・段U-4・2026-12-03】3次元図に出さない物。鍵は 'bld:<id>'／'body:<id>'／
   //   'plane:<id>'（作業平面）／'origin:<plan|elev|side>'（原点の平面）／'sketch:<id>'。
   //   原点の平面とスケッチの原本は Fusion と同じく初めは出さない（「出す」の印を持つ＝'show:' で始まる鍵）。
-  //   見た目だけの設定なので取り消し・保存には入れない（Fusion は図と一緒に保存する＝あとで決める）
+  //   取り消しには入れない（見た目だけの設定）。保存の JSON には入れる（2026-12-04 ユーザー裁定「保存しろ」・Fusion も図と一緒に保存する）
   const [隠す, set隠す] = useState({});
+  const 隠すRef = useRef({});
+  隠すRef.current = 隠す;
   const 見せるか = (鍵) => {
     if (/^(origin|sketch):/.test(鍵)) return !!隠す['show:' + 鍵];
     return !隠す[鍵];
   };
   // ブラウザが開いているか・畳んだ組（原点は Fusion と同じく初めは畳む）
-  //   【初めは畳む・2026-12-03】3次元図の窓が小さく、開いたままだと初めの見え方で左の建屋を隠す
-  //   （検査で建屋Aの側面・盤が押せなくなって分かった）。見出しの〔▸ ブラウザ〕を押すと開く
-  const [ブラウザ開, setブラウザ開] = useState(false);
+  //   【初めから開いておく・2026-12-04 ユーザー裁定「開いておく」（Fusion 360 と同じ）】
+  //   （12-03 は、3次元図の窓が小さく開いたままだと左の建屋を隠すので畳んでいた）
+  const [ブラウザ開, setブラウザ開] = useState(true);
   const [ブラウザ畳み, setブラウザ畳み] = useState({ origin: true });
   //   【陽性対照】window.__FUSION_BROWSER = false で出さない（新しいツールバーを切ったときも出さない）
   const ブラウザを出すか = () => !(typeof window !== 'undefined'
@@ -2256,7 +2258,7 @@ window.App = function App() {
   // 建物データのjson保存/読込（spec 7.6: 今後の新規データはjson）
   const exportBuildingsJson = useCallback(() => {
     // 【2026-09-27】CSGボディも一緒に保存する（別ファイルにすると対応が取れなくなる）
-    const text = bcExportBuildings(buildingsRef.current || [], bodiesRef.current || [], planesRef.current || []);
+    const text = bcExportBuildings(buildingsRef.current || [], bodiesRef.current || [], planesRef.current || [], 隠すRef.current);
     const blob = new Blob([text], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -2274,6 +2276,8 @@ window.App = function App() {
     setBodies(r.bodies || []);
     // 【段U-4】作業平面。無い（古い）データなら空にする（読み込んだ図と一致させる）
     setPlanes(r.planes || []);
+    // ブラウザの目の状態も読み込んだ図に合わせる（無い古いデータは全部出す）
+    set隠す(r.hidden || {});
     let maxP = 0;
     (r.planes || []).forEach(q => { const m = /^cp(\d+)$/.exec(q.id); if (m) maxP = Math.max(maxP, +m[1]); });
     if (planeCounter.current < maxP) planeCounter.current = maxP;
@@ -6875,7 +6879,7 @@ window.App = function App() {
   useEffect(() => {
     window.__addSecForCheck = (p1, p2, edge) => finishSection(p1, p2, edge);
     // 保存・読込の往復を検査から回す（保存/読込の不具合はライブ検査では捕まらない）
-    window.__saveTextForCheck = () => bcExportBuildings(buildingsRef.current || [], bodiesRef.current || [], planesRef.current || []);
+    window.__saveTextForCheck = () => bcExportBuildings(buildingsRef.current || [], bodiesRef.current || [], planesRef.current || [], 隠すRef.current);
     // 立体の中身を検査から読む（体積・段の数・押し引きできる面）
     window.__bodiesForCheck = () => (bodiesRef.current || []).map(b => ({
       id: b.id, label: b.label, 段: (b.ops || []).map(o => o.kind + (o.mode && o.mode !== 'union' ? '(' + o.mode + ')' : '')),
@@ -7067,7 +7071,7 @@ window.App = function App() {
         再割当: x.再割当 || null }));
     // 保存・読み直し（作った形が記録に運ばれるかを検査から見る）
     window.__exportBuildingsForCheck = () =>
-      bcExportBuildings(buildingsRef.current || [], bodiesRef.current || [], planesRef.current || []);
+      bcExportBuildings(buildingsRef.current || [], bodiesRef.current || [], planesRef.current || [], 隠すRef.current);
     window.__importBuildingsForCheck = (t) => importBuildingsJson(t);
     // 立体を作り直す（段階フラグを切り替えた後に効かせる）
     window.__rebuildSolidsForCheck = () => setSolids(buildingsToSolids(buildingsRef.current || []));

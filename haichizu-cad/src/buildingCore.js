@@ -497,7 +497,7 @@ function bcFloorsOutOfRange(building) {
 //   建屋に属さない独立した立体（タンク・サイロ）も置けるため（Codex監査）。
 //   v1 のデータを読むと bodies は空になる（後方互換）。
 const BC_SCHEMA_VERSION = 2;
-function bcExportBuildings(buildings, bodies, planes) {
+function bcExportBuildings(buildings, bodies, planes, hidden) {
   const out = {
     version: BC_SCHEMA_VERSION,
     kind: 'wanol_buildings',
@@ -508,7 +508,20 @@ function bcExportBuildings(buildings, bodies, planes) {
   // 【作業平面（段U-4・2026-12-03）】〔構築 ▾ オフセット平面〕で作った平面。無ければ項目を書かない
   //   （古い版の読み手は知らない項目を無視するので、版の番号は上げない）
   if (Array.isArray(planes) && planes.length) out.planes = planes;
+  // 【ブラウザの目の状態・2026-12-04 ユーザー裁定「保存しろ。最終的に json として保存する際に状態を保存する」】
+  //   3次元図に出す／出さない（Fusion 360 も図と一緒に保存する）。鍵 → true の表（'bld:<id>' 等）。空なら項目を書かない
+  const 表示 = bcNormalizeHidden(hidden);
+  if (Object.keys(表示).length) out.hidden = 表示;
   return JSON.stringify(out, null, 2);
+}
+// 目の状態を安全な形に整える（鍵は文字列・値は true だけ。知らない形は落とす）
+function bcNormalizeHidden(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  Object.keys(raw).forEach(k => {
+    if (raw[k] === true && /^(show:)?(bld|body|plane|origin|sketch):/.test(k)) out[k] = true;
+  });
+  return out;
 }
 // 読んだ作業平面を安全な形に整える。枠（o,u,v,n）が数として読めない物は落とす（読み込み全体は失敗させない）
 function bcNormalizePlanes(raw) {
@@ -2969,7 +2982,8 @@ function bcImportBuildings(jsonText) {
     const bodies = bcNormalizeBodies(data.bodies);
     // 【段U-4】作業平面。無いデータなら空
     const planes = bcNormalizePlanes(data.planes);
-    return { ok: true, buildings, bodies, planes };
+    const hidden = bcNormalizeHidden(data.hidden);   // ブラウザの目の状態（無い古いデータは空＝全部出す）
+    return { ok: true, buildings, bodies, planes, hidden };
   } catch (e) {
     return { ok: false, error: 'jsonの読み込みに失敗: ' + e.message };
   }
