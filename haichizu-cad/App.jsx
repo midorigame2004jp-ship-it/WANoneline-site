@@ -8793,14 +8793,19 @@ window.App = function App() {
   //   位置と向きは 作業平面の枠 の基本3面そのもの（新しい判定を作らない）。大きさは敷地の短い辺の30%、
   //   敷地の真ん中に置く（正面・横の面はもともと敷地の真ん中を通る）。立てる面は地面から上へ
   //   下端M … X-Y の高さ[m]（省略時は〔下端〕。オフセット平面の元を選ぶときは 0＝原点）
-  const 基本平面の四角 = (axis, 下端M) => {
+  //   基本の3平面の四角の角4つ（立体の頂点と同じ単位：x,y グリッド・z メートル）
+  const 基本平面の角 = (axis, 下端M) => {
     const f = 作業平面の枠({ kind: 'base', axis }, 下端M != null ? 下端M : sweepBaseM); if (!f) return null;
     const S = Math.min(TW, TH) * 0.3, cx = TW / 2, cy = TH / 2;
     const 面の点 = axis === 'plan'
       ? [[cx - S / 2, cy - S / 2], [cx + S / 2, cy - S / 2], [cx + S / 2, cy + S / 2], [cx - S / 2, cy + S / 2]]
       : axis === 'elev' ? [[cx - S / 2, 0], [cx + S / 2, 0], [cx + S / 2, S], [cx - S / 2, S]]
       : [[cy - S / 2, 0], [cy + S / 2, 0], [cy + S / 2, S], [cy - S / 2, S]];
-    return 面の点.map(([u, v]) => { const r = 面の点を立体へ({ x: u, y: v }, f); return proj(r.x, r.y, _bldZPx(r.z)); });
+    return 面の点.map(([u, v]) => 面の点を立体へ({ x: u, y: v }, f));
+  };
+  const 基本平面の四角 = (axis, 下端M) => {
+    const 角 = 基本平面の角(axis, 下端M); if (!角) return null;
+    return 角.map(r => proj(r.x, r.y, _bldZPx(r.z)));
   };
   // ════ 作業平面（オフセット平面）・段U-4・2026-12-03 ════
   //   基本の3平面の四角と同じ大きさ（敷地の短い辺の30%）。単位はグリッド空間（z もグリッド）
@@ -8853,14 +8858,19 @@ window.App = function App() {
     return { 枠: { o: 足す(f.o), u: f.u, v: f.v, n: f.n }, 中心: 足す(c) };
   };
   //   平面の四角を画面の点4つへ（中心・大きさ・枠の u,v から）
-  const 平面の四角を画面へ = (枠, 中心, S) => {
+  //   平面の四角の角4つを立体の頂点と同じ単位で（x,y はグリッド・z はメートル）。
+  //   3次元図では建屋の面と同じ並べ方（奥→手前）に入れるので、立体の面と同じ形で渡す（2026-12-04）
+  const 平面の四角の角 = (枠, 中心, S) => {
     if (!枠 || !中心) return null;
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
     const h = (S || 基本の四角の大きさ()) / 2;
-    return [[-h, -h], [h, -h], [h, h], [-h, h]].map(([a, b]) => {
-      const q = { x: 中心.x + 枠.u.x * a + 枠.v.x * b, y: 中心.y + 枠.u.y * a + 枠.v.y * b, z: 中心.z + 枠.u.z * a + 枠.v.z * b };
-      return proj(q.x, q.y, _bldZPx(q.z * mpp));
-    });
+    return [[-h, -h], [h, -h], [h, h], [-h, h]].map(([a, b]) => ({
+      x: 中心.x + 枠.u.x * a + 枠.v.x * b, y: 中心.y + 枠.u.y * a + 枠.v.y * b,
+      z: (中心.z + 枠.u.z * a + 枠.v.z * b) * mpp }));
+  };
+  const 平面の四角を画面へ = (枠, 中心, S) => {
+    const 角 = 平面の四角の角(枠, 中心, S); if (!角) return null;
+    return 角.map(q => proj(q.x, q.y, _bldZPx(q.z)));
   };
   //   作業平面の記録の呼び名（設定窓の〔平面〕欄・ブラウザ）
   const 作業平面の呼び名 = (rec) => {
@@ -10048,7 +10058,15 @@ window.App = function App() {
     };
   }, [_bldPartHot]);
 
-  const _cabFaceList = useCallback((drawSolids) => {
+  // 【平面も同じ並びに入れる・2026-12-04 ユーザー報告「オフセット平面の枠線が、作った図形より手前に表示されてる」】
+  //   平面ら＝[{ 鍵, 種:'plane'|'origin'|'sketch', 頂点:[{x,y,z(メートル)}], … }]（作業平面・原点の平面・スケッチの輪郭）。
+  //   平面を、画面で重なる面ごとに前か後ろかで決めて、面の並びの正しい位置に差し込む（src/cabPlaneOrder.js）。平面が無ければ今までと同じ。
+  //   返す列には { 平面: 元の項目, projected, depth, edges, 層 } の項目が混ざる（solid は null）。
+  //   建屋の面は切らず、並びも変えない（平面のほうを切って差し込む）。層＝その面より前に差し込んだ平面の片の数。
+  //   旗 window.__CAB_PLANES_IN_ORDER = false で平面を列に入れない（従来＝上の層に重ねる）＝陽性対照。
+  // 平面を差し込んだ並びの控え（カメラの向き・立体・平面が同じなら使い回す）
+  const _平面の並びの控え = useRef(null);
+  const _cabFaceList = useCallback((drawSolids, 平面ら) => {
     // 観測（製品は読まない）: カメラ移動で何回・何ms 走るか。WebGL 化で減るのはここではない
     const _t0 = (typeof performance !== 'undefined') ? performance.now() : 0;
     const allFaces = [];
@@ -10093,11 +10111,53 @@ window.App = function App() {
       const cur = solidSign.get(k);
       if (!cur || it.depth < cur.depth) solidSign.set(k, { depth: it.depth, sign: it.area2 > 0 ? 1 : -1 });
     }
+    // 平面を面の並びの正しい位置に差し込む（建屋の面は切らず、並びも変えない。切るのは平面のほう）
+    // 【カメラの向きが同じなら使い回す・2026-12-04】奥行きは向き（az, el）と形だけで決まり、移動・拡大縮小に
+    //   左右されない（geometry.js の makeProjector）。向き・立体・平面が前回と同じなら、前回の並び（面の番号と
+    //   平面の片の3Dの形）を使い、片の画面の位置だけ投影し直す。移動・拡大縮小・カーソルを当てたときの描き直しで
+    //   平面の並べ直しを走らせない（建屋が多いときに重くしない）。旗 window.__CAB_PLANE_ORDER_CACHE = false で毎回並べ直す。
+    let 並び = allFaces, 片の数 = 0, 見た面 = 0, 使い回し = false;
+    if (平面ら && 平面ら.length && typeof cabOrderWithPlanes === 'function') {
+      const _g = (v) => ({ x: v.x, y: v.y, z: _bldZPx(v.z) });   // 立体の頂点（z メートル）→ グリッド空間
+      const _c = _camNow();
+      const _平面の鍵 = 平面ら.map(p => p.鍵 + ':' + p.頂点.map(v => v.x.toFixed(3) + ',' + v.y.toFixed(3) + ',' + v.z.toFixed(4)).join(';')).join('|');
+      const 前 = _平面の並びの控え.current;
+      const _使える = !(typeof window !== 'undefined' && window.__CAB_PLANE_ORDER_CACHE === false)
+        && 前 && 前.az === _c[0] && 前.el === _c[1] && 前.平面の鍵 === _平面の鍵
+        && 前.立体.length === (drawSolids || []).length && 前.立体.every((s, i) => s === drawSolids[i]);
+      if (_使える) {
+        使い回し = true; 片の数 = 前.片の数; 見た面 = 前.見た面;
+        並び = 前.列.map(t => {
+          if (t.面 != null) return Object.assign({}, allFaces[t.面], { 層: t.層 });
+          const projected = t.vs.map(v => proj(v.x, v.y, v.z));
+          let depth = 0, area2 = 0;
+          for (let i = 0; i < projected.length; i++) { const a = projected[i], b = projected[(i + 1) % projected.length];
+            depth += a.depth; area2 += a.x * b.y - b.x * a.y; }
+          return { 平面: 平面ら[t.平面番], solid: null, face: null, projected, depth: depth / projected.length,
+            area2, edges: t.edges, 層: t.層 };
+        });
+      } else {
+        const 面 = allFaces.map((it, i) => Object.assign(it, { vs: it.face.vertices.map(_g), _番: i }));
+        const 平 = 平面ら.map((p, i) => ({ vs: p.頂点.map(_g), 項目: p, 番: i }));
+        const r = cabOrderWithPlanes(面, 平, (x, y, z) => proj(x, y, z));
+        片の数 = r.片の数; 見た面 = r.見た面;
+        並び = r.列.map(e => (e.種 === '平面')
+          ? { 平面: e.元.項目, solid: null, face: null, projected: e.projected,
+              depth: e.depth, area2: e.area2, edges: e.edges, 層: e.層 }
+          : Object.assign({}, e.元, { 層: e.層 }));
+        _平面の並びの控え.current = { az: _c[0], el: _c[1], 平面の鍵: _平面の鍵, 立体: (drawSolids || []).slice(),
+          片の数, 見た面, 列: r.列.map(e => (e.種 === '平面')
+            ? { 平面番: e.元.番, vs: e.vs, edges: e.edges, 層: e.層 }
+            : { 面: e.元._番, 層: e.層 }) };
+      }
+    }
     if (typeof window !== 'undefined') {
       const a = window.__cabFaceListStat || (window.__cabFaceListStat = { 回: 0, ms: 0, 面: 0 });
       a.回++; a.ms += (performance.now() - _t0); a.面 = allFaces.length;
+      a.平面 = (平面ら && 平面ら.length) || 0; a.平面の片 = 片の数; a.見た面 = 見た面;
+      if (使い回し) a.使い回し = (a.使い回し || 0) + 1; else if (a.平面) a.並べ直し = (a.並べ直し || 0) + 1;
     }
-    return { allFaces, frontSign, solidSign };
+    return { allFaces: 並び, frontSign, solidSign };
   }, [proj]);
   // ── 地形の面を canvas に描く（2026-11-23）──
   // 色ごとにまとめて塗る＝ fillStyle の変更回数を段の数に抑える。形・色・順序は SVG 版と同じ。
@@ -16247,6 +16307,106 @@ window.App = function App() {
     }));
     return out;
   };
+  //   スケッチの原本の輪郭（立体の頂点と同じ単位：x,y グリッド・z メートル）。円弧の膨らみは展開して線にする
+  const スケッチの輪郭の点 = (x) => {
+    const src = x && x.棟 && x.棟._sketchSrc; if (!src) return null;
+    // 描いた面の枠（上からの面の高さは、その形の下端）
+    const 下端 = (x.棟._baseM != null) ? x.棟._baseM : (x.棟.zBottom || 0);
+    const f = 作業平面の枠(src.面 || { kind: 'base', axis: 'plan' }, 下端); if (!f) return null;
+    const pts = (typeof sketchExpand === 'function') ? sketchExpand(src.pts, { closed: true }) : src.pts;
+    if (!pts || pts.length < 2) return null;
+    return pts.map(p => 面の点を立体へ(p, f));
+  };
+
+  // ════ 3次元図の平面を建屋と同じ並びで描く・2026-12-04 ════
+  //   ユーザー報告「オフセット平面の枠線が、作った図形より手前に表示されてる」。
+  //   作業平面・原点の平面・スケッチの輪郭を、建屋を描いた後に**上の層**へ重ねていたので、
+  //   建屋の後ろを通る線まで建屋の手前に出ていた。ここで一覧を作り、建屋の面の列（_cabFaceList）に入れる。
+  //   名前の文字だけは上の層に残す（文字は隠れない方が読める）。
+  //   旗 window.__CAB_PLANES_IN_ORDER = false で従来（上の層に重ねる）＝陽性対照。
+  //   ★選ぶ途中にだけ出る物（基本の3平面の四角・オフセット平面の下見）は上の層のまま（押しやすさを優先）。
+  const 平面を並びに入れるか = () => !(typeof window !== 'undefined' && window.__CAB_PLANES_IN_ORDER === false);
+  const _3次元図の平面ら = () => {
+    if (!平面を並びに入れるか()) return [];
+    const out = [];
+    ['plan', 'elev', 'side'].forEach(a => {
+      if (!見せるか('origin:' + a)) return;
+      const 角 = 基本平面の角(a, 0);
+      if (角) out.push({ 鍵: 'origin:' + a, 種: 'origin', axis: a, 頂点: 角 });
+    });
+    (planes || []).forEach(cp => {
+      if (!見せるか('plane:' + cp.id)) return;
+      const 角 = 平面の四角の角(cp.枠, cp.中心, cp.大きさ);
+      if (角) out.push({ 鍵: 'plane:' + cp.id, 種: 'plane', cp, 頂点: 角 });
+    });
+    スケッチの一覧().filter(x => x.見える).forEach(x => {
+      const 頂点 = スケッチの輪郭の点(x);
+      // 点が2つの輪郭（線1本）は面にならないので上の層のまま描く
+      if (頂点 && 頂点.length >= 3) out.push({ 鍵: x.鍵, 種: 'sketch', sk: x, 頂点 });
+    });
+    return out;
+  };
+  //   線を引く辺だけを path にする（edges が false の辺＝平面で切った切り口は引かない）。続いた辺は1本の線にする
+  const _辺の線 = (projected, edges) => {
+    const n = (projected || []).length;
+    if (n < 2) return '';
+    const 引く = (i) => !edges || edges[i] !== false;
+    const 点 = (q) => q.x.toFixed(1) + ',' + q.y.toFixed(1);
+    if (!edges || edges.every(e => e !== false)) return 'M' + projected.map(点).join('L') + 'Z';
+    // 引かない辺の次から歩き始める（続いた辺が途中で切れないように）
+    let s = 0; for (let i = 0; i < n; i++) if (!引く((i + n - 1) % n)) { s = i; break; }
+    let d = '', 書いている = false;
+    for (let k = 0; k < n; k++) {
+      const i = (s + k) % n;
+      if (引く(i)) {
+        if (!書いている) { d += 'M' + 点(projected[i]); 書いている = true; }
+        d += 'L' + 点(projected[(i + 1) % n]);
+      } else 書いている = false;
+    }
+    return d;
+  };
+  //   平面を1枚描く（面の列の中の位置で呼ばれる）。塗りは線なし、線は元の辺だけ
+  const _平面を描く = (p, projected, edges, 層) => {
+    if (!p || !projected || projected.length < 2 || projected.some(q => !q)) return null;
+    const sc = Math.max(0.2, cabSvgScale || 1);
+    const 点列 = projected.map(q => q.x.toFixed(1) + ',' + q.y.toFixed(1)).join(' ');
+    const 線 = _辺の線(projected, edges);
+    const k = 'wp_' + p.鍵 + '_' + 層;
+    if (p.種 === 'origin') return (<g key={k}>
+      <polygon data-cab-origin-plane={p.axis} points={点列} fill="rgba(100,116,139,0.10)" stroke="none"
+        style={{ pointerEvents: 'none' }} />
+      {線 && <path d={線} fill="none" stroke="#64748B" strokeWidth={1 / sc} strokeDasharray={(4 / sc) + ',' + (3 / sc)}
+        style={{ pointerEvents: 'none' }} />}</g>);
+    if (p.種 === 'sketch') return (<g key={k}>
+      <polygon data-cab-sketch-outline={p.鍵} points={点列} fill="rgba(37,99,235,0.06)" stroke="none"
+        style={{ pointerEvents: 'none' }} />
+      {線 && <path d={線} fill="none" stroke="#2563EB" strokeWidth={1.6 / sc} strokeDasharray={(5 / sc) + ',' + (3 / sc)}
+        style={{ pointerEvents: 'none' }} />}</g>);
+    // 押して選ぶのは上の層の透明な押し場所（_作業平面の押し場所）。ここは見た目だけ（入力は受けない）
+    const cp = p.cp;
+    const 光 = _作業平面を選べるか() && 平面候補 === cp.id;
+    return (<g key={k}>
+      <polygon data-cab-work-plane={cp.id} points={点列}
+        fill={光 ? 'rgba(37,99,235,0.30)' : 'rgba(245,158,11,0.13)'} stroke="none"
+        style={{ pointerEvents: 'none' }} />
+      {線 && <path data-cab-work-plane-edge={cp.id} d={線} fill="none" stroke={光 ? '#2563EB' : '#D97706'}
+        strokeWidth={(光 ? 2.5 : 1.2) / sc} style={{ pointerEvents: 'none' }} />}</g>);
+  };
+  //   作業平面を押して選べる最中か（スケッチを作成の面選び・オフセット平面の元選び）
+  const _作業平面を選べるか = () => (面を選んでいる最中か() && !!(作業平面 && 作業平面.作図を抜ける)) || 構築面の元を選んでいるか();
+  //   【押し場所は上の層・2026-12-04】選ぶ途中は基本の3平面の四角が上の層に出るので、下の並びに描いた平面には
+  //   押した手が届かない。見た目は建屋と同じ並び、押し場所だけ上の層に透明で置く（前と同じ押しやすさ）。
+  //   押したときの動きは前と同じ（平面を選んだ → 元にしたか作業平面にしたか）
+  const _作業平面の押し場所 = (cp, q, 点列) => (
+    <polygon key={'hit' + cp.id} data-cab-work-plane-hit={cp.id} points={点列(q)} fill="rgba(0,0,0,0)" stroke="none"
+      style={{ pointerEvents: 'auto', cursor: 'pointer' }}
+      onMouseEnter={() => set平面候補(cp.id)}
+      onMouseLeave={() => set平面候補(v => v === cp.id ? null : v)}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => { e.stopPropagation(); set平面候補(null);
+        const rec = 構築面の記録(cp);
+        if (平面を選んだ(rec) === '元') return;
+        if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); }} />);
   //   左上に出る札（選んだ棟の大きさ・面に描く）はブラウザの右へずらす（重ならないように）
   const _左上の札の左 = () => !ブラウザを出すか() ? 8 : (ブラウザ開 ? 226 : 96);
   const 作業平面を消す = (id) => setPlanes(prev => prev.filter(q => q.id !== id));
@@ -20637,10 +20797,12 @@ window.App = function App() {
               const _drawSolids = [...(solids || []).filter(s2 => !s2 || !s2.buildingId || 見せるか('bld:' + s2.buildingId)),
                 ...((csgSolids && csgSolids.length) ? csgSolids.filter(s2 => !s2 || 見せるか('body:' + s2.id)) : []),
                 ...(sketchSolids || []), ...(previewSolids || [])];
-              if (!_drawSolids || _drawSolids.length === 0) return null;
+              // 【平面も建屋と同じ並びで描く・2026-12-04】作業平面・原点の平面・スケッチの輪郭（どれもブラウザの目で出す物）
+              const _平面ら = _3次元図の平面ら();
+              if ((!_drawSolids || _drawSolids.length === 0) && !_平面ら.length) return null;
               // 【面の列は _cabFaceList 1か所で作る・2026-11-23 段0】
               //   canvas 版と同じ列を使う（同じ並べ方を2か所に書かない）。
-              const { allFaces, frontSign: _frontSignFromList, solidSign: _solidSign } = _cabFaceList(_drawSolids);
+              const { allFaces, frontSign: _frontSignFromList, solidSign: _solidSign } = _cabFaceList(_drawSolids, _平面ら);
               const _frontSign = _frontSignFromList;   // 裏面カリングの符号も _cabFaceList が決める
               // 【円柱の側面は1つにまとめる・2026-11-24 ユーザー指示「円柱処理やれ」】
               //   円柱は 48角形なので側面が48面ある。**1枚の path にまとめれば要素は1つ**。
@@ -20654,7 +20816,9 @@ window.App = function App() {
               //   既定OFF（カメラを動かすたびに作るため）。検査が window.__CAB_FACE_OBS = true を立てる。
               const _観る = (typeof window !== 'undefined' && window.__CAB_FACE_OBS === true);
               const _観 = _観る ? [] : null;
-              const _要素 = allFaces.map(({ face, solid, projected, area2, depth }) => {
+              const _要素 = allFaces.map(({ face, solid, projected, area2, depth, 平面: _平面, edges: _辺, 層: _層 }) => {
+                // 【平面（作業平面・原点の平面・スケッチの輪郭）・2026-12-04】面の列の中の位置で描く
+                if (_平面) return _平面を描く(_平面, projected, _辺, _層);
                 // 裏を向いた三角形は描かない（閉じた立体なので外形はこれで出る）
                 if (_frontSign && solid._csg && area2 * _frontSign <= 0) return null;
                 // 【閉じた不透明な立体も裏面を描かない・2026-11-23 ユーザー報告「重い」】
@@ -20673,11 +20837,15 @@ window.App = function App() {
                 }
                 // 【円柱の側面をまとめる】上面・下面はそのまま。側面だけ1枚にする
                 if (_cylOne && solid._circle && face.type !== 'top' && face.type !== 'bottom') {
-                  if (_帯済.has(solid.id)) return null;   // 2枚目以降は描かない
-                  _帯済.add(solid.id);
+                  // 【平面で分けたときは、分けた側（層）ごとにまとめる・2026-12-04】
+                  //   平面の奥の側面と手前の側面を1枚にすると、平面との前後が崩れる
+                  const _帯鍵 = solid.id + '|' + (_層 != null ? _層 : '');
+                  if (_帯済.has(_帯鍵)) return null;   // 2枚目以降は描かない
+                  _帯済.add(_帯鍵);
                   const _全側 = [];
                   for (const it of allFaces) {
-                    if (it.solid.id !== solid.id) continue;
+                    if (!it.solid || it.solid.id !== solid.id) continue;
+                    if (_層 != null && it.層 !== _層) continue;
                     if (it.face.type === 'top' || it.face.type === 'bottom') continue;
                     _全側.push(it);
                   }
@@ -20719,7 +20887,7 @@ window.App = function App() {
                       }
                       _b /= _側.length;
                       const _f = (typeof csgShadeColor === 'function') ? csgShadeColor(_地, _b) : _地;
-                      return (<path key={`cyl_${solid.id}`} d={_d} fill={_f} fillOpacity={0.95}
+                      return (<path key={`cyl_${solid.id}_${_層 != null ? _層 : ""}`} d={_d} fill={_f} fillOpacity={0.95}
                         stroke="none" shapeRendering="crispEdges"
                         data-bld-face="1" data-cyl-side={solid.id}
                         style={{ pointerEvents: _面が入力を受けるか(solid) }} />);
@@ -20734,7 +20902,7 @@ window.App = function App() {
                     const _出 = [];
                     for (const _b of [..._束.keys()].sort((a, b) => a - b)) {
                       const _f = (typeof csgShadeColor === 'function') ? csgShadeColor(_地, _b) : _地;
-                      _出.push(<path key={`cyl_${solid.id}_${_b}`} d={_束.get(_b)} fill={_f} fillOpacity={0.95}
+                      _出.push(<path key={`cyl_${solid.id}_${_層 != null ? _層 : ""}_${_b}`} d={_束.get(_b)} fill={_f} fillOpacity={0.95}
                         stroke="none" shapeRendering="crispEdges"
                         data-bld-face="1" data-cyl-side={solid.id}
                         style={{ pointerEvents: _面が入力を受けるか(solid) }} />);
@@ -21872,21 +22040,23 @@ window.App = function App() {
             if (!並.length && !下見 && !原点.length && !輪郭ら.length) return null;
             const sc = Math.max(0.2, cabSvgScale || 1), 字 = 11 / sc;
             const 点列 = (q) => q.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+            // 【建屋と同じ並びで描いた平面はここでは名前だけ・2026-12-04】面と線は面の列（_平面を描く）が描く
+            const 並に入った = new Set(_3次元図の平面ら().map(p => p.鍵));
             return (
               <svg data-cab-work-planes
                 style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 35 }}
                 viewBox={'0 0 ' + CAB_W + ' ' + CAB_H} preserveAspectRatio="xMidYMid meet">
                 {原点.map(a => { const q = 基本平面の四角(a, 0); if (!q || q.some(p => !p)) return null;
                   return (<g key={'o' + a}>
-                    <polygon data-cab-origin-plane={a} points={点列(q)} fill="rgba(100,116,139,0.10)"
-                      stroke="#64748B" strokeWidth={1 / sc} strokeDasharray={(4 / sc) + ',' + (3 / sc)} />
+                    {!並に入った.has('origin:' + a) && <polygon data-cab-origin-plane={a} points={点列(q)} fill="rgba(100,116,139,0.10)"
+                      stroke="#64748B" strokeWidth={1 / sc} strokeDasharray={(4 / sc) + ',' + (3 / sc)} />}
                     <text x={q[3].x + 字 / 3} y={q[3].y - 字 / 3} fontSize={字} fill="#475569" paintOrder="stroke"
                       stroke="#FFFFFF" strokeWidth={字 / 4}>{作業平面の名[a]}</text></g>);
                 })}
                 {並.map(cp => { const q = 平面の四角を画面へ(cp.枠, cp.中心, cp.大きさ); if (!q || q.some(p => !p)) return null;
                   const 光 = 選べる && 平面候補 === cp.id;
                   return (<g key={cp.id}>
-                    <polygon data-cab-work-plane={cp.id} points={点列(q)}
+                    {!並に入った.has('plane:' + cp.id) && <polygon data-cab-work-plane={cp.id} points={点列(q)}
                       fill={光 ? 'rgba(37,99,235,0.30)' : 'rgba(245,158,11,0.13)'}
                       stroke={光 ? '#2563EB' : '#D97706'} strokeWidth={(光 ? 2.5 : 1.2) / sc}
                       style={{ pointerEvents: 選べる ? 'auto' : 'none', cursor: 'pointer' }}
@@ -21896,12 +22066,14 @@ window.App = function App() {
                       onClick={選べる ? ((e) => { e.stopPropagation(); set平面候補(null);
                         const rec = 構築面の記録(cp);
                         if (平面を選んだ(rec) === '元') return;
-                        if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); }) : undefined} />
+                        if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); }) : undefined} />}
+                    {並に入った.has('plane:' + cp.id) && 選べる && _作業平面の押し場所(cp, q, 点列)}
                     <text x={q[3].x + 字 / 3} y={q[3].y - 字 / 3} fontSize={字} fontWeight={700}
                       fill={光 ? '#1D4ED8' : '#B45309'} paintOrder="stroke" stroke="#FFFFFF" strokeWidth={字 / 4}
                       style={{ pointerEvents: 'none' }}>{cp.label}</text></g>);
                 })}
                 {輪郭ら.map(x => {
+                  if (並に入った.has(x.鍵)) return null;   // 面の列で描いた（2026-12-04）
                   // 描いた面の枠（上からの面の高さは、その形の下端）。円弧の膨らみは展開して線にする
                   const src = x.棟._sketchSrc;
                   const 下端 = (x.棟._baseM != null) ? x.棟._baseM : (x.棟.zBottom || 0);
