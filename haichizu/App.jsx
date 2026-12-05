@@ -11443,6 +11443,13 @@ window.App = function App() {
           return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
         const _乗せる閉道 = _道路のz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _道路のz, _許容) : _乗せる閉;
         const _道路の層 = (a) => !!_道路のz && (a.layer === 'road' || a.layer === 'roadedge') && !a.地面に乗せる;
+        // 【トンネルの破線はトンネルの中の高さ・2026-12-05 ユーザー指摘】道路の網のトンネルの区間（種 2）だけから高さを引く
+        //   （上を通る別の道路の高さを拾わないように種で絞る）。塗りは地面に隠されない層なので山越しに透けて見える。
+        //   旗 window.__TUNNEL_MARK_AT_DEPTH === false で従来（地面の上に乗せる）
+        const _トンネルの深さ = !!roadNet && !(typeof window !== 'undefined' && window.__TUNNEL_MARK_AT_DEPTH === false);
+        const _トンネルのz = _トンネルの深さ ? (x, y) => { const r = roadNet.引く(x, y, _道路の余白, (k) => k === 2);
+          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
+        const _乗せる閉トンネル = _トンネルのz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _トンネルのz, _許容) : _乗せる閉;
         const 面ら = [];
         for (const a of groundAreasShown) {
           if (!a) continue;
@@ -11459,7 +11466,7 @@ window.App = function App() {
           let 輪;
           // 輪3 … 起伏に乗せた輪（x, y, 高さ）
           let 輪3 = null;
-          const _乗 = _道路の層(a) ? _乗せる閉道 : _乗せる閉;
+          const _乗 = (a.トンネルの高さ && _トンネルの深さ) ? _乗せる閉トンネル : (_道路の層(a) ? _乗せる閉道 : _乗せる閉);
           if (_輪あり) 輪3 = _乗(a.輪);
           else if (_後で刻む) { const _帯 = gsiBandRing(a.中心線, (a.幅m || 2) / _px, _左, _右); 輪3 = (_帯 && _帯.length >= 3) ? _乗(_帯) : null; }
           else {

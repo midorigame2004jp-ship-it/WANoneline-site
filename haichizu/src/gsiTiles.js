@@ -1742,7 +1742,11 @@ function gsiGroundAreasForDisplay(areas, 隠す) {
 //   入口の「コ」の字の印は付けない（試作で見せてユーザーが不要と裁定）。
 //   取り込んだ物（groundAreas）には足さず、描く列にだけ足す（保存・数・検査は変わらない）。
 //   areas は道路の芯（芯線＝図面のグリッド座標・トンネルの印）を含む列。mpp＝グリッド1pxの実寸（m）。
-//   破線は地面の上に乗せる（地面に乗せる: true。道路の高さで乗せるとトンネルの高さ＝山の中に描かれて埋もれる）。
+//   【高さはトンネルの高さ・2026-12-05 ユーザー指摘「地面をなぞることによって地上を貼っているように見えてしまう。
+//     地面の中に入るわけだがそれは透過させるようにすれば構わない」】破線は**トンネルの中の高さ**（道路の網のトンネルの区間＝
+//     両端の入口の高さを道のりで直線に結んだ高さ）で描く（トンネルの高さ: true）。3次元図の塗りは地面に隠されない層なので、
+//     山の中を通る破線が山越しに透けて見える。旗 window.__TUNNEL_MARK_AT_DEPTH === false で従来（地面の上に乗せる）。
+//   平面の曲がり（カーブ）は地図の中心線の形そのまま。縦の高さはデータに無いので、入口2つの高さを直線で結んだ推定。
 //   旗 window.__ROAD_TUNNEL_MARK === false で出さない（呼び手の App.jsx が見る）。
 const GSI_TUNNEL_DASH = { 線m: 6, 空m: 4, 幅の割合: 0.35, 最小幅m: 1, 色: '#4B5563' };
 function gsiTunnelRouteMarks(areas, mpp) {
@@ -1751,7 +1755,7 @@ function gsiTunnelRouteMarks(areas, mpp) {
   const px = (m) => m / mpp, D = GSI_TUNNEL_DASH;
   const 出 = []; let n = 0;
   const 項 = (a, 中心線, 幅m) => ({ id: 'tm' + (++n), key: 'tm:' + n, layer: 'road', ftCode: a.ftCode, 塗る: true,
-    color: D.色, 種別: 'トンネルの道（破線）', 中心線, 幅m, 地面に乗せる: true });
+    color: D.色, 種別: 'トンネルの道（破線）', 中心線, 幅m, トンネルの高さ: true, 地面に乗せる: true });
   for (const a of T) {
     const P = a.芯線, 幅 = Math.max(D.最小幅m, (a.幅m || 4) * D.幅の割合), 線 = px(D.線m), 空 = px(D.空m);
     let 残 = 線, 引く = true, 今 = [P[0]];

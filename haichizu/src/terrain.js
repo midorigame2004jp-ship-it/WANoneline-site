@@ -269,6 +269,9 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
     let 前 = X.length; X.push(P[0].x); Y.push(P[0].y); 線の.push(li); 端.push(1); 元.push(1); 点種.push(種);
     for (let i = 1; i < P.length; i++) {
       const a = P[i - 1], b = P[i], Lg = Math.hypot(b.x - a.x, b.y - a.y);
+      // 【同じ位置が続く頂点は飛ばす・2026-12-05】長さ0の区間があると同じ位置に2つの点ができ、まとまらずに残っていた
+      //   （実測: 上尾トンネルの線の終わりの頂点が2つ重なり、その2点を T字の辺がつないでトンネルの真ん中に地面の高さが入った）
+      if (Lg < 1e-6 && o.長さ0も点にする !== true) { if (i === P.length - 1) 端[前] = 1; continue; }
       const n = Math.max(1, Math.min(2000, Math.ceil(Lg / 間隔)));
       for (let k = 1; k <= n; k++) {
         const id = X.length; X.push(a.x + (b.x - a.x) * k / n); Y.push(a.y + (b.y - a.y) * k / n); 線の.push(li);
@@ -282,13 +285,29 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
   const 親 = new Int32Array(N); for (let i = 0; i < N; i++) 親[i] = i;
   const 根 = (i) => { while (親[i] !== i) { 親[i] = 親[親[i]]; i = 親[i]; } return i; };
   const 升 = new Map(), cs = Math.max(寄せ, 1e-6);
-  const まとめ = { 元の点: 0, 途中の点: 0, 橋と道路の途中: 0 };
+  const まとめ = { 元の点: 0, 途中の点: 0, 橋と道路の途中: 0, 立体交差でつながなかった: 0 };
+  // 【立体交差はつながない・2026-12-05 ユーザー指摘のトンネル（上尾トンネル）で実測】
+  //   平面で 1m 以内に来た点を全部まとめていたので、トンネルの上を通る道路の点とトンネルの点がまとまり、
+  //   トンネルの真ん中が地上の道路の高さに引っ張られていた（入口 33m・53m なのに真ん中が 82m）。
+  //   本当のつなぎ目は「線の端（交差点・タイルの境目）」か「同じ線の頂点を共有する所」。
+  //   まとめるのは ①どちらかが線の端 ②両方とも元の頂点で、種類（普通・橋・トンネル）が同じ ときだけ。
+  //   刻んで足した点どうし・種類の違う途中の点どうしはまとめない（立体交差）。旗 o.立体交差もつなぐ === true で従来（陽性対照）。
+  const つなげる = (i, j) => {
+    if (o.立体交差もつなぐ === true) return true;
+    if (端[i] || 端[j]) return true;
+    if (元[i] && 元[j] && 点種[i] === 点種[j]) return true;
+    まとめ.立体交差でつながなかった++; return false;
+  };
   const 鍵 = (cx, cy) => cx * 73856093 ^ cy * 19349663;
   for (let i = 0; i < N; i++) {
     const cx = Math.floor(X[i] / cs), cy = Math.floor(Y[i] / cs); let 合 = -1;
-    for (let dx = -1; dx <= 1 && 合 < 0; dx++) for (let dy = -1; dy <= 1 && 合 < 0; dy++) {
+    // 【近くの点は全部まとめる・2026-12-05】従来は最初に見つかった1点だけとまとめ、同じ位置の3つ目の点が残ることがあった
+    const 全部 = o.立体交差もつなぐ !== true;
+    for (let dx = -1; dx <= 1 && (全部 || 合 < 0); dx++) for (let dy = -1; dy <= 1 && (全部 || 合 < 0); dy++) {
       const a = 升.get(鍵(cx + dx, cy + dy)); if (!a) continue;
-      for (const j of a) if (線の[j] !== 線の[i] && Math.hypot(X[j] - X[i], Y[j] - Y[i]) <= 寄せ) { 合 = j; break; }
+      for (const j of a) if (線の[j] !== 線の[i] && Math.hypot(X[j] - X[i], Y[j] - Y[i]) <= 寄せ && つなげる(i, j)) {
+        if (全部 && 合 >= 0 && 根(j) !== 根(i)) { 親[根(j)] = 根(i); continue; }
+        合 = j; if (!全部) break; else 親[根(i)] = 根(合); }
     }
     if (合 >= 0) {
       親[根(i)] = 根(合);
@@ -300,17 +319,25 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
     const k = 鍵(cx, cy); let a = 升.get(k); if (!a) 升.set(k, a = []); a.push(i);
   }
   // 線の端がほかの線の途中に来る（T字）ときは、いちばん近い点へ辺を足す
+  // 根ごとに、まとまった線の数（2以上＝ほかの線とつながっている）
+  const 合流 = new Int32Array(N);
+  { const 見た = new Map(); for (let i = 0; i < N; i++) { const r = 根(i); let S2 = 見た.get(r); if (!S2) 見た.set(r, S2 = new Set()); S2.add(線の[i]); }
+    for (const [r, S2] of 見た) 合流[r] = S2.size; }
   {
     const 升2 = new Map(), c2 = Math.max(T字, 1e-6);
     for (let i = 0; i < N; i++) { const k = 鍵(Math.floor(X[i] / c2), Math.floor(Y[i] / c2)); let a = 升2.get(k); if (!a) 升2.set(k, a = []); a.push(i); }
     for (let i = 0; i < N; i++) {
       if (!端[i]) continue;
+      // 【立体交差・2026-12-05】タイルの境目で切れた線の端（続きの線とまとまった点）は本当の行き止まりではないので T字にしない。
+      //   種類の違う線（トンネル・橋と普通の道路）へも T字でつながない（上を通る道路にトンネルの端を引っ張らない）。
+      if (o.立体交差もつなぐ !== true && 合流[根(i)] > 1) continue;
       const cx = Math.floor(X[i] / c2), cy = Math.floor(Y[i] / c2); let 最 = -1, 最d = T字;
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
         const a = 升2.get(鍵(cx + dx, cy + dy)); if (!a) continue;
-        for (const j of a) { if (線の[j] === 線の[i] || 根(j) === 根(i)) continue; const d = Math.hypot(X[j] - X[i], Y[j] - Y[i]); if (d < 最d) { 最d = d; 最 = j; } }
+        for (const j of a) { if (線の[j] === 線の[i] || 根(j) === 根(i)) continue; if (o.立体交差もつなぐ !== true && 点種[j] !== 点種[i]) continue; const d = Math.hypot(X[j] - X[i], Y[j] - Y[i]); if (d < 最d) { 最d = d; 最 = j; } }
       }
-      if (最 >= 0) { EA.push(i); EB.push(最); E種.push(0); E幅.push(Math.min(...[EA.length - 1].map(() => 1 / mpp))); }
+      // T字の辺の種類はつないだ線の種類（従来は常に普通＝トンネル・橋どうしの T字で中の点に地面の高さが入った）
+      if (最 >= 0) { EA.push(i); EB.push(最); E種.push(o.立体交差もつなぐ === true ? 0 : 点種[i]); E幅.push(Math.min(...[EA.length - 1].map(() => 1 / mpp))); }
     }
   }
   // 根で番号を詰める
@@ -382,6 +409,34 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
       let s = 0, w = 0; for (let k = 隣始[v]; k < 隣始[v + 1]; k++) { const c = 1 / 長[隣辺[k]]; s += c * Z[隣[k]]; w += c; }
       if (w > 0) { const nz = s / w; if (Math.abs(nz - Z[v]) > 最大) 最大 = Math.abs(nz - Z[v]); Z[v] = nz; } }
       if (最大 < 0.0005) break; } }
+  // 【一本道の橋・トンネルは両端を道のりで直線に結ぶ・2026-12-05】上の繰り返しは長い橋・トンネル（700m）では収まりきらず、
+  //   直線から 1m ほどずれた（入口 0m・30m で 1/4 の点が 6.4m＝直線なら 7.5m）。データの無い点のまとまりが
+  //   「枝分かれの無い一本道で、両端がデータのある点につながる」ときは、道のりで比例配分した高さにする（答えは同じ・正確）。
+  //   枝分かれがある・端が1つしか無いまとまりは上の結果のまま。旗 o.一本道は直線 === false で従来（陽性対照）。
+  if (o.一本道は直線 !== false) {
+    const 見 = new Uint8Array(M);
+    for (let v0 = 0; v0 < M; v0++) {
+      if (有[v0] || 見[v0]) continue;
+      const C = [v0]; 見[v0] = 1; const 境 = []; let 一本 = true;
+      for (let q = 0; q < C.length; q++) { const u = C[q];
+        if (隣始[u + 1] - 隣始[u] > 2) 一本 = false;
+        for (let k = 隣始[u]; k < 隣始[u + 1]; k++) { const w = 隣[k];
+          if (有[w]) 境.push({ u, w, e: 隣辺[k] }); else if (!見[w]) { 見[w] = 1; C.push(w); } } }
+      if (!一本 || 境.length !== 2 || 境[0].w === 境[1].w) continue;
+      const 道 = [], 距 = []; let 前 = 境[0].w, 今 = 境[0].u, s = 長[境[0].e], 安全 = 0;
+      while (安全++ <= C.length) {
+        道.push(今); 距.push(s);
+        if (今 === 境[1].u) { s += 長[境[1].e]; break; }
+        let 次 = -1, 次辺 = -1;
+        for (let k = 隣始[今]; k < 隣始[今 + 1]; k++) { const w = 隣[k]; if (w !== 前 && !有[w]) { 次 = w; 次辺 = 隣辺[k]; break; } }
+        if (次 < 0) { 道.length = 0; break; }
+        s += 長[次辺]; 前 = 今; 今 = 次;
+      }
+      if (道.length !== C.length || !(s > 0)) continue;
+      const za = Z[境[0].w], zb = Z[境[1].w];
+      for (let i = 0; i < 道.length; i++) Z[道[i]] = za + (zb - za) * 距[i] / s;
+    }
+  }
   // 5. 勾配を上限に収める
   //   【2026-12-05】辺ごとに差を半分ずつ縮める形（60周）は、長い坂（例: 30% の坂を 200m）だと収まりきらず 22% 残った。
   //   上限の勾配で下から支える面（U＝どの点からも G×道のり 以上は離れない、いちばん高い面）と
@@ -447,7 +502,13 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
     return 最;
   };
   const ms = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
-  return { 辺, 点の数: M, 橋の点, ms, 引く, 升目, mpp, まとめ };
+  // 観測（製品は読まない）: 橋・トンネルにつながる点のうち地面の高さを使う点（入口のはず）
+  const 橋トンネルの端 = [];
+  for (let v = 0; v < M && 橋トンネルの端.length < 200; v++) {
+    if (!有[v]) continue; const 種ら = new Set(); for (let k = 隣始[v]; k < 隣始[v + 1]; k++) 種ら.add(種[隣辺[k]]);
+    if (種ら.has(1) || 種ら.has(2)) 橋トンネルの端.push({ x: +PX[v].toFixed(1), y: +PY[v].toFixed(1), 種: [...種ら], 次数: 隣始[v + 1] - 隣始[v] });
+  }
+  return { 辺, 点の数: M, 橋の点, ms, 引く, 升目, mpp, まとめ, 橋トンネルの端 };
 }
 // 地面を道路に合わせる（道路の上は道路の高さ・その外 余白 は元の地面へなめらかに戻す）。橋・トンネルの下の地面は触らない。
 //   元の行は書き換えず、変える行だけ写して差し替える（大きな地形でも全部は写さない）。点が多すぎるときは何もしない（null）。
