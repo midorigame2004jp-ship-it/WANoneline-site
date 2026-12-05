@@ -12182,13 +12182,244 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     return escaped.split('\t').map(part => '<w:t xml:space="preserve">' + part + '</w:t>').join('<w:tab/>');
   }
 
-  function wordExport(pages) {
+  function wordLayoutTextBox(text, matrix, advance, style, viewport, vertical = false) {
+    const [a,b,c,d,x,y] = matrix;
+    const size = Math.hypot(c,d);
+    if (!text.trim() || !Number.isFinite(advance) || advance <= 0 || size < .5) return null;
+    const [originX,originY] = viewport.convertToViewportPoint(x,y);
+    const [endX,endY] = viewport.convertToViewportPoint(x+(vertical?-c:a),y+(vertical?-d:b));
+    const length = Math.hypot(endX-originX,endY-originY);
+    if (!length) return null;
+    const ux = (endX-originX)/length, uy = (endY-originY)/length;
+    const unit = Math.hypot(viewport.transform[0],viewport.transform[1]);
+    const fontSize = size * unit;
+    const ascent = fontSize * (Number.isFinite(style.ascent) ? clamp(style.ascent,.65,1.05) : .86);
+    const left = originX+uy*ascent, top = originY-ux*ascent;
+    const width = advance*unit, height = fontSize*1.22;
+    const quad = [[left,top],[left+ux*width,top+uy*width],
+      [left+ux*width-uy*height,top+uy*width+ux*height],[left-uy*height,top+ux*height]];
+    return {text,x:left,y:top,width,height,quad,fontSize,ascent,
+      serif:/(^|,|\s)serif($|,|\s)/i.test(style.fontFamily||''),
+      angle:Math.atan2(uy,ux)*180/Math.PI};
+  }
+
+  function wordLayoutTextOperators(operators, ops) {
+    const textOps = new Set([ops.showText,ops.showSpacedText,ops.nextLineShowText,ops.nextLineSetSpacingShowText]);
+    const stack = [];
+    let mode = 0, visible = false, invisible = false, clipping = false;
+    for (const [index, op] of operators.fnArray.entries()) {
+      if (op === ops.save || op === ops.paintFormXObjectBegin || op === ops.beginGroup) stack.push(mode);
+      else if (op === ops.restore || op === ops.paintFormXObjectEnd || op === ops.endGroup) mode = stack.pop() ?? 0;
+      else if (op === ops.setTextRenderingMode) mode = operators.argsArray[index][0];
+      else if (textOps.has(op)) {
+        visible ||= mode >= 0 && mode <= 2;
+        invisible ||= mode === 3;
+        clipping ||= mode >= 4;
+      }
+    }
+    return {visible,invisible,clipping,textOps};
+  }
+
+  // On a scan, replace OCR text only when the boundary provides a reliable flat paper colour.
+  function clearWordScanText(context, box, scale) {
+    const quad = box.quad.map(p => p.map(value => value*scale));
+    const [x0,y0,x1,y1] = pdfQuadBounds(quad);
+    const pad = Math.max(2,Math.min(5,Math.ceil(box.fontSize*scale*.12)));
+    const left = Math.max(0,Math.floor(x0)-pad), top = Math.max(0,Math.floor(y0)-pad);
+    const right = Math.min(context.canvas.width,Math.ceil(x1)+pad);
+    const bottom = Math.min(context.canvas.height,Math.ceil(y1)+pad);
+    if (right-left<5 || bottom-top<5) return false;
+    const {data,width,height} = context.getImageData(left,top,right-left,bottom-top);
+    const at = (x,y) => (y*width+x)*4;
+    const rgb = (x,y) => Array.from(data.subarray(at(x,y),at(x,y)+3));
+    const samples = [];
+    for (let x=0;x<width;x+=2) samples.push(rgb(x,0),rgb(x,height-1));
+    for (let y=1;y<height-1;y+=2) samples.push(rgb(0,y),rgb(width-1,y));
+    const background = [0,1,2].map(channel => samples.map(p=>p[channel]).sort((a,b)=>a-b)[samples.length>>1]);
+    const near = pixel => pixel.every((value,channel) => Math.abs(value-background[channel])<24);
+    if (samples.filter(near).length<samples.length*.78) return false;
+    // A rule continuing across both sides of the patch belongs to the page, not the text.
+    for (let y=1;y<height-1;y++) {
+      if (near(rgb(0,y)) || near(rgb(width-1,y))) continue;
+      let length=0;
+      for (let x=0;x<width;x++) if (!near(rgb(x,y))) length++;
+      if (length>width*.9) return false;
+    }
+    for (let x=1;x<width-1;x++) {
+      if (near(rgb(x,0)) || near(rgb(x,height-1))) continue;
+      let length=0;
+      for (let y=0;y<height;y++) if (!near(rgb(x,y))) length++;
+      if (length>height*.9) return false;
+    }
+    const [a,b,c,d] = quad, ex=b[0]-a[0],ey=b[1]-a[1], hx=d[0]-a[0],hy=d[1]-a[1];
+    const uLen=Math.hypot(ex,ey)||1, vLen=Math.hypot(hx,hy)||1;
+    context.save();
+    context.beginPath();
+    context.moveTo(a[0]-pad*(ex/uLen+hx/vLen),a[1]-pad*(ey/uLen+hy/vLen));
+    context.lineTo(b[0]+pad*(ex/uLen-hx/vLen),b[1]+pad*(ey/uLen-hy/vLen));
+    context.lineTo(c[0]+pad*(ex/uLen+hx/vLen),c[1]+pad*(ey/uLen+hy/vLen));
+    context.lineTo(d[0]-pad*(ex/uLen-hx/vLen),d[1]-pad*(ey/uLen-hy/vLen));
+    context.closePath();
+    context.clip();
+    context.fillStyle='rgb('+background.join(',')+')';
+    context.fillRect(left,top,right-left,bottom-top);
+    context.restore();
+    return true;
+  }
+
+  async function renderWordLayoutPage(doc,page,number,content,signal) {
+    const pdfjs = await ensurePdfJs(), ops = pdfjs.OPS;
+    const options = {annotationMode:pdfjs.AnnotationMode.DISABLE};
+    const operators = await page.getOperatorList(options);
+    signal.throwIfAborted();
+    const state = wordLayoutTextOperators(operators,ops);
+    const source = page.getViewport({scale:1});
+    const wordScale = Math.min(1,1584/Math.max(source.width,source.height));
+    const viewport = page.getViewport({scale:wordScale});
+    const scale = Math.min(2,4096/Math.max(source.width,source.height),Math.sqrt(4200000/(source.width*source.height)));
+    const raster = page.getViewport({scale});
+    const canvas = document.createElement('canvas');
+    canvas.width=Math.max(1,Math.ceil(raster.width));canvas.height=Math.max(1,Math.ceil(raster.height));
+    const context = canvas.getContext('2d',{alpha:false,willReadFrequently:state.invisible});
+    const pending = [], ocr = [];
+    let imageFallback = state.clipping;
+    if (!imageFallback && state.invisible) {
+      ocr.push(...await ocrBodyFrames(doc.file,number).catch(()=>[]));
+      // An imported text layer can be intermixed with visible PDF text. Keep the page's rendering
+      // when there is no reliable way to separate the two sources.
+      if(state.visible&&!ocr.length)imageFallback=true;
+    }
+    if (!imageFallback) {
+      const ocrBoxes=ocr.flatMap(row=>{
+        const width=Array.from(row.text).length*Math.hypot(row.matrix[0],row.matrix[1]);
+        const box=wordLayoutTextBox(row.text,row.matrix,width,{ascent:1},viewport);
+        return box?[{box,bounds:pdfQuadBounds(box.quad),text:row.text.replace(/\s+/g,'')}]:[];
+      });
+      for (const item of content.items) {
+        if (!item.str?.trim()||!item.transform) continue;
+        const vertical=item.dir==='ttb';
+        const box=wordLayoutTextBox(item.str,item.transform,vertical?item.height:item.width,content.styles[item.fontName]||{},viewport,vertical);
+        if(!box)continue;
+        // PDF.js can split one OCR line into several runs. Use the managed line only.
+        const [left,top,right,bottom]=pdfQuadBounds(box.quad),x=(left+right)/2,y=(top+bottom)/2;
+        if(ocrBoxes.some(({bounds,text})=>text.includes(item.str.replace(/\s+/g,''))&&
+          x>=bounds[0]&&x<=bounds[2]&&y>=bounds[1]&&y<=bounds[3]))continue;
+        pending.push({box,scan:state.invisible&&!state.visible});
+      }
+      pending.push(...ocrBoxes.map(({box})=>({box,scan:true})));
+      // A page containing painted glyphs without extractable Unicode stays as a faithful image.
+      if(state.visible&&!pending.some(entry=>!entry.scan))imageFallback=true;
+    }
+    try {
+      signal.throwIfAborted();
+      const task=page.render({...options,canvasContext:context,viewport:raster,background:'rgb(255,255,255)',
+        operationsFilter:imageFallback?null:(index,list)=>!state.textOps.has(list.fnArray[index])});
+      const cancel=()=>task.cancel();
+      signal.addEventListener('abort',cancel,{once:true});
+      try {await task.promise;}
+      catch(error) {signal.throwIfAborted();throw error;}
+      finally {signal.removeEventListener('abort',cancel);}
+      signal.throwIfAborted();
+      const boxes=[];
+      if(!imageFallback)for(const {box,scan} of pending){
+        if(scan&&!clearWordScanText(context,box,scale/wordScale)){imageFallback=true;continue;}
+        boxes.push(box);
+      }
+      const png=await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('ページ画像を作成できません。')),'image/png'));
+      signal.throwIfAborted();
+      return {width:viewport.width,height:viewport.height,boxes,png:new Uint8Array(await png.arrayBuffer()),imageFallback};
+    }finally{canvas.width=canvas.height=1;}
+  }
+
+  function wordPageSection(width, height, margin, nextPage = false) {
+    const twips = points => Math.max(1, Math.round(points*20));
+    const side = ['top','right','bottom','left'].map(name=>' w:'+name+'="'+margin+'"').join('');
+    return '<w:sectPr>' + (nextPage?'<w:type w:val="nextPage"/>':'') +
+      '<w:pgSz w:w="'+twips(width)+'" w:h="'+twips(height)+'"'+(width>height?' w:orient="landscape"':'')+'/>' +
+      '<w:pgMar'+side+' w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>';
+  }
+
+  function wordAnchoredDrawing(id, name, x, y, width, height, behind, contents) {
+    const emu = value => Math.round(value*12700);
+    return '<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" ' +
+      'relativeHeight="'+id+'" behindDoc="'+(behind?1:0)+'" locked="0" layoutInCell="1" allowOverlap="1">' +
+      '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>'+emu(x)+'</wp:posOffset></wp:positionH>' +
+      '<wp:positionV relativeFrom="page"><wp:posOffset>'+emu(y)+'</wp:posOffset></wp:positionV>' +
+      '<wp:extent cx="'+emu(width)+'" cy="'+emu(height)+'"/><wp:wrapNone/><wp:docPr id="'+id+'" name="'+name+'"/>' +
+      '<wp:cNvGraphicFramePr/><a:graphic>'+contents+'</a:graphic></wp:anchor></w:drawing></w:r>';
+  }
+
+  function wordPageImage(id, number, width, height) {
+    const extent = '<a:ext cx="'+Math.round(width*12700)+'" cy="'+Math.round(height*12700)+'"/>';
+    return wordAnchoredDrawing(id,'PDF page '+number,0,0,width,height,true,
+      '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>' +
+      '<pic:nvPicPr><pic:cNvPr id="'+id+'" name="page-'+number+'.png"/><pic:cNvPicPr/></pic:nvPicPr>' +
+      '<pic:blipFill><a:blip r:embed="rIdPage'+number+'"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
+      '<pic:spPr><a:xfrm><a:off x="0" y="0"/>'+extent+'</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>' +
+      '</pic:pic></a:graphicData>');
+  }
+
+  function wordEditableBox(id, box, measure) {
+    const {text,fontSize,serif}=box;
+    const font=serif?'Times New Roman':'Arial', eastAsia=serif?'Yu Mincho':'Yu Gothic';
+    measure.font=fontSize+'px '+(serif?'serif':'sans-serif');
+    const measured=Math.max(1,measure.measureText(text).width);
+    const percent=Math.round(clamp(box.width/measured*100,25,200));
+    const inlineWidth=Math.max(6,box.width+Math.max(3,fontSize*.35)), lineBoxHeight=Math.max(5,box.height+2);
+    const angle=(box.angle+360)%360, radians=angle*Math.PI/180;
+    const cardinal=Math.abs(angle-90)<.3?90:Math.abs(angle-270)<.3?270:0;
+    const direction=cardinal===90?'vert':cardinal===270?'vert270':'horz';
+    const rotation=cardinal?0:angle, width=cardinal?lineBoxHeight:inlineWidth,height=cardinal?inlineWidth:lineBoxHeight;
+    const cjk=/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
+    const offset=fontSize*(cjk ? .88 : .98)-box.ascent;
+    const left=box.x+Math.sin(radians)*offset,top=box.y-Math.cos(radians)*offset;
+    const x=cardinal===90?left-width:cardinal===270?left:left+(width*Math.cos(radians)-height*Math.sin(radians)-width)/2;
+    const y=cardinal===270?top-height:cardinal===90?top:top+(width*Math.sin(radians)+height*Math.cos(radians)-height)/2;
+    const size=Math.round(clamp(fontSize*2,2,3276)), lineHeight=Math.max(20,Math.round(box.height*20));
+    return wordAnchoredDrawing(id,'PDF text '+id,x,y,width,height,false,
+      '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp>' +
+      '<wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm rot="'+Math.round(rotation*60000)+'"><a:off x="0" y="0"/>' +
+      '<a:ext cx="'+Math.round(width*12700)+'" cy="'+Math.round(height*12700)+'"/></a:xfrm>' +
+      '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr>' +
+      '<wps:txbx><w:txbxContent><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="'+lineHeight+'" w:lineRule="exact"/></w:pPr>' +
+      '<w:r><w:rPr><w:rFonts w:ascii="'+font+'" w:hAnsi="'+font+'" w:eastAsia="'+eastAsia+'"/>' +
+      '<w:w w:val="'+percent+'"/><w:sz w:val="'+size+'"/><w:szCs w:val="'+size+'"/></w:rPr>' +
+      wordTextXml(text)+'</w:r></w:p></w:txbxContent></wps:txbx>' +
+      '<wps:bodyPr wrap="none" lIns="0" rIns="0" tIns="0" bIns="0" anchor="t" vert="'+direction+'"><a:noAutofit/></wps:bodyPr>' +
+      '</wps:wsp></a:graphicData>');
+  }
+
+  function wordLayoutDocument(pages) {
+    const media = [], relations = [];
+    const measure = document.createElement('canvas').getContext('2d');
+    const officeRelations = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+    let id=0;
+    const paragraphs=pages.map(({width,height,boxes,png},index)=>{
+      const number=index+1, filename='page-'+number+'.png';
+      media.push(['word/media/'+filename,png]);
+      relations.push('<Relationship Id="rIdPage'+number+'" Type="'+officeRelations+'image" Target="media/'+filename+'"/>');
+      const nextPage=number<pages.length;
+      const anchor='<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>' +
+        '<w:rPr><w:sz w:val="2"/></w:rPr>'+ (nextPage?wordPageSection(width,height,0,true):'') + '</w:pPr>';
+      return anchor+wordPageImage(++id,number,width,height)+boxes.map(box=>wordEditableBox(++id,box,measure)).join('')+'</w:p>';
+    }).join('');
+    const {width,height}=pages.at(-1);
+    const namespaces=' xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"' +
+      ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"' +
+      ' xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"' +
+      ' xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"' +
+      ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+    return {paragraphs,section:wordPageSection(width,height,0),namespaces,media,relations};
+  }
+
+  function wordExport(pages, pageLayout = false) {
     const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
     const wordNamespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
     const officeRelations = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
     const packageRelations = 'http://schemas.openxmlformats.org/package/2006/relationships';
-    const paragraphs = pages.map((page, index) => page.split(/\r\n?|\n/).map((line, row) =>
+    const layout = pageLayout ? wordLayoutDocument(pages) : null;
+    const paragraphs = layout?.paragraphs ?? pages.map((page, index) => page.split(/\r\n?|\n/).map((line, row) =>
       '<w:p>' + (index > 0 && row === 0 ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : '') +
       '<w:r>' + wordTextXml(line) + '</w:r></w:p>'
     ).join('')).join('');
@@ -12196,21 +12427,23 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       ['[Content_Types].xml', xml + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
         '<Default Extension="xml" ContentType="application/xml"/>' +
+        (layout?'<Default Extension="png" ContentType="image/png"/>':'') +
         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
         '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
         '</Types>'],
       ['_rels/.rels', xml + '<Relationships xmlns="' + packageRelations + '">' +
         '<Relationship Id="rId1" Type="' + officeRelations + 'officeDocument" Target="word/document.xml"/></Relationships>'],
-      ['word/document.xml', xml + '<w:document xmlns:w="' + wordNamespace + '"><w:body>' + paragraphs +
-        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>' +
-        '</w:sectPr></w:body></w:document>'],
+      ['word/document.xml', xml + '<w:document xmlns:w="' + wordNamespace + '"'+(layout?.namespaces||'')+'><w:body>' + paragraphs +
+        (layout?.section ?? wordPageSection(595.3,841.9,1134)) + '</w:body></w:document>'],
       ['word/_rels/document.xml.rels', xml + '<Relationships xmlns="' + packageRelations + '">' +
-        '<Relationship Id="rId1" Type="' + officeRelations + 'styles" Target="styles.xml"/></Relationships>'],
+        '<Relationship Id="rId1" Type="' + officeRelations + 'styles" Target="styles.xml"/>' +
+        (layout?.relations.join('')||'')+'</Relationships>'],
       ['word/styles.xml', xml + '<w:styles xmlns:w="' + wordNamespace + '"><w:docDefaults>' +
         '<w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Yu Gothic"/>' +
         '<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault>' +
         '<w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault>' +
-        '</w:docDefaults></w:styles>']
+        '</w:docDefaults></w:styles>'],
+      ...(layout?.media||[])
     ], mime);
   }
 
@@ -12222,8 +12455,9 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     });
     const contents = [], directory = [];
     let offset = 0, directorySize = 0;
-    for (const [path, text] of entries) {
-      const name = encoder.encode(path), bytes = encoder.encode(text);
+    if (entries.length > 65535) throw Error('Wordファイルのページを分けて書き出してください。');
+    for (const [path, value] of entries) {
+      const name = encoder.encode(path), bytes = typeof value === 'string' ? encoder.encode(value) : value;
       let crc = 0xffffffff;
       for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 0xff];
       crc ^= 0xffffffff;
@@ -12279,31 +12513,40 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
         signal.throwIfAborted();
         if (activeDocument() !== doc || doc.closed) throw new DOMException('PDFが切り替わりました。', 'AbortError');
       };
-      const pageTexts = [];
-      let textPages = 0;
+      const wordLayout = format === 'word-layout', word = wordLayout || format === 'word';
+      const outputPages = [];
+      let textPages = 0, imagePages = 0;
       for (const [index, number] of numbers.entries()) {
         check();
         const page = await getCachedPage(doc, number);
         check();
         const content = await cachedSelectableTextContent(page);
         check();
-        const text = format === 'word' ? wordPageText(content) : content.items
-          .filter(item => typeof item.str === 'string')
-          .map(item => item.str + (item.hasEOL ? '\n' : ''))
-          .join('').trim();
-        pageTexts.push(text);
-        if (text) textPages++;
+        if(wordLayout){
+          const layout = await renderWordLayoutPage(doc,page,number,content,signal);
+          check();
+          outputPages.push(layout);
+          if(layout.boxes.length)textPages++;
+          if(layout.imageFallback||!layout.boxes.length)imagePages++;
+        }else{
+          const text = word ? wordPageText(content) : content.items
+            .filter(item => typeof item.str === 'string')
+            .map(item => item.str + (item.hasEOL ? '\n' : ''))
+            .join('').trim();
+          outputPages.push(text);
+          if(text)textPages++;
+        }
         progress(index + 1, numbers.length);
         // Give long exports a chance to repaint and accept a cancel even with cached pages.
         if ((index + 1) % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
       }
       check();
-      if (!textPages) return null;
+      if (!textPages&&!wordLayout) return null;
       return {
-        blob: format === 'word' ? wordExport(pageTexts) :
-          new Blob(['\uFEFF', pageTexts.join('\n\n').replace(/\r\n?|\n/g, '\r\n')], {type: 'text/plain;charset=utf-8'}),
-        name: doc.file.name.replace(/\.pdf$/i, '') + (format === 'word' ? '.docx' : '.txt'),
-        textPages,
+        blob: word ? wordExport(outputPages,wordLayout) :
+          new Blob(['\uFEFF', outputPages.join('\n\n').replace(/\r\n?|\n/g, '\r\n')], {type: 'text/plain;charset=utf-8'}),
+        name: doc.file.name.replace(/\.pdf$/i, '') + (word ? '.docx' : '.txt'),
+        textPages,imagePages,
         pageCount: numbers.length
       };
     }
@@ -17097,7 +17340,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261205-word-export-214';mb.title='UI版 20261205-word-export-214';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261205-word-layout-215';mb.title='UI版 20261205-word-layout-215';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
@@ -17489,7 +17732,10 @@ function installTextExport(sectionName,formId,format){
  const word=format==='word';
  const textExportSection=panel.querySelector('[data-section="'+sectionName+'"]');
  textExportSection.innerHTML=`<form id="${formId}">
- ${word?'<p>PDFの本文とOCR文字を、編集可能なWord文書に変換します。</p>':''}
+ ${word?`<label>変換方式 <select name="wordLayout">
+  <option value="flow">編集しやすさを優先</option>
+  <option value="page">ページ配置を優先</option>
+ </select></label>`:''}
  <label>対象ページ <select name="scope"><option value="all">全ページ</option><option value="current">現在のページ</option><option value="range">ページを指定</option></select></label>
  <label data-text-export-range hidden>ページ番号・範囲 <input name="pages" placeholder="例 1-3,5"></label>
  <button type="submit" class="pk-print-primary">${word?'Wordファイルを保存':'テキストを保存'}</button>
@@ -17497,6 +17743,8 @@ function installTextExport(sectionName,formId,format){
  <p role="status"></p>
 </form>`;
  const textExportForm=$(formId),textExportScope=textExportForm.elements.scope,textExportPages=textExportForm.elements.pages;
+ const layoutChoice=textExportForm.elements.wordLayout;
+ if(layoutChoice&&new URLSearchParams(location.search).get('word-layout')==='page')layoutChoice.value='page';
  const textExportStatus=textExportForm.querySelector('[role=status]');
  const textExportCancel=textExportForm.querySelector('[data-text-export-cancel]');
  let textExportController=null,textExportDocumentId=null;
@@ -17531,20 +17779,24 @@ function installTextExport(sectionName,formId,format){
    if(textExportScope.value==='range')pages=pageEditNumbers(textExportPages.value,context.pageCount);
    if(textExportScope.value==='current')pages=[context.currentPage];
   }catch(error){textExportStatus.textContent=error.message;return;}
+  const layout=word&&layoutChoice.value==='page';
+  const processing=layout?'ページを再現しています':'PDFの文字を読み込んでいます';
   const controller=textExportController=new AbortController();
-  textExportStatus.textContent='PDFの文字を読み込んでいます…';
+  textExportStatus.textContent=processing+'…';
   syncTextExport();
   try{
    const result=await window.PakuribatTextExport.run(context.documentId,pages,controller.signal,(done,total)=>{
-    if(done===1||done===total||done%8===0)textExportStatus.textContent='PDFの文字を読み込んでいます（'+done+' / '+total+'ページ）…';
-   },format);
+    if(layout||done===1||done===total||done%8===0)textExportStatus.textContent=processing+'（'+done+' / '+total+'ページ）…';
+   },layout?'word-layout':format);
    if(controller.signal.aborted||panel.hidden||textExportSection.hidden)return;
    if(!result){
     textExportStatus.textContent='選んだページに書き出せる文字がありません。スキャン画像は「OCR・文字認識」を実行してください。';
     return;
    }
    downloadBlob(result.blob,result.name);
-   textExportStatus.textContent=result.textPages+' / '+result.pageCount+(word?'ページの文字をWordへ書き出しました。':'ページの文字を書き出しました。');
+   textExportStatus.textContent=layout?
+    result.pageCount+'ページをWordへ書き出しました。'+(result.imagePages?result.imagePages+'ページに画像として残した部分があります。':''):
+    result.textPages+' / '+result.pageCount+(word?'ページの文字をWordへ書き出しました。':'ページの文字を書き出しました。');
   }catch(error){
    if(!controller.signal.aborted)textExportStatus.textContent=error.name==='AbortError'?'書き出しを中止しました。':(word?'Wordに変換できませんでした。':'テキストを書き出せませんでした。')+error.message;
   }finally{
