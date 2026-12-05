@@ -1736,6 +1736,42 @@ function gsiGroundAreasForDisplay(areas, 隠す) {
   付.sort((p, q) => (p.b - q.b) || (p.i - q.i));
   return 付.map(x => x.a);
 }
+// 【トンネルの通る道を破線で示す・2026-12-05 ユーザー裁定「コの字は不要。それ以外は提案のとおり点線などに変更してくれ」】
+//   トンネルの道路は山の中を通るので塗らない（2026-12-04）。そのままだと入口で道路が途切れて見えるので、
+//   地図の記号にならって**トンネルの通る道を細い破線**で示す（6m 引いて 4m 空ける・道路の幅の35%・灰色）。
+//   入口の「コ」の字の印は付けない（試作で見せてユーザーが不要と裁定）。
+//   取り込んだ物（groundAreas）には足さず、描く列にだけ足す（保存・数・検査は変わらない）。
+//   areas は道路の芯（芯線＝図面のグリッド座標・トンネルの印）を含む列。mpp＝グリッド1pxの実寸（m）。
+//   破線は地面の上に乗せる（地面に乗せる: true。道路の高さで乗せるとトンネルの高さ＝山の中に描かれて埋もれる）。
+//   旗 window.__ROAD_TUNNEL_MARK === false で出さない（呼び手の App.jsx が見る）。
+const GSI_TUNNEL_DASH = { 線m: 6, 空m: 4, 幅の割合: 0.35, 最小幅m: 1, 色: '#4B5563' };
+function gsiTunnelRouteMarks(areas, mpp) {
+  const T = (areas || []).filter(a => a && Array.isArray(a.芯線) && a.芯線.length >= 2 && a.トンネル);
+  if (!T.length || !(mpp > 0)) return [];
+  const px = (m) => m / mpp, D = GSI_TUNNEL_DASH;
+  const 出 = []; let n = 0;
+  const 項 = (a, 中心線, 幅m) => ({ id: 'tm' + (++n), key: 'tm:' + n, layer: 'road', ftCode: a.ftCode, 塗る: true,
+    color: D.色, 種別: 'トンネルの道（破線）', 中心線, 幅m, 地面に乗せる: true });
+  for (const a of T) {
+    const P = a.芯線, 幅 = Math.max(D.最小幅m, (a.幅m || 4) * D.幅の割合), 線 = px(D.線m), 空 = px(D.空m);
+    let 残 = 線, 引く = true, 今 = [P[0]];
+    for (let k = 1; k < P.length; k++) {
+      let x0 = P[k - 1].x, y0 = P[k - 1].y; const x1 = P[k].x, y1 = P[k].y;
+      let d = Math.hypot(x1 - x0, y1 - y0);
+      while (d > 1e-9) {
+        const t = Math.min(1, 残 / d), x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+        if (引く) 今.push({ x, y });
+        残 -= Math.min(残, d); d -= Math.hypot(x - x0, y - y0); x0 = x; y0 = y;
+        if (残 <= 1e-9) {
+          if (引く && 今.length >= 2) 出.push(項(a, 今, 幅));
+          引く = !引く; 残 = 引く ? 線 : 空; 今 = 引く ? [{ x, y }] : [];
+        }
+      }
+    }
+    if (引く && 今.length >= 2) 出.push(項(a, 今, 幅));
+  }
+  return 出;
+}
 const GSI_IMPORT_MAX = 400;      // 一度に取り込む上限（3次元図が重くなるため）。opts.上限 を渡せばそちらが優先
 // 【取り込みの上限は歯車で選ぶ・2026-11-28 ユーザー要望「建物読み込みの上限もっと上げてくれ。というか設定できるようにしてくれ」】
 //   値は「1つの種類（建物・構造物・水面・道路）あたりの件数」。選択肢の表はここ1か所（App.jsx の歯車の台帳もこれから作る）。

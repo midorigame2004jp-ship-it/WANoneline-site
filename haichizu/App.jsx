@@ -1826,7 +1826,12 @@ window.App = function App() {
   // 【道路の芯は描く列に入れない・2026-12-05】道路の芯（芯線を持つ物＝高さの計算用）は塗らないので、描く列・種類ごとの数から外す
   //   （道路の高さの網 roadNet は groundAreas 全部から芯を読む）。
   const groundAreasShown = useMemo(() => {
-    const 塗る物 = groundAreas.some(a => a && Array.isArray(a.芯線)) ? groundAreas.filter(a => !(a && Array.isArray(a.芯線))) : groundAreas;
+    let 塗る物 = groundAreas.some(a => a && Array.isArray(a.芯線)) ? groundAreas.filter(a => !(a && Array.isArray(a.芯線))) : groundAreas;
+    // 【トンネルの通る道を破線で・2026-12-05 ユーザー裁定】描く列にだけ足す。旗 window.__ROAD_TUNNEL_MARK === false で出さない（従来）
+    if (!(typeof window !== 'undefined' && window.__ROAD_TUNNEL_MARK === false) && typeof gsiTunnelRouteMarks === 'function') {
+      const _印 = gsiTunnelRouteMarks(groundAreas, _bldZMpp());
+      if (_印.length) 塗る物 = 塗る物.concat(_印);
+    }
     if ((typeof window !== 'undefined' && window.__GROUND_KIND_FILTER === false) || typeof gsiGroundAreasForDisplay !== 'function') return 塗る物;
     return gsiGroundAreasForDisplay(塗る物, _地面の塗りを隠す);
   }, [groundAreas, _地面の塗りを隠す]);
@@ -11437,7 +11442,7 @@ window.App = function App() {
           if (r) _道路で乗せた++; else _道路の外++;
           return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
         const _乗せる閉道 = _道路のz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _道路のz, _許容) : _乗せる閉;
-        const _道路の層 = (a) => !!_道路のz && (a.layer === 'road' || a.layer === 'roadedge');
+        const _道路の層 = (a) => !!_道路のz && (a.layer === 'road' || a.layer === 'roadedge') && !a.地面に乗せる;
         const 面ら = [];
         for (const a of groundAreasShown) {
           if (!a) continue;

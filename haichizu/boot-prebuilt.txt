@@ -1,4 +1,4 @@
-3342648-r4dx4o
+3344748-197elub
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;// ===== models/equipmentMaster.js =====
 /**
  * equipmentMaster.js
@@ -6193,7 +6193,15 @@ const GSI_GROUND_KINDS=[{分類:'水面'},{分類:'水部の構造物（面）'}
 //   層は item.layer（無ければ key の先頭＝取り込みの key は「層の名前:…」。2026-11-30 より前に保存した図の道路・水面もこれで分かる）
 function gsiGroundKindOf(item){if(!item)return null;const 層=item.layer||(typeof item.key==='string'?item.key.split(':')[0]:null);const 表=層&&GSI_IMPORT_LAYERS[層];if(!表||!表.分類)return null;if(typeof 表.分類==='string')return 表.分類;const ft=item.ftCode!=null?item.ftCode:item._src&&item._src.ftCode;return 表.分類[ft]||null;}// 表示する地面の塗りだけを、描く順（GSI_GROUND_KINDS の順・同じ分類の中は元の順）に並べて返す。
 //   隠す … 表示しない種類の印（ビット）。同じ規則を平面図・3次元図が使う（ここ1か所）
-function gsiGroundAreasForDisplay(areas,隠す){if(!Array.isArray(areas)||!areas.length)return areas||[];const 番=new Map(GSI_GROUND_KINDS.map((k,i)=>[k.分類,i]));const 付=[];areas.forEach((a,i)=>{if(!a)return;const k=gsiGroundKindOf(a),b=k!=null&&番.has(k)?番.get(k):-1;if(b>=0&&(隠す||0)&1<<b)return;付.push({a,b,i});});付.sort((p,q)=>p.b-q.b||p.i-q.i);return 付.map(x=>x.a);}const GSI_IMPORT_MAX=400;// 一度に取り込む上限（3次元図が重くなるため）。opts.上限 を渡せばそちらが優先
+function gsiGroundAreasForDisplay(areas,隠す){if(!Array.isArray(areas)||!areas.length)return areas||[];const 番=new Map(GSI_GROUND_KINDS.map((k,i)=>[k.分類,i]));const 付=[];areas.forEach((a,i)=>{if(!a)return;const k=gsiGroundKindOf(a),b=k!=null&&番.has(k)?番.get(k):-1;if(b>=0&&(隠す||0)&1<<b)return;付.push({a,b,i});});付.sort((p,q)=>p.b-q.b||p.i-q.i);return 付.map(x=>x.a);}// 【トンネルの通る道を破線で示す・2026-12-05 ユーザー裁定「コの字は不要。それ以外は提案のとおり点線などに変更してくれ」】
+//   トンネルの道路は山の中を通るので塗らない（2026-12-04）。そのままだと入口で道路が途切れて見えるので、
+//   地図の記号にならって**トンネルの通る道を細い破線**で示す（6m 引いて 4m 空ける・道路の幅の35%・灰色）。
+//   入口の「コ」の字の印は付けない（試作で見せてユーザーが不要と裁定）。
+//   取り込んだ物（groundAreas）には足さず、描く列にだけ足す（保存・数・検査は変わらない）。
+//   areas は道路の芯（芯線＝図面のグリッド座標・トンネルの印）を含む列。mpp＝グリッド1pxの実寸（m）。
+//   破線は地面の上に乗せる（地面に乗せる: true。道路の高さで乗せるとトンネルの高さ＝山の中に描かれて埋もれる）。
+//   旗 window.__ROAD_TUNNEL_MARK === false で出さない（呼び手の App.jsx が見る）。
+const GSI_TUNNEL_DASH={線m:6,空m:4,幅の割合:0.35,最小幅m:1,色:'#4B5563'};function gsiTunnelRouteMarks(areas,mpp){const T=(areas||[]).filter(a=>a&&Array.isArray(a.芯線)&&a.芯線.length>=2&&a.トンネル);if(!T.length||!(mpp>0))return[];const px=m=>m/mpp,D=GSI_TUNNEL_DASH;const 出=[];let n=0;const 項=(a,中心線,幅m)=>({id:'tm'+ ++n,key:'tm:'+n,layer:'road',ftCode:a.ftCode,塗る:true,color:D.色,種別:'トンネルの道（破線）',中心線,幅m,地面に乗せる:true});for(const a of T){const P=a.芯線,幅=Math.max(D.最小幅m,(a.幅m||4)*D.幅の割合),線=px(D.線m),空=px(D.空m);let 残=線,引く=true,今=[P[0]];for(let k=1;k<P.length;k++){let x0=P[k-1].x,y0=P[k-1].y;const x1=P[k].x,y1=P[k].y;let d=Math.hypot(x1-x0,y1-y0);while(d>1e-9){const t=Math.min(1,残/d),x=x0+(x1-x0)*t,y=y0+(y1-y0)*t;if(引く)今.push({x,y});残-=Math.min(残,d);d-=Math.hypot(x-x0,y-y0);x0=x;y0=y;if(残<=1e-9){if(引く&&今.length>=2)出.push(項(a,今,幅));引く=!引く;残=引く?線:空;今=引く?[{x,y}]:[];}}}if(引く&&今.length>=2)出.push(項(a,今,幅));}return 出;}const GSI_IMPORT_MAX=400;// 一度に取り込む上限（3次元図が重くなるため）。opts.上限 を渡せばそちらが優先
 // 【取り込みの上限は歯車で選ぶ・2026-11-28 ユーザー要望「建物読み込みの上限もっと上げてくれ。というか設定できるようにしてくれ」】
 //   値は「1つの種類（建物・構造物・水面・道路）あたりの件数」。選択肢の表はここ1か所（App.jsx の歯車の台帳もこれから作る）。
 const GSI_IMPORT_MAX_CHOICES=[{v:0,件:400,label:'400件（従来）'},{v:1,件:1000,label:'1,000件'},{v:2,件:2000,label:'2,000件'},{v:3,件:5000,label:'5,000件'},{v:4,件:10000,label:'10,000件'},{v:5,件:Infinity,label:'上限なし'}];const GSI_IMPORT_MAX_DEFAULT=2;// 2,000件
@@ -8905,7 +8913,8 @@ const[groundAreas,setGroundAreas]=useState([]);// 【描くのは表示する種
 //   旗 window.__GROUND_KIND_FILTER = false で従来（全部・取り込んだ順）
 const _地面の塗りを隠す=uiSettingValue(uiSettings,'gsiGroundHide')||0;// 【道路の芯は描く列に入れない・2026-12-05】道路の芯（芯線を持つ物＝高さの計算用）は塗らないので、描く列・種類ごとの数から外す
 //   （道路の高さの網 roadNet は groundAreas 全部から芯を読む）。
-const groundAreasShown=useMemo(()=>{const 塗る物=groundAreas.some(a=>a&&Array.isArray(a.芯線))?groundAreas.filter(a=>!(a&&Array.isArray(a.芯線))):groundAreas;if(typeof window!=='undefined'&&window.__GROUND_KIND_FILTER===false||typeof gsiGroundAreasForDisplay!=='function')return 塗る物;return gsiGroundAreasForDisplay(塗る物,_地面の塗りを隠す);},[groundAreas,_地面の塗りを隠す]);if(typeof window!=='undefined')window.__groundAreasShownForCheck=()=>groundAreasShown;// 検査用（製品は読まない）
+const groundAreasShown=useMemo(()=>{let 塗る物=groundAreas.some(a=>a&&Array.isArray(a.芯線))?groundAreas.filter(a=>!(a&&Array.isArray(a.芯線))):groundAreas;// 【トンネルの通る道を破線で・2026-12-05 ユーザー裁定】描く列にだけ足す。旗 window.__ROAD_TUNNEL_MARK === false で出さない（従来）
+if(!(typeof window!=='undefined'&&window.__ROAD_TUNNEL_MARK===false)&&typeof gsiTunnelRouteMarks==='function'){const _印=gsiTunnelRouteMarks(groundAreas,_bldZMpp());if(_印.length)塗る物=塗る物.concat(_印);}if(typeof window!=='undefined'&&window.__GROUND_KIND_FILTER===false||typeof gsiGroundAreasForDisplay!=='function')return 塗る物;return gsiGroundAreasForDisplay(塗る物,_地面の塗りを隠す);},[groundAreas,_地面の塗りを隠す]);if(typeof window!=='undefined')window.__groundAreasShownForCheck=()=>groundAreasShown;// 検査用（製品は読まない）
 // === 建物undo/redo ===
 // mousedown〜mouseupを1操作としてカウント。ドラッグ中の連続setBuildings→1undo
 // 【2026-09-29】立体（bodies）も同じ1つの stack で戻す。別の stack にすると
@@ -11693,7 +11702,7 @@ const _旗=k=>typeof window!=='undefined'&&window[k]===false;const _鍵=[_div,te
 const _zAt=(x,y)=>typeof terrainZAt==='function'?terrainZAt(terrainDraw,TW,TH,x,y,terrainExag,_terrainMToPx(),_div):0;const _間引く=!_旗('__GROUND_DRAPE_SIMPLIFY')&&typeof terrainDrapeRing==='function';const _許容=0.1*(terrainExag||1)*(_terrainMToPx()||1);const _乗せる閉=R=>_間引く?terrainDrapeRing(R,terrainDraw,TW,TH,_div,_zAt,_許容):_高さ(_刻む閉(R));// 【道路は道路の高さに乗せる・2026-12-04】道路・道路の縁の塗りは、中心線の近く（半幅＋8m 以内）なら道路の網の高さ（roadNet）。
 //   橋は谷の上を渡り、通常の道路は勾配の上限に収めた高さ。網の外（広場など・中心線から 半幅＋8m より遠い）は地面の高さ。旗 __ROAD_PROFILE_SMOOTH=false で従来
 // 余白 8m: 縁の線の面の頂点は、交差点の角などで中心線から 半幅＋2〜10m 離れる（実測）
-const _道路の余白=roadNet?8/(roadNet.mpp||0.1):0;let _道路で乗せた=0,_道路の外=0;const _道路のz=roadNet?(x,y)=>{const r=roadNet.引く(x,y,_道路の余白);if(r)_道路で乗せた++;else _道路の外++;return r?(r.z-(terrainDraw.baseElev||0))*(terrainExag||1)*(_terrainMToPx()||1):_zAt(x,y);}:null;const _乗せる閉道=_道路のz?R=>terrainDrapeRing(R,terrainDraw,TW,TH,_div,_道路のz,_許容):_乗せる閉;const _道路の層=a=>!!_道路のz&&(a.layer==='road'||a.layer==='roadedge');const 面ら=[];for(const a of groundAreasShown){if(!a)continue;// 【形（輪）で持つ面＝交差点の角・2026-11-27】輪の辺を地面の格子の間隔で刻んで起伏に乗せる
+const _道路の余白=roadNet?8/(roadNet.mpp||0.1):0;let _道路で乗せた=0,_道路の外=0;const _道路のz=roadNet?(x,y)=>{const r=roadNet.引く(x,y,_道路の余白);if(r)_道路で乗せた++;else _道路の外++;return r?(r.z-(terrainDraw.baseElev||0))*(terrainExag||1)*(_terrainMToPx()||1):_zAt(x,y);}:null;const _乗せる閉道=_道路のz?R=>terrainDrapeRing(R,terrainDraw,TW,TH,_div,_道路のz,_許容):_乗せる閉;const _道路の層=a=>!!_道路のz&&(a.layer==='road'||a.layer==='roadedge')&&!a.地面に乗せる;const 面ら=[];for(const a of groundAreasShown){if(!a)continue;// 【形（輪）で持つ面＝交差点の角・2026-11-27】輪の辺を地面の格子の間隔で刻んで起伏に乗せる
 const _輪あり=Array.isArray(a.輪)&&a.輪.length>=3;if(!_輪あり&&(!Array.isArray(a.中心線)||a.中心線.length<2))continue;// 【左右の幅を点ごとに・2026-11-27】幅は道路の縁の線から実測した左右の半幅（無ければ 幅m の一定幅）。
 //   先に帯（輪）を作ってから、**輪の辺**を地面の格子の間隔で刻む（中心線を刻んでから帯にすると、
 //   刻んで増えた点に左右の幅が無い）。旗 __ROAD_BAND_THEN_RESAMPLE=false で従来（中心線を刻んでから帯）。
