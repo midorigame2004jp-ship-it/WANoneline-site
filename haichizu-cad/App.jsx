@@ -16322,7 +16322,7 @@ window.App = function App() {
   //   ユーザー報告「オフセット平面の枠線が、作った図形より手前に表示されてる」。
   //   作業平面・原点の平面・スケッチの輪郭を、建屋を描いた後に**上の層**へ重ねていたので、
   //   建屋の後ろを通る線まで建屋の手前に出ていた。ここで一覧を作り、建屋の面の列（_cabFaceList）に入れる。
-  //   名前の文字だけは上の層に残す（文字は隠れない方が読める）。
+  //   図の中には平面の名前を出さない（2026-12-04 ユーザー裁定「Fusion 360 に合わせる」。名前は左上のブラウザで見る）。
   //   旗 window.__CAB_PLANES_IN_ORDER = false で従来（上の層に重ねる）＝陽性対照。
   //   ★選ぶ途中にだけ出る物（基本の3平面の四角・オフセット平面の下見）は上の層のまま（押しやすさを優先）。
   const 平面を並びに入れるか = () => !(typeof window !== 'undefined' && window.__CAB_PLANES_IN_ORDER === false);
@@ -22040,8 +22040,11 @@ window.App = function App() {
             if (!並.length && !下見 && !原点.length && !輪郭ら.length) return null;
             const sc = Math.max(0.2, cabSvgScale || 1), 字 = 11 / sc;
             const 点列 = (q) => q.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
-            // 【建屋と同じ並びで描いた平面はここでは名前だけ・2026-12-04】面と線は面の列（_平面を描く）が描く
+            // 【建屋と同じ並びで描いた平面はここでは押し場所だけ・2026-12-04】面と線は面の列（_平面を描く）が描く
             const 並に入った = new Set(_3次元図の平面ら().map(p => p.鍵));
+            // 【図の中に平面の名前を出さない・2026-12-04 ユーザー裁定「Fusion 360 に合わせる」】名前は左上のブラウザで見る。
+            //   旗 window.__CAB_PLANE_LABELS = true で従来（四角の角に名前を出す）＝陽性対照
+            const 名前を出す = (typeof window !== 'undefined' && window.__CAB_PLANE_LABELS === true);
             return (
               <svg data-cab-work-planes
                 style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 35 }}
@@ -22050,8 +22053,8 @@ window.App = function App() {
                   return (<g key={'o' + a}>
                     {!並に入った.has('origin:' + a) && <polygon data-cab-origin-plane={a} points={点列(q)} fill="rgba(100,116,139,0.10)"
                       stroke="#64748B" strokeWidth={1 / sc} strokeDasharray={(4 / sc) + ',' + (3 / sc)} />}
-                    <text x={q[3].x + 字 / 3} y={q[3].y - 字 / 3} fontSize={字} fill="#475569" paintOrder="stroke"
-                      stroke="#FFFFFF" strokeWidth={字 / 4}>{作業平面の名[a]}</text></g>);
+                    {名前を出す && <text data-cab-plane-label={'origin:' + a} x={q[3].x + 字 / 3} y={q[3].y - 字 / 3} fontSize={字} fill="#475569" paintOrder="stroke"
+                      stroke="#FFFFFF" strokeWidth={字 / 4}>{作業平面の名[a]}</text>}</g>);
                 })}
                 {並.map(cp => { const q = 平面の四角を画面へ(cp.枠, cp.中心, cp.大きさ); if (!q || q.some(p => !p)) return null;
                   const 光 = 選べる && 平面候補 === cp.id;
@@ -22068,9 +22071,9 @@ window.App = function App() {
                         if (平面を選んだ(rec) === '元') return;
                         if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); }) : undefined} />}
                     {並に入った.has('plane:' + cp.id) && 選べる && _作業平面の押し場所(cp, q, 点列)}
-                    <text x={q[3].x + 字 / 3} y={q[3].y - 字 / 3} fontSize={字} fontWeight={700}
+                    {名前を出す && <text data-cab-plane-label={'plane:' + cp.id} x={q[3].x + 字 / 3} y={q[3].y - 字 / 3} fontSize={字} fontWeight={700}
                       fill={光 ? '#1D4ED8' : '#B45309'} paintOrder="stroke" stroke="#FFFFFF" strokeWidth={字 / 4}
-                      style={{ pointerEvents: 'none' }}>{cp.label}</text></g>);
+                      style={{ pointerEvents: 'none' }}>{cp.label}</text>}</g>);
                 })}
                 {輪郭ら.map(x => {
                   if (並に入った.has(x.鍵)) return null;   // 面の列で描いた（2026-12-04）
