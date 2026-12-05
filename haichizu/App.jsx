@@ -1823,9 +1823,12 @@ window.App = function App() {
   //   順: 水面 → 水部の構造物（面）→ 水際の線 → 川の中心線 → 海岸線 → 水部の構造物（線）→ 道路（従来は取り込んだ順のまま）。
   //   旗 window.__GROUND_KIND_FILTER = false で従来（全部・取り込んだ順）
   const _地面の塗りを隠す = uiSettingValue(uiSettings, 'gsiGroundHide') || 0;
+  // 【道路の芯は描く列に入れない・2026-12-05】道路の芯（芯線を持つ物＝高さの計算用）は塗らないので、描く列・種類ごとの数から外す
+  //   （道路の高さの網 roadNet は groundAreas 全部から芯を読む）。
   const groundAreasShown = useMemo(() => {
-    if ((typeof window !== 'undefined' && window.__GROUND_KIND_FILTER === false) || typeof gsiGroundAreasForDisplay !== 'function') return groundAreas;
-    return gsiGroundAreasForDisplay(groundAreas, _地面の塗りを隠す);
+    const 塗る物 = groundAreas.some(a => a && Array.isArray(a.芯線)) ? groundAreas.filter(a => !(a && Array.isArray(a.芯線))) : groundAreas;
+    if ((typeof window !== 'undefined' && window.__GROUND_KIND_FILTER === false) || typeof gsiGroundAreasForDisplay !== 'function') return 塗る物;
+    return gsiGroundAreasForDisplay(塗る物, _地面の塗りを隠す);
   }, [groundAreas, _地面の塗りを隠す]);
   if (typeof window !== 'undefined') window.__groundAreasShownForCheck = () => groundAreasShown;   // 検査用（製品は読まない）
 
@@ -2412,6 +2415,7 @@ window.App = function App() {
     //   振り分けは **it.塗る**（gsiTiles.js の GSI_IMPORT_LAYERS が渡す）。
     //   ここに `if (種別 === "道路")` を書かない＝レイヤを増やしてもここは変えない（SPEC §1）。
     const 新面 = [];
+    const 新芯 = [];   // 道路の芯（高さの計算用・塗らない）
     let c = bldCounter.current;
     // まとめない＝まとめ先が見つからなかった切れ端をもう一度通すとき（自分の円柱として作る）
     const _回す = (列, まとめない) => {
@@ -2425,6 +2429,15 @@ window.App = function App() {
           const _穴 = Array.isArray(it.穴) ? it.穴.filter(Q => Array.isArray(Q) && Q.length >= 3) : [];
           新面.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別, layer: it.layer, ftCode: it.ftCode, 輪: it.輪, ...(_穴.length ? { 穴: _穴 } : {}), color: it.color || "#9CA3AF",
             _src: Object.assign({ 由来: "gsi-bvmap", key: it.key, 種別: it.種別 }, it.srcAdd || {}) });
+          continue;
+        }
+        // 【道路の芯（高さの計算用）・2026-12-04】塗らない。道路の高さ（縦断）を網で決めるのに使う（terrain.js の roadSurfaceBuild）。
+        //   件数（塗り）には数えない。同じ物をもう一度取り込んでも足さない（重複にも数えない）
+        if (Array.isArray(it.芯線) && it.芯線.length >= 2) {
+          if (既.has(it.key)) continue;
+          既.add(it.key);
+          新芯.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別, layer: it.layer, ftCode: it.ftCode, 芯線: it.芯線, 幅m: it.幅m || 4,
+            橋: !!it.橋, トンネル: !!it.トンネル, _src: { 由来: "gsi-bvmap", key: it.key, ftCode: it.ftCode, 種別: it.種別, 高さの計算用: true } });
           continue;
         }
         if (!Array.isArray(it.中心線) || it.中心線.length < 2) continue;
@@ -2632,7 +2645,10 @@ window.App = function App() {
       // まとめ先が無い（まとめ先が手の建屋と重なって足さなかった等）切れ端は、自分の円柱として作る＝何も捨てない
       if (未解決.length) _回す(未解決.map(m => m.it), true);
     }
-    if (!新.length && !新面.length && !_既存へ.size) return { 足した: 0, 重複, 重なり, 交差, 塗り: 0 };
+    if (!新.length && !新面.length && !_既存へ.size) {
+      if (新芯.length) { bldCounter.current = c; setGroundAreas(prev => [...prev, ...新芯]); }
+      return { 足した: 0, 重複, 重なり, 交差, 塗り: 0 };
+    }
     // 【地面があれば、乗せるか聞く・2026-11-27 ユーザー報告
     //   「地面を作った後、建物を作るにしたときに地面の上に置くか確認がなく地面を無視して配置される」】
     //   逆の順（建物 → 地面）では _liftBuildingsToGround が「乗せますか？」と聞くのに、
@@ -2659,7 +2675,7 @@ window.App = function App() {
     bldCounter.current = c;
     if (新.length || _既存へ.size) setBuildings(prev => [...prev.map(b => (b.blocks || []).some(bl => _既存へ.has(bl))
       ? { ...b, blocks: b.blocks.map(bl => _既存へ.has(bl) ? { ...bl, _src: { ...bl._src, 切れ端: [...(bl._src.切れ端 || []), ..._既存へ.get(bl)] } } : bl) } : b), ...新]);
-    if (新面.length) setGroundAreas(prev => [...prev, ...新面]);
+    if (新面.length || 新芯.length) setGroundAreas(prev => [...prev, ...新面, ...新芯]);
     if (補正で重なった) console.log('[取り込み] 形が崩れたタンクを円に戻したら同じ円になった ' + 補正で重なった + ' 件は足していません（タイルの境目で2つに切れた同じタンク）');
     if (まとめた) console.log('[取り込み] 同じタンクの切れ端 ' + まとめた + ' 件を、そのタンクの円柱にまとめた（タイルの境目で切れた同じタンク・何も捨てていない）');
     return { 足した: 新.length, まとめた, 重複, 重なり, 交差, 塗り: 新面.length, 円に戻した: 新.filter(b => b.blocks[0] && b.blocks[0]._src && b.blocks[0]._src.円に補正).length,
@@ -2684,6 +2700,8 @@ window.App = function App() {
     // 【塗る面も同じボタンで消す・2026-11-24】blocks の印で消す作りなので、
     //   道路を立体から外した分をここで消さないと**消えなくなる**（Codex監査の指摘）
     const 面 = (groundAreasRef.current || []).length;
+    // 消した数には道路の芯（高さの計算用・見えない物）を数えない
+    const 見える面 = (groundAreasRef.current || []).filter(a => !(a && Array.isArray(a.芯線))).length;
     if (!消 && !面) return 0;
     bldPushUndo((typeof window !== 'undefined' && window.__UNDO_CLEAR_BY_REF === false) ? undefined : _消す前の控え(今, 残));
     if (消) setBuildings(残);
@@ -2696,7 +2714,7 @@ window.App = function App() {
       setSolids(prev => Array.isArray(prev) ? prev.filter(o => o && 残る.has(o.buildingId)) : prev);
     }
     if (面) setGroundAreas([]);
-    return 消 + 面;
+    return 消 + 見える面;
   };
   // 〔⌁ 掃引〕の確定。通り（経路）＋ 欄の値 → ブロック1つ・2026-10-04
   // 【形ごとの処理を書かない】ここがやるのは「欄の値を makeSweptBlock へ渡す」だけ。
@@ -7658,9 +7676,14 @@ window.App = function App() {
     }).filter(Boolean);
     // 建屋の中身（形・階・機器）を検査から読む
     // 観測（製品は読まない）: 地面に塗る面（道路）の中心線と幅。検査が「実際の幅で描いたか」を見る・2026-11-27
-    window.__groundAreasForCheck = () => (groundAreasRef.current || []).map(a => ({
+    const _面の観測 = (a) => ({
       id: a.id, key: a.key, layer: a.layer, ftCode: a.ftCode, 種別: a.種別, 中心線: a.中心線 || null, 輪: a.輪 || null, 穴: a.穴 || null, 幅m: a.幅m,
-      幅左m: a.幅左m || null, 幅右m: a.幅右m || null, 出所: a._src && a._src.幅の出所 }));
+      幅左m: a.幅左m || null, 幅右m: a.幅右m || null, 出所: a._src && a._src.幅の出所,
+      芯線: a.芯線 || null, 橋: !!a.橋, トンネル: !!a.トンネル });
+    // 地面に塗る面だけ（道路の芯＝高さの計算用で塗らないもの は含めない。2026-12-05: 含めると「塗る面の数」を数える検査が崩れた）
+    window.__groundAreasForCheck = () => (groundAreasRef.current || []).filter(a => !Array.isArray(a.芯線)).map(_面の観測);
+    // 道路の芯も含めた全部
+    window.__groundAreasAll = () => (groundAreasRef.current || []).map(_面の観測);
     window.__buildingsForCheck = () => (buildingsRef.current || []).map(b => ({
       id: b.id, label: b.label, color: b.color || null, 取込色: b.取込色 || null,
       棟: (b.blocks || []).map(bl => ({
@@ -9197,7 +9220,54 @@ window.App = function App() {
     const 素 = 海抜基準 ? { ...t, baseElev: 0, elevRange: (t.maxElevation || 0) || 1 } : t;
     return 上下 ? { ...素, baseElev: (素.baseElev || 0) - 上下 } : 素;
   }, []);
-  const terrainDraw = useMemo(() => _makeTerrainDraw(terrain, uiSettings), [terrain, uiSettings, _makeTerrainDraw]);
+  // ══ 道路の高さ（縦断）を道路として決める・2026-12-04 ユーザー指摘「こんなに道路が急こう配なわけないがどうにかならないの」══
+  //   実測（大分・犬飼）: 道路の帯は地面をそのままなぞっていたので、橋は谷底まで潜り、トンネルは山の上を越え、
+  //   通常の道路も地図の線のずれで山の斜面の法面を拾っていた（20m で 15% を超える所が道路の線 191本のうち 80本・最大 88%）。
+  //   中心線（取り込みで控えた道路の芯）を網にして高さをなめらかに決め（terrain.js の roadSurfaceBuild）、
+  //   ① 道路・道路の縁の塗りはその高さに乗せる（橋は両端を直線で結んで谷の上を渡る）
+  //   ② 通常の道路の下の地面をその高さに合わせる（橋・トンネルの下は触らない）。
+  //   古い保存データ（道路の芯が無い）は、地面に塗る道路の帯の中心線で代わりにする（縁の線の面に置き換わった道路は入らない）。
+  //   旗 window.__ROAD_PROFILE_SMOOTH = false で従来（地面をなぞる）／__ROAD_CONFORM_GROUND = false で地面は合わせない
+  //   勾配の上限は window.__ROAD_GRADE_MAX（既定 0.15＝15%）
+  const _道路の高さ = !(typeof window !== 'undefined' && window.__ROAD_PROFILE_SMOOTH === false);
+  const _道路に地面を合わせる = _道路の高さ && !(typeof window !== 'undefined' && window.__ROAD_CONFORM_GROUND === false);
+  const _mppの今 = _bldZMpp();
+  const roadNet = useMemo(() => {
+    if (!terrain || !_道路の高さ || typeof roadSurfaceBuild !== 'function') return null;
+    const mpp = _mppの今;
+    const A = groundAreas || [];
+    const _線 = (a, pts) => ({ pts, 半幅: Math.max(0.5, (a.幅m || 4) / 2) / mpp, 橋: !!a.橋, トンネル: !!a.トンネル });
+    let 線 = A.filter(a => a && Array.isArray(a.芯線) && a.芯線.length >= 2).map(a => _線(a, a.芯線));
+    let 代わり = false;
+    if (!線.length) {
+      線 = A.filter(a => a && a.layer === 'road' && Array.isArray(a.中心線) && a.中心線.length >= 2
+        && Number(a.ftCode) >= 2700 && Number(a.ftCode) <= 2799).map(a => _線(a, a.中心線));
+      代わり = 線.length > 0;
+    }
+    if (!線.length) return null;
+    const _G = (typeof window !== 'undefined' && Number.isFinite(window.__ROAD_GRADE_MAX) && window.__ROAD_GRADE_MAX > 0) ? window.__ROAD_GRADE_MAX : 0.15;
+    let net = null;
+    try { net = roadSurfaceBuild(線, terrain, TW, TH, { mpp, 勾配: _G }); } catch (e) { console.warn('[道路の高さ] 作れなかった', e); return null; }
+    if (net) net.代わり = 代わり;
+    if (typeof window !== 'undefined' && net) window.__roadNetInfo = { 線: 線.length, 点: net.点の数, 辺: net.辺.length, 橋の点: net.橋の点,
+      橋: 線.filter(l => l.橋).length, トンネル: 線.filter(l => l.トンネル).length, ms: net.ms, 勾配の上限: _G, 代わり, まとめ: net.まとめ };
+    return net;
+  }, [terrain, groundAreas, _道路の高さ, _mppの今]);
+  // 道路の網（観測・製品は読まない）: いちばん近い道路の高さ（m・海抜）と種類（0 通常・1 橋・2 トンネル）
+  if (typeof window !== 'undefined') window.__terrainBaseForCheck = () => (terrainDraw ? terrainDraw.baseElev || 0 : 0);
+  // 元の地面（道路に合わせる前）の標高（m・海抜）。観測用・製品は読まない
+  if (typeof window !== 'undefined') window.__terrainRawZAt = (x, y) => (terrain && typeof terrainRawZ === 'function' ? terrainRawZ(terrain, TW, TH, x, y) : null);
+  if (typeof window !== 'undefined') window.__roadZAt = (x, y, 余白m) => {
+    if (!roadNet) return null; const r = roadNet.引く(x, y, (余白m == null ? 1 : 余白m) / (roadNet.mpp || 0.1)); return r;
+  };
+  const terrainDraw = useMemo(() => {
+    const d = _makeTerrainDraw(terrain, uiSettings);
+    if (!d || !roadNet || !_道路に地面を合わせる || typeof terrainConformRoads !== 'function') return d;
+    let 合 = null;
+    try { 合 = terrainConformRoads(d, TW, TH, roadNet, {}); } catch (e) { console.warn('[道路の高さ] 地面を合わせられなかった', e); }
+    if (typeof window !== 'undefined') window.__roadConformInfo = 合 ? 合.道路で均した : { 見送り: true };
+    return 合 || d;
+  }, [terrain, uiSettings, _makeTerrainDraw, roadNet, _道路に地面を合わせる]);
 
   // 【1m が何グリッドpx か・2026-11-24 ユーザー報告「取り込み範囲を小さくすると
   //   地面の高さも大きくなって 1m の箱と地面の 1m が合わない」】
@@ -11349,7 +11419,7 @@ window.App = function App() {
       const _鍵 = [_div, terrainExag, _terrainMToPx(), _mpp, _形で切る ? JSON.stringify(_形で切る) : '',
         _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY')].join('|');
       let 乗 = _乗の箱.current;
-      if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreasShown || 乗.鍵 !== _鍵) {
+      if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreasShown || 乗.鍵 !== _鍵 || 乗.n !== roadNet) {
         const _乗t0 = performance.now();
         const _刻む閉 = (R) => (typeof terrainResample === 'function') ? terrainResample(R.concat([R[0]]), terrainDraw, TW, TH, _div).slice(0, -1) : R;
         const _高さ = (R) => R.map(q => ({ x: q.x, y: q.y, z: (typeof terrainZAt === 'function') ? terrainZAt(terrainDraw, TW, TH, q.x, q.y, terrainExag, _terrainMToPx(), _div) : 0 }));
@@ -11358,6 +11428,16 @@ window.App = function App() {
         const _間引く = !_旗('__GROUND_DRAPE_SIMPLIFY') && typeof terrainDrapeRing === 'function';
         const _許容 = 0.1 * (terrainExag || 1) * (_terrainMToPx() || 1);
         const _乗せる閉 = (R) => _間引く ? terrainDrapeRing(R, terrainDraw, TW, TH, _div, _zAt, _許容) : _高さ(_刻む閉(R));
+        // 【道路は道路の高さに乗せる・2026-12-04】道路・道路の縁の塗りは、中心線の近く（半幅＋8m 以内）なら道路の網の高さ（roadNet）。
+        //   橋は谷の上を渡り、通常の道路は勾配の上限に収めた高さ。網の外（広場など・中心線から 半幅＋8m より遠い）は地面の高さ。旗 __ROAD_PROFILE_SMOOTH=false で従来
+        // 余白 8m: 縁の線の面の頂点は、交差点の角などで中心線から 半幅＋2〜10m 離れる（実測）
+        const _道路の余白 = roadNet ? 8 / (roadNet.mpp || 0.1) : 0;
+        let _道路で乗せた = 0, _道路の外 = 0;
+        const _道路のz = roadNet ? (x, y) => { const r = roadNet.引く(x, y, _道路の余白);
+          if (r) _道路で乗せた++; else _道路の外++;
+          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
+        const _乗せる閉道 = _道路のz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _道路のz, _許容) : _乗せる閉;
+        const _道路の層 = (a) => !!_道路のz && (a.layer === 'road' || a.layer === 'roadedge');
         const 面ら = [];
         for (const a of groundAreasShown) {
           if (!a) continue;
@@ -11374,8 +11454,9 @@ window.App = function App() {
           let 輪;
           // 輪3 … 起伏に乗せた輪（x, y, 高さ）
           let 輪3 = null;
-          if (_輪あり) 輪3 = _乗せる閉(a.輪);
-          else if (_後で刻む) { const _帯 = gsiBandRing(a.中心線, (a.幅m || 2) / _px, _左, _右); 輪3 = (_帯 && _帯.length >= 3) ? _乗せる閉(_帯) : null; }
+          const _乗 = _道路の層(a) ? _乗せる閉道 : _乗せる閉;
+          if (_輪あり) 輪3 = _乗(a.輪);
+          else if (_後で刻む) { const _帯 = gsiBandRing(a.中心線, (a.幅m || 2) / _px, _左, _右); 輪3 = (_帯 && _帯.length >= 3) ? _乗(_帯) : null; }
           else {
             const 刻 = (typeof terrainResample === 'function') ? terrainResample(a.中心線, terrainDraw, TW, TH, _div) : a.中心線;
             輪 = gsiBandRing(刻, (a.幅m || 2) / _px);
@@ -11387,12 +11468,13 @@ window.App = function App() {
           const _穴を抜く = _輪あり && Array.isArray(a.穴) && a.穴.length && !_旗('__GROUND_AREA_HOLES');
           const 輪ら = [輪3];
           let 穴 = 0;
-          if (_穴を抜く) for (const Q of a.穴) { if (!Array.isArray(Q) || Q.length < 3) continue; 穴++; 輪ら.push(_乗せる閉(Q)); }
+          if (_穴を抜く) for (const Q of a.穴) { if (!Array.isArray(Q) || Q.length < 3) continue; 穴++; 輪ら.push(_乗(Q)); }
           面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く });
         }
-        乗 = { t: terrainDraw, g: groundAreasShown, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
+        乗 = { t: terrainDraw, g: groundAreasShown, n: roadNet, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
           点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0), ms: +(performance.now() - _乗t0).toFixed(0) };
         _乗の箱.current = 乗;
+        if (typeof window !== 'undefined') window.__roadDrapeInfo = { 道路の高さで乗せた点: _道路で乗せた, 網の外の点: _道路の外, 網: !!roadNet };   // 観測（製品は読まない）
       }
       // ══ GPU の型抜きで塗る・2026-11-30 ユーザー報告「うーん、重い」══
       //   canvas 2D は毎コマ全部の点を写して塗り直す（広い範囲で約5万5千点・1コマ約50ms＝回転が重い一番の原因）。
@@ -11498,7 +11580,7 @@ window.App = function App() {
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
     }
-  }, [terrainMesh, terrainDraw, groundAreasShown, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls]);
+  }, [terrainMesh, terrainDraw, groundAreasShown, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls, roadNet]);
 
   // ── 描き直しの予約（配電盤 canvas の _usePanelCanvasEffect と同じ形）──
   // 【カメラの購読箱の中で呼ぶ・2026-11-23 ユーザー報告「3次元図でスクロールしてもサイズが変わらない」】

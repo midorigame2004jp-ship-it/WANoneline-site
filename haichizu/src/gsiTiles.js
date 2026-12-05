@@ -2298,6 +2298,7 @@ function gsiJoinLines(items) {
 async function gsiLoadBuildings(bounds, opts) {
   const o = opts || {};
   const items = []; let 穴 = 0, 範囲外 = 0, 余白 = 0, 切れ = 0, 上限超過 = false;
+  const 道路の芯線 = []; let トンネル = 0;   // 道路の高さの計算用の中心線（塗らない）・塗らなかったトンネル（2026-12-04）
   let 範囲外の種類 = 0;   // ft範囲の外で取らなかった地物（道路の縁の線など）
   let 交差点の角 = 0;
   let 短すぎる線 = 0;   // 長さ0の切れ端として落とした線の数（2026-12-01）
@@ -2436,12 +2437,29 @@ async function gsiLoadBuildings(bounds, opts) {
                 }));
                 let la = 0, lo = 0; for (const q of 芯) { la += q.lat; lo += q.lng; }
                 la /= 芯.length; lo /= 芯.length;
+                // 【道路の芯（高さの計算用）・2026-12-04 ユーザー指摘「こんなに道路が急こう配なわけない」】
+                //   道路の高さ（縦断）は描く側が中心線の網から決める（terrain.js の roadSurfaceBuild）。
+                //   帯は縁の線の面に置き換わって消えることがあるので、中心線は塗る・塗らないに関係なく全部ここで控える。
+                //   ★範囲の外かを見る前に控える（中心線の真ん中が範囲の外でも、縁の線の面は範囲にかかることがある。実測: 面の頂点の 3 割が
+                //     どの中心線からも 40m 以上離れていた）。範囲の外の地面の高さは描く側が「データ無し」として扱う。
+                //   橋（27x3・lvOrder 1 以上）とトンネル（27x4）の印も持つ（帯をつなぐと線の種類が分からなくなるので、つなぐ前の線で持つ）。
+                //   旗 globalThis.__GSI_ROAD_SKELETON = false で控えない（従来）
+                const _ftc = Number(f.props.ftCode), _末 = _ftc % 10;
+                if (表.縁の範囲 && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_SKELETON === false)) {
+                  const _芯鍵 = L.name + ':芯:' + tx + '/' + ty + ':' + la.toFixed(6) + ',' + lo.toFixed(6) + ':' + _n;
+                  if (!鍵.has(_芯鍵)) { 鍵.add(_芯鍵);
+                    道路の芯線.push({ layer: L.name, ftCode: f.props.ftCode, 種別: '道路の芯（高さの計算用）', key: _芯鍵, 塗る: true,
+                      芯線: 芯, 幅m: _実 ? (_実.左m + _実.右m) : _幅m, 橋: _末 === 3 || Number(f.props.lvOrder) >= 1, トンネル: _末 === 4 }); }
+                }
                 if (la > bounds.north || la < bounds.south || lo < bounds.west || lo > bounds.east) { 範囲外++; continue; }
                 const key = L.name + ':' + tx + '/' + ty + ':' + la.toFixed(6) + ',' + lo.toFixed(6) + ':' + (_n++);
                 if (鍵.has(key)) continue;
                 鍵.add(key);
                 if ((層数[L.name] || 0) >= _上限(表)) { 上限超過 = true; break; }
                 層数[L.name] = (層数[L.name] || 0) + 1;
+                // 【トンネルは地面に塗らない・2026-12-04】トンネル（27x4）の中心線は山の中を通るので、地面に塗ると山の上を越えて見える。
+                //   旗 globalThis.__GSI_ROAD_TUNNEL_SKIP = false で従来（塗る）
+                if (表.縁の範囲 && _末 === 4 && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_TUNNEL_SKIP === false)) { トンネル++; continue; }
                 // ★**輪（ring）を作らない**。中心線と幅だけ。帯は描く側が地面に乗せて作る
                 //   幅m＝帯の幅（実測なら左＋右）。区分幅m＝幅員区分の幅（線をつなぐときの「同じ道路か」に使う）。
                 //   幅左m・幅右m＝中心線の各点の左右の半幅（実測できたときだけ。描く側の gsiBandRing が受ける）。
@@ -2629,5 +2647,6 @@ async function gsiLoadBuildings(bounds, opts) {
   }
   return { items: _縫.items, 穴, 範囲外, 余白, 切れ, つないだ: _縫.つないだ,
     縫いの試行: _縫.試した || 0, 縫いの理由: _縫.理由 || {}, 枠で切った: _縫.枠で切った || 0, 含まれて捨てた: _縫.含まれて捨てた || 0,
-    層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島, 短すぎる線 };
+    層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島, 短すぎる線,
+    道路の芯線, トンネル };
 }

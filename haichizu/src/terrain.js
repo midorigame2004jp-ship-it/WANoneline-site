@@ -222,6 +222,296 @@ function terrainDrapeRing(pts, terrain, worldW, worldH, maxDiv, zAt, tol) {
   }
   return 出;
 }
+// ══ 道路の高さ（縦断）を道路として決める・2026-12-04 ユーザー指摘「こんなに道路が急こう配なわけないがどうにかならないの」══
+// 【実測（大分・犬飼のあたり 33.0723,131.6373）】道路の帯は地面の高さをそのままなぞっていたので、
+//   ① 橋（中心線 27x3）は橋の下の谷（川）まで約15m潜ってまた上がる
+//   ② トンネル（27x4）は山の上を越えて描かれる（約30m上がって下がる）
+//   ③ 通常の道路も、地図の線が実際の道路から数mずれているので、山の斜面では横の法面を拾う
+//   ＝5mメッシュの生の標高でも、道路の線 191本のうち 80本に 20m で 15% を超える所があった（最大 88%）。
+// 【直し方】道路の中心線を1つの網（つながった点と辺）にし、網の上で高さをなめらかに決める:
+//   ・データ（地面の高さ）に近く、隣の点との差が小さい高さを解く（外れ値＝法面は重みを下げてやり直す）
+//   ・橋・トンネルの中の点はデータを使わない＝両端の高さを直線でつなぐ（橋は谷の上を渡り、トンネルは山の中を通る）
+//   ・最後に勾配を上限（既定 15%）に収める
+//   葉モジュールなので window は読まない（旗・上限は呼び手が opt で渡す）。
+// lines: [{ pts:[{x,y}]（図面のグリッド座標）, 半幅（グリッドpx）, 橋, トンネル }]
+// 戻り: { 辺: [{ax,ay,bx,by,za,zb,hw,種}], 点の数, 橋の点, ms, 引く(x,y,余白px) } ／ 高さ za・zb は標高（m・海抜）
+function terrainRawZ(terrain, worldW, worldH, x, y) {
+  const { cols, rows, elevations } = terrain;
+  // 図面（地面を取り込んだ範囲）の外はデータ無し（端の値で埋めると、範囲の外の道路が端の高さに引っ張られる）
+  const 余 = 0.5 * Math.max(worldW / (cols - 1), worldH / (rows - 1));
+  if (!(x >= -余 && x <= worldW + 余 && y >= -余 && y <= worldH + 余)) return NaN;
+  const c = Math.max(0, Math.min(cols - 1, x / (worldW / (cols - 1) || 1)));
+  const r = Math.max(0, Math.min(rows - 1, y / (worldH / (rows - 1) || 1)));
+  const c0 = Math.floor(c), r0 = Math.floor(r), c1 = Math.min(cols - 1, c0 + 1), r1 = Math.min(rows - 1, r0 + 1);
+  const fx = c - c0, fy = r - r0;
+  let s = 0, w = 0;
+  const 足す = (rr, cc, k) => { const v = elevations[rr] && elevations[rr][cc]; if (k > 0 && Number.isFinite(v)) { s += v * k; w += k; } };
+  足す(r0, c0, (1 - fx) * (1 - fy)); 足す(r0, c1, fx * (1 - fy)); 足す(r1, c0, (1 - fx) * fy); 足す(r1, c1, fx * fy);
+  return w > 1e-9 ? s / w : NaN;
+}
+function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
+  const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const o = opt || {};
+  const mpp = o.mpp > 0 ? o.mpp : 0.1;              // グリッド1pxの実寸（m）
+  const 間隔 = (o.間隔m || 5) / mpp;                 // 網の点の間隔（グリッドpx）
+  const 寄せ = (o.寄せm || 1) / mpp;                 // 同じ点とみなす距離
+  const T字 = (o.T字m || 3) / mpp;                   // 線の端をほかの線の点へつなぐ距離
+  const λ = (o.平滑m || 15) * (o.平滑m || 15) / (o.間隔m || 5);   // なめらかさ（隣との差の重み）
+  const σ = o.外れm || 1.5;                          // データの外れ（法面）とみなす差
+  const G = o.勾配 > 0 ? o.勾配 : 0.15;              // 勾配の上限
+  if (!terrain || !terrain.elevations || !Array.isArray(lines) || !lines.length) return null;
+  // 1. 点と辺
+  const X = [], Y = [], 線の = [], 端 = [], 元 = [], 点種 = [];
+  const EA = [], EB = [], E種 = [], E幅 = [];
+  for (let li = 0; li < lines.length; li++) {
+    const L = lines[li]; const P = L && L.pts; if (!Array.isArray(P) || P.length < 2) continue;
+    const 種 = L.トンネル ? 2 : (L.橋 ? 1 : 0), hw = L.半幅 > 0 ? L.半幅 : 1 / mpp;
+    let 前 = X.length; X.push(P[0].x); Y.push(P[0].y); 線の.push(li); 端.push(1); 元.push(1); 点種.push(種);
+    for (let i = 1; i < P.length; i++) {
+      const a = P[i - 1], b = P[i], Lg = Math.hypot(b.x - a.x, b.y - a.y);
+      const n = Math.max(1, Math.min(2000, Math.ceil(Lg / 間隔)));
+      for (let k = 1; k <= n; k++) {
+        const id = X.length; X.push(a.x + (b.x - a.x) * k / n); Y.push(a.y + (b.y - a.y) * k / n); 線の.push(li);
+        端.push(i === P.length - 1 && k === n ? 1 : 0); 元.push(k === n ? 1 : 0); 点種.push(種);
+        EA.push(前); EB.push(id); E種.push(種); E幅.push(hw); 前 = id;
+      }
+    }
+  }
+  const N = X.length; if (!N) return null;
+  // 2. 同じ位置の点をまとめる（線どうしのつなぎ目・タイルの境目）
+  const 親 = new Int32Array(N); for (let i = 0; i < N; i++) 親[i] = i;
+  const 根 = (i) => { while (親[i] !== i) { 親[i] = 親[親[i]]; i = 親[i]; } return i; };
+  const 升 = new Map(), cs = Math.max(寄せ, 1e-6);
+  const まとめ = { 元の点: 0, 途中の点: 0, 橋と道路の途中: 0 };
+  const 鍵 = (cx, cy) => cx * 73856093 ^ cy * 19349663;
+  for (let i = 0; i < N; i++) {
+    const cx = Math.floor(X[i] / cs), cy = Math.floor(Y[i] / cs); let 合 = -1;
+    for (let dx = -1; dx <= 1 && 合 < 0; dx++) for (let dy = -1; dy <= 1 && 合 < 0; dy++) {
+      const a = 升.get(鍵(cx + dx, cy + dy)); if (!a) continue;
+      for (const j of a) if (線の[j] !== 線の[i] && Math.hypot(X[j] - X[i], Y[j] - Y[i]) <= 寄せ) { 合 = j; break; }
+    }
+    if (合 >= 0) {
+      親[根(i)] = 根(合);
+      // 観測: どんな点どうしをまとめたか（製品は読まない）
+      const 途中 = !元[i] || !元[合], 種違い = 点種[i] !== 点種[合], 端どうし = 端[i] || 端[合];
+      if (途中) まとめ.途中の点++; else まとめ.元の点++;
+      if (種違い && !端どうし) まとめ.橋と道路の途中++;
+    }
+    const k = 鍵(cx, cy); let a = 升.get(k); if (!a) 升.set(k, a = []); a.push(i);
+  }
+  // 線の端がほかの線の途中に来る（T字）ときは、いちばん近い点へ辺を足す
+  {
+    const 升2 = new Map(), c2 = Math.max(T字, 1e-6);
+    for (let i = 0; i < N; i++) { const k = 鍵(Math.floor(X[i] / c2), Math.floor(Y[i] / c2)); let a = 升2.get(k); if (!a) 升2.set(k, a = []); a.push(i); }
+    for (let i = 0; i < N; i++) {
+      if (!端[i]) continue;
+      const cx = Math.floor(X[i] / c2), cy = Math.floor(Y[i] / c2); let 最 = -1, 最d = T字;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+        const a = 升2.get(鍵(cx + dx, cy + dy)); if (!a) continue;
+        for (const j of a) { if (線の[j] === 線の[i] || 根(j) === 根(i)) continue; const d = Math.hypot(X[j] - X[i], Y[j] - Y[i]); if (d < 最d) { 最d = d; 最 = j; } }
+      }
+      if (最 >= 0) { EA.push(i); EB.push(最); E種.push(0); E幅.push(Math.min(...[EA.length - 1].map(() => 1 / mpp))); }
+    }
+  }
+  // 根で番号を詰める
+  const 新 = new Int32Array(N).fill(-1); let M = 0;
+  for (let i = 0; i < N; i++) { const r = 根(i); if (新[r] < 0) 新[r] = M++; 新[i] = 新[r]; }
+  const PX = new Float64Array(M), PY = new Float64Array(M), 数 = new Uint16Array(M);
+  for (let i = 0; i < N; i++) { const v = 新[i]; PX[v] += X[i]; PY[v] += Y[i]; 数[v]++; }
+  for (let v = 0; v < M; v++) { PX[v] /= 数[v] || 1; PY[v] /= 数[v] || 1; }
+  // 辺（同じ点どうしは捨てる）・隣の表
+  const A = [], B = [], 長 = [], 種 = [], 幅 = [];
+  for (let e = 0; e < EA.length; e++) {
+    const a = 新[EA[e]], b = 新[EB[e]]; if (a === b) continue;
+    A.push(a); B.push(b); 種.push(E種[e]); 幅.push(E幅[e]);
+    長.push(Math.max(0.2, Math.hypot(PX[a] - PX[b], PY[a] - PY[b]) * mpp));
+  }
+  const 隣始 = new Int32Array(M + 1); for (let e = 0; e < A.length; e++) { 隣始[A[e] + 1]++; 隣始[B[e] + 1]++; }
+  for (let v = 0; v < M; v++) 隣始[v + 1] += 隣始[v];
+  const 隣 = new Int32Array(隣始[M]), 隣辺 = new Int32Array(隣始[M]), 詰 = 隣始.slice(0, M);
+  for (let e = 0; e < A.length; e++) { 隣[詰[A[e]]] = B[e]; 隣辺[詰[A[e]]++] = e; 隣[詰[B[e]]] = A[e]; 隣辺[詰[B[e]]++] = e; }
+  // 3. データ: 橋・トンネルの中の点（つながる辺がすべて橋かトンネル）は使わない
+  const D = new Float64Array(M), 有 = new Uint8Array(M);
+  let 橋の点 = 0;
+  for (let v = 0; v < M; v++) {
+    let 普通 = false; for (let k = 隣始[v]; k < 隣始[v + 1]; k++) if (種[隣辺[k]] === 0) { 普通 = true; break; }
+    if (隣始[v] === 隣始[v + 1]) 普通 = true;
+    const z = terrainRawZ(terrain, worldW, worldH, PX[v], PY[v]);
+    D[v] = z;
+    if (普通 && Number.isFinite(z)) 有[v] = 1; else 橋の点++;
+  }
+  // データの無いまとまりに、データのある隣が1つも無ければ地面の高さを使う（範囲の端で切れた橋など）
+  {
+    const 見 = new Uint8Array(M);
+    for (let v = 0; v < M; v++) {
+      if (有[v] || 見[v]) continue;
+      const 列 = [v]; 見[v] = 1; let 境 = false;
+      for (let q = 0; q < 列.length; q++) { const u = 列[q];
+        for (let k = 隣始[u]; k < 隣始[u + 1]; k++) { const w = 隣[k]; if (有[w]) { 境 = true; continue; } if (!見[w]) { 見[w] = 1; 列.push(w); } } }
+      if (!境) for (const u of 列) if (Number.isFinite(D[u])) { 有[u] = 1; 橋の点--; }
+    }
+  }
+  // 4. 解く（ガウス・ザイデル）。データの点は「データに近い＋隣となめらか」、無い点は隣の平均（＝直線でつなぐ）
+  const Z = new Float64Array(M), W = new Float64Array(M);
+  let 平均 = 0, 平均n = 0; for (let v = 0; v < M; v++) if (有[v]) { 平均 += D[v]; 平均n++; }
+  平均 = 平均n ? 平均 / 平均n : 0;
+  for (let v = 0; v < M; v++) { Z[v] = 有[v] ? D[v] : 平均; W[v] = 有[v] ? 1 : 0; }
+  // 無い点の初めの値は近いデータの点から（収束を速くする）
+  {
+    const 列 = []; const 済 = new Uint8Array(M);
+    for (let v = 0; v < M; v++) if (有[v]) { 列.push(v); 済[v] = 1; }
+    for (let q = 0; q < 列.length; q++) { const u = 列[q]; for (let k = 隣始[u]; k < 隣始[u + 1]; k++) { const w = 隣[k]; if (!済[w]) { 済[w] = 1; Z[w] = Z[u]; 列.push(w); } } }
+  }
+  const 係 = new Float64Array(隣.length); for (let k = 0; k < 隣.length; k++) 係[k] = λ / 長[隣辺[k]];
+  const 一周 = (重みも) => {
+    let 最大 = 0;
+    for (let v = 0; v < M; v++) {
+      let s = 有[v] ? W[v] * D[v] : 0, w = W[v];
+      for (let k = 隣始[v]; k < 隣始[v + 1]; k++) { const c = 係[k]; s += c * Z[隣[k]]; w += c; }
+      if (w > 0) { const nz = s / w, dz = Math.abs(nz - Z[v]); if (dz > 最大) 最大 = dz; Z[v] = nz; }
+    }
+    if (重みも) for (let v = 0; v < M; v++) if (有[v]) { const r = (D[v] - Z[v]) / σ; W[v] = 1 / (1 + r * r); }
+    return 最大;
+  };
+  const 回 = o.回 || 120;
+  // 1周で動いた量が 1mm を切ったら次の段へ（同じ答えのまま速く）
+  for (let 段 = 0; 段 < 4; 段++) { for (let i = 0; i < 回; i++) if (一周(false) < 0.001) break; 一周(true); }
+  // データの無い点だけもう少し回す（長い橋を直線に近づける）
+  { const 無 = []; for (let v = 0; v < M; v++) if (!有[v]) 無.push(v);
+    for (let i = 0; i < 600 && 無.length; i++) { let 最大 = 0; for (const v of 無) {
+      let s = 0, w = 0; for (let k = 隣始[v]; k < 隣始[v + 1]; k++) { const c = 1 / 長[隣辺[k]]; s += c * Z[隣[k]]; w += c; }
+      if (w > 0) { const nz = s / w; if (Math.abs(nz - Z[v]) > 最大) 最大 = Math.abs(nz - Z[v]); Z[v] = nz; } }
+      if (最大 < 0.0005) break; } }
+  // 5. 勾配を上限に収める
+  //   【2026-12-05】辺ごとに差を半分ずつ縮める形（60周）は、長い坂（例: 30% の坂を 200m）だと収まりきらず 22% 残った。
+  //   上限の勾配で下から支える面（U＝どの点からも G×道のり 以上は離れない、いちばん高い面）と
+  //   上から押さえる面（L＝いちばん低い面）を道のりで求め、その真ん中にする。
+  //   どちらも勾配が G 以下なので真ん中も必ず G 以下。もともと G 以下の所は U＝L＝今の高さ＝変わらない。
+  //   旗 o.勾配の収め方 === '辺ごと' で従来（陽性対照）。
+  if (o.勾配の収め方 === '辺ごと') {
+    for (let 周 = 0; 周 < 60; 周++) {
+      let 変 = 0;
+      for (let e = 0; e < A.length; e++) {
+        const a = A[e], b = B[e], d = Z[b] - Z[a], lim = G * 長[e];
+        if (Math.abs(d) > lim + 1e-6) { const x = (Math.abs(d) - lim) / 2 * Math.sign(d); Z[a] += x; Z[b] -= x; 変++; }
+      }
+      if (!変) break;
+    }
+  } else {
+    // 道のりで広げる（ダイクストラ）。向き +1: U（小さい順に広げ min を取る）／ -1: L（大きい順・max）
+    const 包む = (向き) => {
+      const H = Float64Array.from(Z, z => 向き * z), 済 = new Uint8Array(M);
+      const 山 = new Int32Array(M), 位 = new Int32Array(M).fill(-1); let n = 0;
+      const 上へ = (i) => { const v = 山[i], h = H[v]; while (i > 0) { const p = (i - 1) >> 1; if (H[山[p]] <= h) break; 山[i] = 山[p]; 位[山[i]] = i; i = p; } 山[i] = v; 位[v] = i; };
+      const 下へ = (i) => { const v = 山[i], h = H[v]; for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && H[山[c + 1]] < H[山[c]]) c++; if (H[山[c]] >= h) break; 山[i] = 山[c]; 位[山[i]] = i; i = c; } 山[i] = v; 位[v] = i; };
+      for (let v = 0; v < M; v++) { 山[n] = v; 位[v] = n; n++; }
+      for (let i = (n >> 1) - 1; i >= 0; i--) 下へ(i);
+      while (n > 0) {
+        const u = 山[0]; 済[u] = 1; n--; if (n > 0) { 山[0] = 山[n]; 位[山[0]] = 0; 下へ(0); } 位[u] = -1;
+        for (let k = 隣始[u]; k < 隣始[u + 1]; k++) {
+          const w = 隣[k]; if (済[w]) continue;
+          const nh = H[u] + G * 長[隣辺[k]];
+          if (nh < H[w]) { H[w] = nh; 上へ(位[w]); }
+        }
+      }
+      return H;
+    };
+    const U = 包む(1), Lo = 包む(-1);
+    for (let v = 0; v < M; v++) Z[v] = (U[v] - Lo[v]) / 2;   // U は +z、Lo は −(L) で持っている
+  }
+  // 6. 辺と引くための升目
+  const 辺 = [];
+  // 端が橋・トンネルにつながる点か（地面を合わせるとき、その端より先へは広げない＝橋の下の谷を埋めない）
+  const 橋の端 = new Uint8Array(M);
+  for (let e = 0; e < A.length; e++) if (種[e] !== 0) { 橋の端[A[e]] = 1; 橋の端[B[e]] = 1; }
+  for (let e = 0; e < A.length; e++) 辺.push({ ax: PX[A[e]], ay: PY[A[e]], bx: PX[B[e]], by: PY[B[e]], za: Z[A[e]], zb: Z[B[e]], hw: 幅[e], 種: 種[e],
+    ea: !!橋の端[A[e]], eb: !!橋の端[B[e]] });
+  const 升目 = Math.max(20 / mpp, 1e-6), 表 = new Map(), 余白 = (o.余白m || 8) / mpp;
+  辺.forEach((g, i) => {
+    const r = g.hw + 余白;
+    const x0 = Math.floor((Math.min(g.ax, g.bx) - r) / 升目), x1 = Math.floor((Math.max(g.ax, g.bx) + r) / 升目);
+    const y0 = Math.floor((Math.min(g.ay, g.by) - r) / 升目), y1 = Math.floor((Math.max(g.ay, g.by) + r) / 升目);
+    for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) { const k = 鍵(cx, cy); let a = 表.get(k); if (!a) 表.set(k, a = []); a.push(i); }
+  });
+  // 引く: いちばん近い辺（中心線から 半幅＋余白px 以内）の高さ。無ければ null
+  const 引く = (x, y, 余白px, 種の条件) => {
+    const a = 表.get(鍵(Math.floor(x / 升目), Math.floor(y / 升目))); if (!a) return null;
+    let 最 = null, 最d = Infinity;
+    for (const i of a) {
+      const g = 辺[i]; if (種の条件 != null && !種の条件(g.種)) continue;
+      const vx = g.bx - g.ax, vy = g.by - g.ay, L2 = vx * vx + vy * vy;
+      const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - g.ax) * vx + (y - g.ay) * vy) / L2)) : 0;
+      const ex = x - (g.ax + vx * t), ey = y - (g.ay + vy * t), d2 = ex * ex + ey * ey, lim = g.hw + 余白px;
+      if (d2 <= lim * lim && d2 < 最d) { 最d = d2; 最 = { z: g.za + (g.zb - g.za) * t, d: Math.sqrt(d2), hw: g.hw, 種: g.種 }; }
+    }
+    return 最;
+  };
+  const ms = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+  return { 辺, 点の数: M, 橋の点, ms, 引く, 升目, mpp, まとめ };
+}
+// 地面を道路に合わせる（道路の上は道路の高さ・その外 余白 は元の地面へなめらかに戻す）。橋・トンネルの下の地面は触らない。
+//   元の行は書き換えず、変える行だけ写して差し替える（大きな地形でも全部は写さない）。点が多すぎるときは何もしない（null）。
+function terrainConformRoads(terrain, worldW, worldH, net, opt) {
+  if (!terrain || !terrain.elevations || !net || !net.辺 || !net.辺.length) return null;
+  const o = opt || {};
+  const { cols, rows, elevations } = terrain;
+  if (cols * rows > (o.点の上限 || 9e6)) return null;
+  const mpp = net.mpp || 0.1, cw = worldW / (cols - 1), ch = worldH / (rows - 1);
+  const 余白 = (o.余白m || 6) / mpp;
+  const 重 = new Float32Array(cols * rows), 高 = new Float32Array(cols * rows), 距 = new Float32Array(cols * rows).fill(Infinity);
+  for (const g of net.辺) {
+    if (g.種 !== 0) continue;
+    const 内 = g.hw + 0.5 * Math.max(cw, ch), 外 = Math.max(内 + Math.max(cw, ch), g.hw + 余白);
+    const c0 = Math.max(0, Math.floor((Math.min(g.ax, g.bx) - 外) / cw)), c1 = Math.min(cols - 1, Math.ceil((Math.max(g.ax, g.bx) + 外) / cw));
+    const r0 = Math.max(0, Math.floor((Math.min(g.ay, g.by) - 外) / ch)), r1 = Math.min(rows - 1, Math.ceil((Math.max(g.ay, g.by) + 外) / ch));
+    const vx = g.bx - g.ax, vy = g.by - g.ay, L2 = vx * vx + vy * vy;
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const x = c * cw, y = r * ch;
+      const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - g.ax) * vx + (y - g.ay) * vy) / L2)) : 0;
+      if ((t <= 0 && g.ea) || (t >= 1 && g.eb)) continue;   // 橋・トンネルの端より先（橋の下）は触らない
+      const ex = x - (g.ax + vx * t), ey = y - (g.ay + vy * t), d2 = ex * ex + ey * ey;
+      if (d2 >= 外 * 外) continue;
+      const d = Math.sqrt(d2);
+      let w = d <= 内 ? 1 : 1 - (d - 内) / (外 - 内); w = w * w * (3 - 2 * w);
+      const i = r * cols + c;
+      if (w > 重[i] + 1e-6 || (Math.abs(w - 重[i]) <= 1e-6 && d < 距[i])) { 重[i] = w; 高[i] = g.za + (g.zb - g.za) * t; 距[i] = d; }
+    }
+  }
+  // 【橋・トンネルのほうが近い裾は触らない・2026-12-05】橋の手前で終わる道路の1つ前の辺も、端を丸く広げるので
+  //   橋の横（谷の上）まで裾が届いていた（実測: 橋の端から 2マス先まで谷の地面を持ち上げた）。
+  //   裾（道路の面の外）は、いちばん近い道路が橋・トンネルなら触らない。道路の面の上（重み1）は触る（橋の下をくぐる道路は合わせる）。
+  //   旗 o.橋の裾は触らない === false で従来（陽性対照）。
+  let 距橋 = null;
+  if (o.橋の裾は触らない !== false) {
+    for (const g of net.辺) {
+      if (g.種 === 0) continue;
+      if (!距橋) 距橋 = new Float32Array(cols * rows).fill(Infinity);
+      const 外 = Math.max(g.hw + 0.5 * Math.max(cw, ch) + Math.max(cw, ch), g.hw + 余白);
+      const c0 = Math.max(0, Math.floor((Math.min(g.ax, g.bx) - 外) / cw)), c1 = Math.min(cols - 1, Math.ceil((Math.max(g.ax, g.bx) + 外) / cw));
+      const r0 = Math.max(0, Math.floor((Math.min(g.ay, g.by) - 外) / ch)), r1 = Math.min(rows - 1, Math.ceil((Math.max(g.ay, g.by) + 外) / ch));
+      const vx = g.bx - g.ax, vy = g.by - g.ay, L2 = vx * vx + vy * vy;
+      for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+        const i = r * cols + c; if (!(重[i] > 0)) continue;
+        const x = c * cw, y = r * ch;
+        const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - g.ax) * vx + (y - g.ay) * vy) / L2)) : 0;
+        const ex = x - (g.ax + vx * t), ey = y - (g.ay + vy * t), d = Math.sqrt(ex * ex + ey * ey);
+        if (d < 距橋[i]) 距橋[i] = d;
+      }
+    }
+  }
+  let 変えた = 0, 最大 = 0, 最大の所 = null, 橋の裾 = 0; const 段 = [0, 0, 0]; const 新 = elevations.slice(); const 写した = new Uint8Array(rows);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c; if (!(重[i] > 0)) continue;
+    if (距橋 && 重[i] < 1 - 1e-6 && 距橋[i] < 距[i]) { 橋の裾++; continue; }
+    const v = elevations[r] && elevations[r][c]; if (!Number.isFinite(v)) continue;
+    const nv = v + 重[i] * (高[i] - v); if (Math.abs(nv - v) < 1e-3) continue;
+    if (!写した[r]) { 新[r] = (elevations[r] && elevations[r].slice) ? elevations[r].slice() : Array.from(elevations[r] || []); 写した[r] = 1; }
+    新[r][c] = nv; 変えた++; const dz = Math.abs(nv - v);
+    if (dz > 2) 段[0]++; if (dz > 5) 段[1]++; if (dz > 10) 段[2]++;
+    if (dz > 最大) { 最大 = dz; 最大の所 = { x: +(c * cw).toFixed(1), y: +(r * ch).toFixed(1), 元: +v.toFixed(2), 後: +nv.toFixed(2) }; }
+  }
+  return Object.assign({}, terrain, { elevations: 新, 道路で均した: { 点: 変えた, 最大m: +最大.toFixed(2), 最大の所, 橋の裾で触らなかった: 橋の裾, '2m超': 段[0], '5m超': 段[1], '10m超': 段[2] } });
+}
 function terrainPalette(id) {
   const n = Number(id);
   return TERRAIN_PALETTES.find(p => p.id === n) || TERRAIN_PALETTES[0];

@@ -591,7 +591,11 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
         delete 他._G;
         return Object.assign(他, { points: it._G || _グ(it.ring || []) });
       });
-      const 情報 = { r, 範囲の外, 切り取った };
+      // 【道路の芯（高さの計算用）・2026-12-04】塗る物ではないので件数・上限には数えず、取り込みの最後に一緒に渡す。
+      //   範囲の外の線も落とさない（範囲にかかる縁の線の面が、範囲の外の中心線の高さを使う）。範囲の外の地面は描く側がデータ無しとして扱う
+      const 芯ら = (Array.isArray(r.道路の芯線) ? r.道路の芯線 : [])
+        .map(it => Object.assign({}, it, { 芯線: _グ(it.芯線) }));
+      const 情報 = { r, 範囲の外, 切り取った, 芯ら };
       // 上限と比べる（1つの種類＝レイヤごと）
       // 検査用の口（製品は使わない）: window.__GSI_IMPORT_MAX_OVERRIDE に数を入れると上限をそれにする
       const _試 = (typeof window !== 'undefined' && Number.isFinite(window.__GSI_IMPORT_MAX_OVERRIDE)) ? window.__GSI_IMPORT_MAX_OVERRIDE : null;
@@ -646,7 +650,7 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
   const _取り込みを仕上げる = (items, 情報, 上限で削った) => {
     const { r, 範囲の外, 切り取った } = 情報;
     try {
-      const res = (typeof onBuildings === 'function') ? onBuildings(items) : null;
+      const res = (typeof onBuildings === 'function') ? onBuildings(items.concat(情報.芯ら || [])) : null;
       const 内訳 = {};
       for (const it of items) 内訳[it.種別] = (内訳[it.種別] || 0) + 1;
       const 明細 = Object.keys(内訳).map(k => k + ' ' + 内訳[k]).join('・');
@@ -672,6 +676,7 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
       if (r.範囲外の種類 && !r.道路の面) 行.push(((typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_EDGES === false)
         ? '道路の縁の線など ' + r.範囲外の種類 + ' 本は取り込んでいません（道路は中心線だけを帯にします）'
         : 'トンネル内の道路の線・分離帯など ' + r.範囲外の種類 + ' 本は取り込んでいません（地上に見えない線です）'));
+      if (r.トンネル) 行.push('トンネルの道路 ' + r.トンネル + ' 本は地面に塗っていません（山の中を通る道路なので）');
       if (r.切れ) 行.push('タイルの境目で切れた形 ' + r.切れ + ' 件（端がまっすぐに見えます）');
       if (res && res.交差) 行.push('形が自分と交わっていた ' + res.交差 + ' 件は落としました');
       if (res && res.円に戻した) 行.push('形が崩れていたタンク ' + res.円に戻した + ' 件は本来の円に戻して円柱にしました');
