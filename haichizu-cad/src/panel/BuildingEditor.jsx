@@ -70,6 +70,7 @@ function _beGuidePoint(fixed, dirs, g, gridToScreen) {
 
 function BuildingEditor({
   buildings, floorFollow, onToggleFloorFollow,
+  selBld,                 // 【2026-12-01】図（平面図・3次元図など）で選んだ建物の id。選ぶとこの窓もその建物を表示する
   bodies,                 // 【2026-11-05】立体（CSG）。階・仕切り・扉が付く「形を持つもの」
   onAddFloor, onUpdateFloor, onDeleteFloor,
   onAddPartition, onUpdatePartition, onDeletePartition,
@@ -191,6 +192,27 @@ function BuildingEditor({
 
   const selBuilding = ホストら.find(b => b.id === selBuildingId) || null;
   const sel立体 = !!(selBuilding && Array.isArray(selBuilding.ops));
+  // 【一覧に出す建物を絞る・2026-12-01 ユーザー報告「建物の取り消しは見た目上すぐできたが、消えた後かなり重い」】
+  //   熊本城の範囲で取り込むと選択欄に 5,705 個の選択肢ができ（画面の部品の6割）、消すときに React がそれを片付けて約0.9秒止まった。
+  //   建物が変わるたびに作り直すので、取り込んだ後の普段の操作も重くしていた。
+  //   手で作った建屋・立体はすべて、取り込んだ建物は 200件以下なら全部・それより多いときは選んでいる1件だけ出す。
+  //   多いときは「図の上でクリックすると選べます」の行を出す（図で選ぶと selBld でこの窓も切り替わる）。
+  //   旗 window.__BE_LIST_CAP = false で従来（全部並べる）
+  const _取込か = (b) => (b && b.blocks || []).some(k => k && k._src && k._src.由来);
+  const 一覧 = React.useMemo(() => {
+    const 取込数 = ホストら.reduce((n, b) => n + (_取込か(b) ? 1 : 0), 0);
+    if ((typeof window !== 'undefined' && window.__BE_LIST_CAP === false) || 取込数 <= 200) return { 出す: ホストら, 隠した: 0 };
+    const 出す = ホストら.filter(b => !_取込か(b) || b.id === selBuildingId);
+    return { 出す, 隠した: 取込数 - 出す.filter(_取込か).length };
+  }, [ホストら, selBuildingId]);
+  // 【図で選んだ建物をこの窓でも表示する・2026-12-01】下の一覧を絞ると取り込んだ建物は一覧から選べなくなるので、図で選べるようにする。
+  //   切り替えるのは「一覧から外した取り込んだ建物」を図で選んだときだけ（手で作った建屋は従来どおり、この窓の選択を勝手に変えない）。
+  //   旗 window.__BE_FOLLOW_SEL = false で切り替えない
+  useEffect(() => {
+    if (!selBld || selBld === selBuildingId || (typeof window !== 'undefined' && window.__BE_FOLLOW_SEL === false)) return;
+    const h = ホストら.find(b => b.id === selBld);
+    if (h && _取込か(h) && 一覧.隠した > 0) setSelBuildingId(selBld);
+  }, [selBld]);
   // ══ 面に描いた矩形 → 増築棟（CAD の「面にスケッチ → 押し出し」）・2026-09-23 ══
   // 【受け取り方】辺の番号でなく **実座標の2点**（ax,ay）〜（bx,by）で受ける。
   //   solid は points を CCW 正規化するので、solid の辺番号と記録の辺番号はずれる。
@@ -1808,10 +1830,16 @@ function BuildingEditor({
   const beHeader = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-        <select value={selBuildingId || ''} onChange={e => setSelBuildingId(e.target.value)} style={{ ...beSelectStyle, flex: 1 }}>
+        {/* 【数が変わったら作り直す・2026-11-30】建物を数千件取り込むと、既にある選択欄の中へ選択肢を1つずつ足すことになり、
+            React が足すたびに後ろの選択肢をたどり直す（数の2乗の手間＝約2,500件で約1.5秒止まっていた・実測）。
+            数が変わったときは選択欄ごと作り直す（新しい欄の中に並べるのは1回で済む）。旗 window.__REMOUNT_BIG_LISTS = false で従来 */}
+        <select key={(typeof window !== 'undefined' && window.__REMOUNT_BIG_LISTS === false) ? 'bsel' : 'bsel' + 一覧.出す.length}
+          data-be-building-select="1"
+          value={selBuildingId || ''} onChange={e => setSelBuildingId(e.target.value)} style={{ ...beSelectStyle, flex: 1 }}>
           {ホストら.length === 0 && <option value="">形がありません</option>}
-          {ホストら.map(b => <option key={b.id} value={b.id}>
+          {一覧.出す.map(b => <option key={b.id} value={b.id}>
             {(Array.isArray(b.ops) ? "⬡ " : "") + b.label}</option>)}
+          {一覧.隠した > 0 && <option value="" disabled>{'取り込んだ建物 ' + 一覧.隠した.toLocaleString() + ' 件（図の上でクリックすると選べます）'}</option>}
         </select>
         {selBuilding && (
           <select value={selFloorId || ''} onChange={e => setSelFloorId(e.target.value)} style={{ ...beSelectStyle, width: 82 }}

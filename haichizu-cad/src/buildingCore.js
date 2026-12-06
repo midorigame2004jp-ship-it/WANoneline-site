@@ -519,7 +519,7 @@ function bcNormalizeHidden(raw) {
   const out = {};
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   Object.keys(raw).forEach(k => {
-    if (raw[k] === true && /^(show:)?(bld|body|plane|origin|sketch):/.test(k)) out[k] = true;
+    if (raw[k] === true && /^(show:)?(bld|body|plane|origin|sketch|imported):/.test(k)) out[k] = true;
   });
   return out;
 }

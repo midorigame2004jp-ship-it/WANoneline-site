@@ -238,21 +238,103 @@ function _cesiumStartOwnLoop(viewer, el, mode) {
   // (a) の例外も外へ出す。出さないと renderError だけ発火して受け口（catch）に来ない
   try { viewer.scene.rethrowRenderErrors = true; } catch (_) {}
   viewer._ownLoop = true; viewer._ownLoopPaused = false;
-  let 連続 = 0, 休み = 0;
-  const tick = () => {
-    if (!viewer || viewer.isDestroyed()) return;
-    viewer._ownLoopRaf = requestAnimationFrame(tick);
-    if (viewer._ownLoopPaused) return;
-    if (休み > 0) { 休み--; return; }
+  let 連続 = 0, 休みまで = 0;   // 続けて落ちたときに描かずに待つ（時刻で持つ。寝ている間もコマ数で数えると待ちが延びる）
+  // 【窓が見えていない間は回さない・2026-11-30 ユーザー指示「もっと高速化できるなら高速化しろ」】
+  //   この繰り返しは毎コマ 大きさの確認と描画（何も変わっていなくても時計を進め、entity を見直す）を呼ぶので、
+  //   窓を最小化していても・タブが裏に回っていても、毎秒60回 動いていた（実測）。
+  //   窓が画面に出ていない（交わる面積が0）・タブが隠れている間は何もしない。見えたら描き直しを頼む。
+  //   旗 window.__CESIUM_PAUSE_HIDDEN = false で従来（いつも回す）
+  let 見える = true, 隠れていた = false;
+  const _隠れたら休む = !(typeof window !== 'undefined' && window.__CESIUM_PAUSE_HIDDEN === false);
+  if (_隠れたら休む && el && typeof IntersectionObserver === 'function') {
     try {
+      const io = new IntersectionObserver((es) => { for (const e of es) {
+        const 前 = 見える; 見える = !!(e.isIntersecting && e.intersectionRect.width > 0 && e.intersectionRect.height > 0);
+        if (!前 && 見える) { try { if (!viewer.isDestroyed()) viewer.scene.requestRender(); } catch (_) {} if (viewer._ownLoopWake) viewer._ownLoopWake(); } } });
+      io.observe(el); viewer._ownLoopIO = io;
+    } catch (_) {}
+  }
+  // 【何も起きていない間は間引く・2026-11-30】描かないコマでも viewer.render() は時計を進め、地図上の印（entity）を全部見直す
+  //   （建物約2,500件の図で1回約5ms・毎秒60回＝何もしていないのに主スレッドの約3割。実測）。
+  //   毎コマ回すのは: 窓の上で触っている間（押している・動かして1.5秒以内）／描き直しを頼まれた（requestRender）／
+  //   地図の読み込み中／カメラの移動（flyTo 等）の途中。それ以外は 0.25 秒に1回だけ回す（取りこぼしても遅れて追いつく）。
+  //   旗 window.__CESIUM_IDLE_SKIP = false で従来（毎コマ回す）
+  //   さらに、直前のコマで本当に描いた（カメラの惰性・entity の更新・印の点滅など、何かが変わっていた）なら 0.3 秒は毎コマ回す
+  //   （描くものがある間は毎コマ・描くものが無くなったら間引く＝触っていない間に始まった変化も止まらずに最後まで描く）。
+  let 触った = 0, 押している = false, 前に回した = 0, 最後に描いた = 0;
+  // 【回さない間はコマを頼まずに寝る・2026-11-30】間引いても毎コマ「次のコマ」を頼んでいると、ブラウザは
+  //   何も変わっていなくても毎秒60回 画面の合成（BeginMainFrame→Commit）を回す（実測: 何もしない5秒で主スレッド約1.5秒）。
+  //   間引く間・隠れている間はタイマーで寝て、触った・描き直しを頼まれた・見えた・タブが戻った瞬間に起きる。
+  //   旗 window.__CESIUM_IDLE_SLEEP = false で従来（毎コマ頼む）
+  const _寝てよい = !(typeof window !== 'undefined' && window.__CESIUM_IDLE_SLEEP === false);
+  let 寝かせ = null;
+  const _次 = () => { viewer._ownLoopRaf = requestAnimationFrame(tick); };
+  const _寝る = (ms) => {
+    if (typeof window !== 'undefined') { const st = window.__cesiumLoopStat || (window.__cesiumLoopStat = {}); const m = st[mode || '?'] || (st[mode || '?'] = { 回: 0, ms: 0, 描: 0 }); m.寝 = (m.寝 || 0) + 1; }
+    寝かせ = setTimeout(() => { 寝かせ = null; if (viewer && !viewer.isDestroyed() && viewer._ownLoop) tick(); }, Math.max(16, ms));
+  };
+  const 起こす = () => { if (寝かせ == null || !viewer || viewer.isDestroyed() || !viewer._ownLoop) return; clearTimeout(寝かせ); 寝かせ = null; _次(); };
+  viewer._ownLoopWake = 起こす;
+  if (_寝てよい) {
+    try { const sc = viewer.scene, 元 = sc.requestRender;
+      sc.requestRender = function () { const r = 元.apply(this, arguments); 起こす(); return r; }; } catch (_) {}
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (!document.hidden) 起こす(); });
+  }
+  if (el) {
+    const 触る = () => { 触った = performance.now(); 起こす(); };
+    el.addEventListener('pointerdown', (e) => { 押している = true; 触る(); }, true);
+    el.addEventListener('pointermove', 触る, { passive: true, capture: true });
+    el.addEventListener('wheel', 触る, { passive: true, capture: true });
+    if (typeof window !== 'undefined') window.addEventListener('pointerup', () => { if (押している) { 押している = false; 触る(); } }, true);
+  }
+  const _忙しい = () => {
+    const sc = viewer.scene; if (!sc) return true;
+    if (押している || performance.now() - 触った < 1500) return true;
+    if (sc._renderRequested) return true;
+    if (sc.globe && sc.globe.show && sc.globe.tilesLoaded === false) return true;
+    if (sc._tweens && sc._tweens.length) return true;
+    if (performance.now() - 最後に描いた < 300) return true;
+    return false;
+  };
+  const tick = () => {
+    if (!viewer || viewer.isDestroyed()) { if (viewer && viewer._ownLoopIO) { try { viewer._ownLoopIO.disconnect(); } catch (_) {} viewer._ownLoopIO = null; } if (寝かせ != null) { clearTimeout(寝かせ); 寝かせ = null; } return; }
+    if (!viewer._ownLoop) return;
+    if (viewer._ownLoopPaused || viewer._unavailable3d) { _次(); return; }
+    // 窓を最小化すると地図の大きさが 0 になるだけで、画面との交わりの知らせ（IntersectionObserver）は来ない
+    //   （大きさ 0 の物は「交わっている」のまま変わらない・実測）。大きさ 0 も隠れている扱いにする。
+    //   大きさは viewer.resize() が毎コマ読んでいる値と同じ（読む手間は増えない）。
+    const _大きさ0 = !!el && (el.clientWidth === 0 || el.clientHeight === 0);
+    if (_隠れたら休む && (!見える || _大きさ0 || (typeof document !== 'undefined' && document.hidden))) {
+      if (typeof window !== 'undefined') { const st = window.__cesiumLoopStat || (window.__cesiumLoopStat = {}); const m = st[mode || '?'] || (st[mode || '?'] = { 回: 0, ms: 0, 描: 0 }); m.休 = (m.休 || 0) + 1; }
+      隠れていた = true;
+      if (_寝てよい) _寝る(250); else _次();
+      return;
+    }
+    if (隠れていた) { 隠れていた = false; try { viewer.scene.requestRender(); } catch (_) {} }
+    if (!(typeof window !== 'undefined' && window.__CESIUM_IDLE_SKIP === false) && !_忙しい() && performance.now() - 前に回した < 250) {
+      if (typeof window !== 'undefined') { const st = window.__cesiumLoopStat || (window.__cesiumLoopStat = {}); const m = st[mode || '?'] || (st[mode || '?'] = { 回: 0, ms: 0, 描: 0 }); m.間引き = (m.間引き || 0) + 1; }
+      if (_寝てよい) _寝る(250 - (performance.now() - 前に回した)); else _次();
+      return;
+    }
+    前に回した = performance.now();
+    _次();
+    if (performance.now() < 休みまで) return;
+    try {
+      // 観測（速度表示 __perfHud() の「Cesium」の行・2026-11-28）: 1コマに使った時間と、本当に描いた回数
+      const _t0 = performance.now();
+      const _fs = viewer.scene && viewer.scene.frameState, _fn0 = _fs ? _fs.frameNumber : 0;
       viewer.resize(); viewer.render();
+      if (typeof window !== 'undefined') { const st = window.__cesiumLoopStat || (window.__cesiumLoopStat = {});
+        const m = st[mode || '?'] || (st[mode || '?'] = { 回: 0, ms: 0, 描: 0 });
+        m.回++; m.ms += performance.now() - _t0; if (_fs && _fs.frameNumber !== _fn0) m.描++; }
+      if (_fs && _fs.frameNumber !== _fn0) 最後に描いた = performance.now();
       if (連続) { 連続 = 0; _cesiumHideNote(el); }
     } catch (e) {
       const 情報 = _cesiumNoteError(e, '描画', mode);
       連続++;
       // 【続けて落ちるなら間を空ける】毎フレーム投げ続けると操作まで重くなる。
       //   ただし長すぎると「地図が戻らない」に見えるので最大3秒（直ればすぐ元の速さに戻る）
-      休み = Math.min(180, 20 * 連続);
+      休みまで = performance.now() + Math.min(3000, 333 * 連続);   // 従来の「20コマ×回数・最大180コマ」と同じ長さ
       viewer._ownLoopErrCount = 連続;
       // 【2回目から知らせる】1回きりは初期化時の一時エラー（0×0キャンバス）で起きるので黙る。
       //   続くようなら黙っていても「地図が固まった」としか見えない
@@ -264,14 +346,508 @@ function _cesiumStartOwnLoop(viewer, el, mode) {
   viewer._ownLoopRaf = requestAnimationFrame(tick);
   return true;
 }
+// ══ 建物の頂点の印は entity でなく点の集まり（PointPrimitiveCollection）に置く・2026-11-28 ══
+// 【ユーザー報告】「余計重くなったんだが。とにかく建物をたくさん配置したときに重くなる」（3次元図を動かすと 5 fps）
+// 【発生源（実測・本物の Cesium 1.124・建物 539棟）】頂点を押す・光らせるための見えない印（1px・不透明度 0.01）を、
+//   頂点ごとに entity にしていた。Cesium は entity の点を**毎コマ全部**作り直す（PointVisualizer.update が
+//   位置・色・大きさを1つずつ読み直す）ので、CesiumJS の窓1つにつき1コマ約 25ms（3D と 2D の2つで約 50ms）を
+//   **止まっているときも**使っていた。何も描かないコマでも時計を進めるたびに走る。
+// 【直し方】印は点の集まり（変えたときだけ更新される）に置く。見た目・押す・光らせる（picked.id._vertexInfo と
+//   picked.id.point.pixelSize 等）は同じ形のまま＝押した結果の id に { _vertexInfo, point } を入れる。
+//   消すのは _cesiumRemoveBldExtra 1か所（entity と印を見分ける）。
+//   旗 window.__CESIUM_VERT_POINTS_PRIMITIVE = false で従来（entity）＝陽性対照。
+function _cesiumVertPointsOn() {
+  return !(typeof window !== 'undefined' && window.__CESIUM_VERT_POINTS_PRIMITIVE === false);
+}
+// 【普段は見えない印の縁の色・2026-12-02 ユーザー要望「カーソルを当てた時だけ水色の点が出るようにできないのか」】
+//   印は「大きさ1・不透明度 0.01」で見えないつもりだったが、縁の色が不透明の水色のままだったので、Cesium の点の描き方
+//   （縁の色と中の色を混ぜる）で縁の水色が出て、実際には見えていた（実測: 約650件で水色の画素 9,980 → 縁も透明にすると 76。
+//   印を消したときは 51）。縁も透明にする。カーソルで拾えるのは変わらない（30個中30個）。光らせた後に戻すときも同じ色へ戻す。
+//   旗 window.__CESIUM_VERT_MARKER_HIDDEN = false で従来（縁は不透明の水色＝点が見える）＝陽性対照
+function _cesiumVertMarkerOutline() {
+  return (typeof window !== 'undefined' && window.__CESIUM_VERT_MARKER_HIDDEN === false)
+    ? Cesium.Color.CYAN : Cesium.Color.CYAN.withAlpha(0.01);
+}
+function _cesiumAddVertMarker(v, position, info) {
+  if (!_cesiumVertPointsOn()) {
+    return v.entities.add({
+      position,
+      point: { pixelSize: 1, color: Cesium.Color.CYAN.withAlpha(0.01), outlineColor: _cesiumVertMarkerOutline(), outlineWidth: 0, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      _vertexInfo: info,
+    });
+  }
+  if (!v._vertPoints || v._vertPoints.isDestroyed()) v._vertPoints = v.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+  const M = { _vertexInfo: info, _isVertMarker: true, point: null };
+  M.point = v._vertPoints.add({ position, pixelSize: 1, color: Cesium.Color.CYAN.withAlpha(0.01), outlineColor: _cesiumVertMarkerOutline(),
+    outlineWidth: 0, disableDepthTestDistance: Number.POSITIVE_INFINITY, id: M });
+  return M;
+}
+// 建物の追加の部品を消す（entity でも頂点の印でも）
+function _cesiumRemoveBldExtra(v, e) {
+  if (!e) return;
+  if (e._isImpFace) return;   // 取り込んだ建物の面（まとめた絵の中の1つ）。消すのは _cesiumImpBatchSync だけ
+  if (e._isVertMarker) { if (v._vertPoints && !v._vertPoints.isDestroyed() && e.point) v._vertPoints.remove(e.point); e.point = null; return; }
+  if (v.entities.contains(e)) v.entities.remove(e);
+}
+// ══ 取り込んだ建物は「まとめた絵」で描く・2026-12-02 ══
+// 【ユーザー報告】「建物取り込んだ後にセシウムの 2D 開くとめちゃくちゃ固まってしまう」
+// 【発生源（実測・本物の Cesium 1.124・川崎の工業地帯 建物 1,899件）】表示するを押してから落ち着くまで 70秒・最長 50秒固まる。
+//   取り込んだ建物1件ごとに、面（上・下・壁の表と裏、凹んだ屋根は三角形ごと）の数だけ entity を作っていて、合計 115,295個。
+//   ・Cesium は entity を消すとき1個ごとに配列を先頭から探す（数の2乗）。開いた直後に建物を2回組み立てる（1回目は立体なし、
+//     2回目は立体あり＝名前が違うので全部消して作り直す）ので、その消す処理だけで約45秒
+//   ・作る処理そのもの（約10秒）＋建物ごとの名前の文字（1,899個）＋頂点の印
+// 【直し方】取り込んだ建物（記録に「どこから取り込んだか」がある建物）は entity を作らず、面を三角形に割って
+//   Cesium の Primitive（形をまとめて1回で描く部品）にまとめる。256件ずつの塊にし、変わった塊だけ作り直す。
+//   ・面ごとに「押したら何の面か」（_faceInfo）を持たせる＝クリックで面を選ぶ処理はそのまま動く
+//   ・押し出しの下見で建物を隠す（e.show = false）も面ごとの表示の切り替えで同じに動く
+//   ・見た目は entity と同じ: 色は不透明度 0.6、陰の付け方も同じ部品（PerInstanceColorAppearance）、壁は表と裏の2枚
+//   ・取り込んだ建物には頂点の印を作らない（カーソルを当てた建物の一番近い頂点に1つだけ出す＝_cesiumImpHover）
+//   ・名前は塊ごとの LabelCollection（文字をまとめて描く部品）に置き、カメラが近づいたときだけ出す（2026-12-02 ユーザー要望
+//     「建物の名前は出てほしい。ただしそれなりに近づいてからでよい」）。近さは歯車の設定（App の cesiumImpLabelDist）
+//   旗 window.__CESIUM_IMPORTED_BATCH = false で従来（entity・名前はいつも出る）＝陽性対照。
+const _IMP_CHUNK = 256;
+const _IMP_LABEL_DIST_DEFAULT = 300;   // m。App の設定が届く前の既定（設定の既定と同じ）
+function _cesiumImpBatchOn() {
+  return !(typeof window !== 'undefined' && window.__CESIUM_IMPORTED_BATCH === false);
+}
+// 名前を出す近さ（m）。0＝出さない・Infinity＝いつも
+function _cesiumImpLabelDist(v) {
+  const d = v && v._impLabelDistM;
+  return (typeof d === 'number' && !Number.isNaN(d)) ? d : _IMP_LABEL_DIST_DEFAULT;
+}
+function _cesiumImpLabelDDC(d) {
+  return (d > 0 && Number.isFinite(d)) ? new Cesium.DistanceDisplayCondition(0, d) : undefined;
+}
+// 塊の名前を、200m 四方の区画ごとの LabelCollection にする。置き場所は上面の真ん中（面積の重心）＝建物の上に名前が乗る。
+// 【区画に分ける理由】名前は距離の条件（DistanceDisplayCondition）で遠いと出ないが、それだけでは文字の板を毎コマ GPU に
+//   送り続ける（1,899件で約1万1千枚。GPU の無い検査環境では開いたあとの描画が 9秒→22秒に増えた）。区画ごとに分け、
+//   カメラから区画までが出す近さより遠い区画は丸ごと描かない（_cesiumImpLabelCull・毎コマ区画の数だけ距離を比べる）。
+//   文字の板は、その区画を初めて描くときに作る（開いた直後は遠いので1枚も作らない＝開くときの固まりを増やさない）
+const _IMP_LABEL_CELL_M = 200;
+const _IMP_LABEL_MAKE_PER_FRAME = 4;   // 1コマで作る区画の数（一度に近づいたときに固まらないように）
+function _cesiumImpChunkLabels(v, part) {
+  const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+  const 区 = _IMP_LABEL_CELL_M / mpp;
+  const d = _cesiumImpLabelDist(v);
+  const ddc = _cesiumImpLabelDDC(d);
+  const cells = new Map();
+  for (const it of part) {
+    const s = it.solid;
+    if (!s.label) continue;
+    const top = (s.faces || []).find(f => f.type === 'top');
+    if (!top || !top.vertices || top.vertices.length < 3) continue;
+    const vs = top.vertices; let A = 0, cx = 0, cy = 0, zt = -Infinity;
+    for (let i = 0; i < vs.length; i++) { const a = vs[i], b = vs[(i + 1) % vs.length]; const cr = a.x * b.y - b.x * a.y; A += cr; cx += (a.x + b.x) * cr; cy += (a.y + b.y) * cr; if (a.z > zt) zt = a.z; }
+    if (Math.abs(A) < 1e-9) { cx = vs.reduce((t, p) => t + p.x, 0) / vs.length; cy = vs.reduce((t, p) => t + p.y, 0) / vs.length; }
+    else { cx /= (3 * A); cy /= (3 * A); }
+    const k = Math.floor(cx / 区) + ',' + Math.floor(cy / 区);
+    let c = cells.get(k); if (!c) { c = { items: [] }; cells.set(k, c); }
+    const g = gridToGeo(cx, cy);
+    c.items.push({ pos: Cesium.Cartesian3.fromDegrees(g.lng, g.lat, it.base + zt), text: s.label });
+  }
+  const out = [];
+  for (const c of cells.values()) out.push({ L: null, items: c.items, sphere: Cesium.BoundingSphere.fromPoints(c.items.map(q => q.pos)) });
+  return out;
+}
+function _cesiumImpLabelMake(v, ls) {
+  const ddc = _cesiumImpLabelDDC(_cesiumImpLabelDist(v));
+  const L = new Cesium.LabelCollection();
+  for (const q of ls.items) L.add({ position: q.pos, text: q.text, font: '13px sans-serif',
+    style: Cesium.LabelStyle.FILL_AND_OUTLINE, fillColor: Cesium.Color.WHITE, outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+    horizontalOrigin: Cesium.HorizontalOrigin.CENTER, verticalOrigin: Cesium.VerticalOrigin.CENTER,
+    disableDepthTestDistance: Number.POSITIVE_INFINITY, distanceDisplayCondition: ddc });
+  ls.L = v.scene.primitives.add(L);
+}
+// 毎コマ: 区画ごとに、カメラから区画（の球）までが出す近さより近ければ描く
+function _cesiumImpLabelCull(v) {
+  const B = v && v._impBatch; if (!B) return;
+  const d = _cesiumImpLabelDist(v);
+  const cam = v.camera.positionWC;
+  let 作った = 0, 残り = false;
+  for (const ch of B.chunks) for (const ls of (ch.labelSets || [])) {
+    let show = d > 0;
+    if (show && Number.isFinite(d)) show = (Cesium.Cartesian3.distance(cam, ls.sphere.center) - ls.sphere.radius) < d;
+    if (show && !ls.L) {
+      if (作った >= _IMP_LABEL_MAKE_PER_FRAME) { 残り = true; continue; }
+      _cesiumImpLabelMake(v, ls); 作った++;
+    }
+    if (ls.L && !ls.L.isDestroyed() && ls.L.show !== show) ls.L.show = show;
+  }
+  if (残り) setTimeout(() => { try { if (!v.isDestroyed()) v.scene.requestRender(); } catch (e) {} }, 0);   // 続きは次のコマ
+}
+function _cesiumImpLabelsRemove(v, ch) {
+  for (const ls of (ch && ch.labelSets) || []) { try { if (ls.L && !ls.L.isDestroyed()) v.scene.primitives.remove(ls.L); } catch (e) {} }
+}
+// 設定が変わったら、作り直さずに名前の出る近さだけ変える
+function _cesiumImpLabelDistApply(v, d) {
+  if (!v || v.isDestroyed()) return;
+  v._impLabelDistM = d;
+  const B = v._impBatch; if (!B) return;
+  const ddc = _cesiumImpLabelDDC(_cesiumImpLabelDist(v));
+  for (const ch of B.chunks) for (const ls of (ch.labelSets || [])) {
+    const L = ls.L; if (!L || L.isDestroyed()) continue;
+    for (let i = 0; i < L.length; i++) L.get(i).distanceDisplayCondition = ddc;
+  }
+  _cesiumImpLabelCull(v);
+  v.scene.requestRender();
+}
+// 面1つを三角形に割る。verts は {x,y（グリッド）,z（m）}。面の向きで一番大きい軸を落として平面に写し、
+// Cesium の耳切り（earcut）にかける＝L字の壁・穴のある屋根もそのまま割れる
+function _cesiumImpTriangulate(verts, holes, mpp) {
+  const n = verts.length;
+  if (n < 3) return null;
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < n; i++) {
+    const a = verts[i], b = verts[(i + 1) % n];
+    const ax = a.x * mpp, ay = a.y * mpp, az = a.z, bx = b.x * mpp, by = b.y * mpp, bz = b.z;
+    nx += (ay - by) * (az + bz); ny += (az - bz) * (ax + bx); nz += (ax - bx) * (ay + by);
+  }
+  const Ax = Math.abs(nx), Ay = Math.abs(ny), Az = Math.abs(nz);
+  if (Math.max(Ax, Ay, Az) < 1e-9) return null;
+  const all = (holes && holes.length) ? verts.concat(...holes) : verts;
+  const 写す = (Az >= Ax && Az >= Ay) ? (p) => new Cesium.Cartesian2(p.x * mpp, p.y * mpp)
+            : (Ax >= Ay) ? (p) => new Cesium.Cartesian2(p.y * mpp, p.z)
+            : (p) => new Cesium.Cartesian2(p.x * mpp, p.z);
+  const hi = [];
+  if (holes && holes.length) { let k = n; for (const h of holes) { hi.push(k); k += h.length; } }
+  let idx;
+  try { idx = Cesium.PolygonPipeline.triangulate(all.map(写す), hi.length ? hi : undefined); } catch (e) { return null; }
+  if (!idx || idx.length < 3) return null;
+  return { all, idx };
+}
+// 1件ぶんの面を GeometryInstance にする（面ごと＝押したときに面が分かる）
+function _cesiumImpSolidInstances(it, mpp, proxies) {
+  const { solid, solidIdx, base } = it;
+  const base0 = Cesium.Color.fromCssColorString(solid.color || '#6B7A8D');
+  const col = Cesium.ColorGeometryInstanceAttribute.fromColor(base0.withAlpha(0.6));
+  // 【壁は1枚・2026-12-02 ユーザー報告「重い」】entity のときは壁を表と裏の2枚（不透明度 0.6 を2枚重ね）で描いていた。
+  //   同じ色の 0.6 を2枚重ねた濃さは 1枚で 1-(1-0.6)^2 = 0.84 と同じ（重ね合わせの式が同じ）なので、1枚・0.84 にする。
+  //   見た目は変えずに三角形の数が約3割減る（1,899件で 314,970 → 下の実測）。
+  //   旗 window.__CESIUM_IMP_WALL_SINGLE = false で従来（表と裏の2枚）＝陽性対照
+  const 壁1枚 = !(typeof window !== 'undefined' && window.__CESIUM_IMP_WALL_SINGLE === false);
+  const colWall = 壁1枚 ? Cesium.ColorGeometryInstanceAttribute.fromColor(base0.withAlpha(1 - (1 - 0.6) * (1 - 0.6))) : col;
+  const out = [];
+  for (const face of (solid.faces || [])) {
+    const verts = face.vertices;
+    if (!verts || verts.length < 3) continue;
+    const z0 = verts[0].z;
+    const isFlat = verts.every(p => Math.abs(p.z - z0) < 0.01);
+    const tri = _cesiumImpTriangulate(verts, face.holes, mpp);
+    if (!tri) continue;
+    const m = tri.all.length;
+    const pos = new Float64Array(m * 3);
+    const c3 = new Cesium.Cartesian3();
+    for (let i = 0; i < m; i++) {
+      const p = tri.all[i]; const g = gridToGeo(p.x, p.y);
+      Cesium.Cartesian3.fromDegrees(g.lng, g.lat, base + (isFlat ? z0 : p.z), undefined, c3);
+      pos[i * 3] = c3.x; pos[i * 3 + 1] = c3.y; pos[i * 3 + 2] = c3.z;
+    }
+    // 面の向き（世界座標・Newell）。陰は面の向きで付く（entity の多角形と同じ PerInstanceColorAppearance）
+    let nx = 0, ny = 0, nz = 0;
+    for (let i = 0; i < verts.length; i++) {
+      const a = i * 3, b = ((i + 1) % verts.length) * 3;
+      nx += (pos[a + 1] - pos[b + 1]) * (pos[a + 2] + pos[b + 2]);
+      ny += (pos[a + 2] - pos[b + 2]) * (pos[a] + pos[b]);
+      nz += (pos[a] - pos[b]) * (pos[a + 1] + pos[b + 1]);
+    }
+    const L = Math.hypot(nx, ny, nz) || 1; nx /= L; ny /= L; nz /= L;
+    const nrm = new Float32Array(m * 3);
+    for (let i = 0; i < m; i++) { nrm[i * 3] = nx; nrm[i * 3 + 1] = ny; nrm[i * 3 + 2] = nz; }
+    // 壁は表と裏の2枚（entity のときと同じ重なり＝同じ濃さ）。平らな面は1枚
+    const T = tri.idx.length;
+    const 二枚 = !isFlat && !壁1枚;
+    const idx = new Uint32Array(二枚 ? T * 2 : T);
+    for (let i = 0; i < T; i++) idx[i] = tri.idx[i];
+    if (二枚) for (let i = 0; i < T; i += 3) { idx[T + i] = tri.idx[i]; idx[T + i + 1] = tri.idx[i + 2]; idx[T + i + 2] = tri.idx[i + 1]; }
+    const geometry = new Cesium.Geometry({
+      attributes: {
+        position: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.DOUBLE, componentsPerAttribute: 3, values: pos }),
+        normal: new Cesium.GeometryAttribute({ componentDatatype: Cesium.ComponentDatatype.FLOAT, componentsPerAttribute: 3, values: nrm }),
+      },
+      indices: idx, primitiveType: Cesium.PrimitiveType.TRIANGLES,
+      boundingSphere: Cesium.BoundingSphere.fromVertices(pos),
+    });
+    const faceSel = isFlat ? (face.type === 'top' ? 'zTop' : face.type === 'bottom' ? 'zBottom' : face._edgeIdx)
+                           : (face._edgeIdx != null ? face._edgeIdx : face.type);
+    // 押した結果の id。entity と同じ名前のフィールド（_faceInfo / _bldFlatIdx / _solidFaceId / show）を持つ
+    const proxy = {
+      _isImpFace: true, _impPrim: null, _impShow: true,
+      _faceInfo: { entIdx: solidIdx, solidIdx, faceId: face.id, solidFaceId: face.id, face: faceSel, normal: face.normal, buildingId: solid.buildingId },
+      _bldFlatIdx: solidIdx, _solidFaceId: face.id,
+      get show() { return this._impShow; },
+      set show(b) {
+        this._impShow = !!b; const p = this._impPrim;
+        try { if (p && !p.isDestroyed() && p.ready) { const a = p.getGeometryInstanceAttributes(this); if (a) a.show = Cesium.ShowGeometryInstanceAttribute.toValue(this._impShow); } } catch (e) {}
+      },
+    };
+    proxies.push(proxy);
+    out.push(new Cesium.GeometryInstance({ geometry, id: proxy,
+      attributes: { color: isFlat ? col : colWall, show: new Cesium.ShowGeometryInstanceAttribute(true) } }));
+  }
+  return out;
+}
+function _cesiumImpBatchClear(v) {
+  const B = v && v._impBatch;
+  if (!B) return;
+  for (const ch of B.chunks) {
+    try { if (ch.prim && !ch.prim.isDestroyed()) v.scene.primitives.remove(ch.prim); } catch (e) {}
+    _cesiumImpLabelsRemove(v, ch);
+  }
+  v._impBatch = null;
+  _cesiumImpHoverHide(v);
+}
+// items: [{ solid, solidIdx, fp, base }]（currentSolids の順）。塊ごとに「中の建物の指紋がすべて同じ」なら作り直さない
+function _cesiumImpBatchSync(v, items) {
+  const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+  const B = v._impBatch || (v._impBatch = { chunks: [], 作った塊: 0, 使い回した塊: 0 });
+  const 新 = [];
+  let 作 = 0, 使 = 0;
+  for (let c = 0; c * _IMP_CHUNK < items.length; c++) {
+    const part = items.slice(c * _IMP_CHUNK, (c + 1) * _IMP_CHUNK);
+    const old = B.chunks[c];
+    if (old && old.fps.length === part.length && old.fps.every((f, i) => f === part[i].fp)
+        && old.idx.every((s, i) => s === part[i].solidIdx)) { 新.push(old); 使++; continue; }
+    if (old && old.prim && !old.prim.isDestroyed()) v.scene.primitives.remove(old.prim);
+    _cesiumImpLabelsRemove(v, old);
+    const proxies = [], inst = [];
+    for (const it of part) { const a = _cesiumImpSolidInstances(it, mpp, proxies); for (const g of a) inst.push(g); }
+    let prim = null;
+    if (inst.length) {
+      prim = new Cesium.Primitive({
+        geometryInstances: inst, asynchronous: false, allowPicking: true,
+        appearance: new Cesium.PerInstanceColorAppearance({ translucent: true, closed: false }),
+      });
+      v.scene.primitives.add(prim);
+      for (const p of proxies) p._impPrim = prim;
+    }
+    const labelSets = _cesiumImpChunkLabels(v, part);
+    新.push({ fps: part.map(it => it.fp), idx: part.map(it => it.solidIdx), prim, proxies, labelSets });
+    作++;
+  }
+  for (let c = 新.length; c < B.chunks.length; c++) {
+    const old = B.chunks[c];
+    if (old && old.prim && !old.prim.isDestroyed()) v.scene.primitives.remove(old.prim);
+    _cesiumImpLabelsRemove(v, old);
+  }
+  B.chunks = 新; B.作った塊 = 作; B.使い回した塊 = 使;
+  if (!items.length) v._impBatch = null;
+  // 名前の区画を毎コマ選ぶ（1つの窓に1回だけ登録）
+  if (!v._impLabelCullOn) { v._impLabelCullOn = true; v.scene.preRender.addEventListener(() => { try { _cesiumImpLabelCull(v); } catch (e) {} }); }
+  _cesiumImpLabelCull(v);
+  return B;
+}
+// ══ 取り込んだ建物: カーソルを当てたときだけ、一番近い頂点に水色の点を1つ出す・2026-12-02 ══
+// 【ユーザー要望】「カーソルを当てた時だけ水色の点が出るようにできないのか」
+//   取り込んだ建物には頂点の印を作らない（作ると件数×頂点数の点になり、見えて邪魔になるうえ重い）。代わりに、
+//   カーソルの下の建物（押した結果がまとめた絵の面）の頂点を画面に写し、14px 以内で一番近い頂点に点を1つだけ出す。
+//   建物の縁の少し外にカーソルが出ても、直前に当たっていた建物の頂点は探す（角に寄ったときに消えないように）。
+//   頂点の選び方は印と同じ（壁の下端・途中の高さの頂点は出さない）。押すと印と同じく _vertexInfo が分かる。
+//   旗 window.__CESIUM_IMP_HOVER_VERT = false で出さない＝陽性対照
+const _IMP_HOVER_PX = 14;
+function _cesiumImpHoverOn() {
+  return !(typeof window !== 'undefined' && window.__CESIUM_IMP_HOVER_VERT === false);
+}
+function _cesiumImpHoverHide(v) {
+  if (!v || !v._impHoverPt) return;
+  if (v._impHoverPt.show) { v._impHoverPt.show = false; try { v.scene.requestRender(); } catch (e) {} }
+  v._impHoverAt = null;
+}
+function _cesiumImpHoverVerts(ent) {
+  if (ent.verts) return ent.verts;
+  const s = ent.solid, out = [], seen = new Set();
+  const zs = (s.faces || []).flatMap(f => (f.vertices || []).map(p => p.z));
+  const zB = Math.min(...zs), zT = Math.max(...zs);
+  for (const f of (s.faces || [])) (f.vertices || []).forEach((p, vi) => {
+    if (!p || p.x == null || p.y == null || p.z == null) return;
+    if (f.type === 'wall' && (Math.abs(p.z - zB) < 0.5 || Math.abs(p.z - zT) > 0.5)) return;
+    const k = p.x.toFixed(1) + '_' + p.y.toFixed(1) + '_' + p.z.toFixed(1);
+    if (seen.has(k)) return; seen.add(k);
+    const g = gridToGeo(p.x, p.y);
+    out.push({ c: Cesium.Cartesian3.fromDegrees(g.lng, g.lat, ent.base + p.z),
+      info: { solidIdx: ent.solidIdx, flatIdx: s.flatIdx, faceId: f.id, vertIdx: vi, gx: p.x, gy: p.y, gz: p.z } });
+  });
+  ent.verts = out;
+  return out;
+}
+function _cesiumImpHover(v, pos, picked) {
+  if (!v || v.isDestroyed() || !_cesiumImpHoverOn() || !v._impSolidMap || !pos) { _cesiumImpHoverHide(v); return; }
+  let si = null;
+  if (picked && picked.id && picked.id._isImpFace) si = picked.id._bldFlatIdx;
+  else if (picked && picked.id && picked.id._isImpHover) si = v._impHoverSolid;
+  else if (!picked && v._impHoverSolid != null) si = v._impHoverSolid;   // 縁の少し外
+  const ent = si != null ? v._impSolidMap.get(si) : null;
+  if (!ent) { v._impHoverSolid = null; _cesiumImpHoverHide(v); return; }
+  v._impHoverSolid = si;
+  let best = null, bd = _IMP_HOVER_PX;
+  for (const q of _cesiumImpHoverVerts(ent)) {
+    const sp = Cesium.SceneTransforms.worldToWindowCoordinates(v.scene, q.c);
+    if (!sp) continue;
+    const d = Math.hypot(sp.x - pos.x, sp.y - pos.y);
+    if (d <= bd) { bd = d; best = q; }
+  }
+  if (!best) { _cesiumImpHoverHide(v); return; }
+  if (!v._impHoverPts || v._impHoverPts.isDestroyed()) {
+    v._impHoverPts = v.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+    v._impHoverId = { _isImpHover: true, _vertexInfo: null };
+    v._impHoverPt = v._impHoverPts.add({ position: best.c, pixelSize: 14, color: Cesium.Color.CYAN.withAlpha(0.8),
+      outlineColor: Cesium.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY, id: v._impHoverId, show: false });
+  }
+  v._impHoverId._vertexInfo = best.info;
+  if (v._impHoverAt !== best || !v._impHoverPt.show) {
+    v._impHoverPt.position = best.c; v._impHoverPt.show = true; v._impHoverAt = best;
+    v.scene.requestRender();
+  }
+}
+// ══ カーソルの近くの頂点を GPU に聞かずに探す・2026-12-02 ══
+// 【ユーザー報告】「重い」（建物を取り込んだ後の CesiumJS 2D）
+// 【発生源（実測・建物 1,899件）】カーソルを動かすたびに scene.pick（頂点の水色の点のため）と scene.pickPosition（座標の表示のため）を
+//   呼んでいた。どちらも GPU に描かせて結果を読み戻す（readPixels）ので、GPU の仕事が終わるまで毎回待つ。カーソルを60回動かして 10.5秒
+//   （1回 約160ms）、地図をずらす（押したまま動かす）と動かすたびに同じことが起きて 40回で 18.8秒。
+//   機器のアイコンのホバーは以前に同じ理由で GPU の拾い上げをやめている（_onMouseMove「scene.pick() 不使用」）。
+// 【直し方】頂点は「建物の位置の索引」（20m 四方の区画）から計算だけで探す。カーソルを通る視線が地面の高さと建物の一番高い所を
+//   横切る範囲の区画だけを見て、その中の頂点を画面に写し、14px 以内で一番近い頂点を選ぶ（自分で作った建屋の印も同じ索引に入れる）。
+//   地図をずらしている間は探さない。
+//   旗 window.__CESIUM_HOVER_NO_GPU_PICK = false で従来（カーソルを動かすたびに scene.pick）＝陽性対照
+const _HOVER_CELL_M = 20;
+function _cesiumHoverNoGpuOn() {
+  return !(typeof window !== 'undefined' && window.__CESIUM_HOVER_NO_GPU_PICK === false);
+}
+function _cesiumHoverIndexBuild(v) {
+  const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+  const 区 = _HOVER_CELL_M / mpp;
+  const idx = new Map(); let maxZ = 0;
+  const add = (x0, y0, x1, y1, e) => {
+    for (let cx = Math.floor(x0 / 区); cx <= Math.floor(x1 / 区); cx++)
+      for (let cy = Math.floor(y0 / 区); cy <= Math.floor(y1 / 区); cy++) {
+        const k = cx + ',' + cy; let a = idx.get(k); if (!a) { a = []; idx.set(k, a); } a.push(e);
+      }
+  };
+  if (v._impSolidMap) for (const ent of v._impSolidMap.values()) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = 0;
+    for (const f of (ent.solid.faces || [])) for (const q of (f.vertices || [])) {
+      if (q.x < x0) x0 = q.x; if (q.y < y0) y0 = q.y; if (q.x > x1) x1 = q.x; if (q.y > y1) y1 = q.y; if (q.z > z1) z1 = q.z;
+    }
+    if (!Number.isFinite(x0)) continue;
+    if (z1 > maxZ) maxZ = z1;
+    add(x0, y0, x1, y1, { imp: ent });
+  }
+  for (const e of (v._bldExtraEntities || [])) {
+    if (!e || !e._vertexInfo || !e.point) continue;
+    const q = e._vertexInfo; if (q.gx == null || q.gy == null) continue;
+    if (q.gz > maxZ) maxZ = q.gz;
+    add(q.gx, q.gy, q.gx, q.gy, { mk: e });
+  }
+  v._hoverIdx = { idx, 区, maxZ, mpp };
+}
+// 視線と「地面から高さ z の水平面」の交点（グリッド座標）。pickOnHorizontalPlane と同じ作り
+function _cesiumRayGridAtZ(v, ray, z) {
+  const base = v._siteBaseElevation || 0;
+  const ref = Cesium.Cartesian3.fromDegrees(GEO_ORIGIN.lng, GEO_ORIGIN.lat, base + z);
+  const n = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(ref, new Cesium.Cartesian3());
+  const hit = Cesium.IntersectionTests.rayPlane(ray, Cesium.Plane.fromPointNormal(ref, n), new Cesium.Cartesian3());
+  if (!hit) return null;
+  const c = Cesium.Cartographic.fromCartesian(hit);
+  const g = geoToGrid(Cesium.Math.toDegrees(c.latitude), Cesium.Math.toDegrees(c.longitude));
+  return { x: g.x, y: g.y, hit };
+}
+// カーソル pos に一番近い頂点（14px 以内）。{ mk: 印 } か { imp: 取り込んだ建物の頂点 } か null
+function _cesiumHoverNearest(v, pos) {
+  const H = v._hoverIdx; if (!H || !H.idx.size) return null;
+  const ray = v.camera.getPickRay(pos); if (!ray) return null;
+  const a = _cesiumRayGridAtZ(v, ray, 0), b = _cesiumRayGridAtZ(v, ray, H.maxZ + 1);
+  const P = [a, b].filter(Boolean); if (!P.length) return null;
+  // 14px を地面の長さに直した余裕（視線の当たる所までの距離から）
+  const cv = v.scene.canvas, fovy = (v.camera.frustum && v.camera.frustum.fovy) || 1.0;
+  const dist = Math.min(...P.map(q => Cesium.Cartesian3.distance(v.camera.positionWC, q.hit)));
+  const mPerPx = 2 * dist * Math.tan(fovy / 2) / Math.max(1, cv.clientHeight);
+  const r = (_IMP_HOVER_PX + 2) * mPerPx / H.mpp;
+  // 【遠いときは取り込んだ建物の頂点を探さない・2026-12-02】遠くから見ると頂点が1〜2画素の間隔で密集し、カーソルを少し動かす
+  //   だけで点が毎回移り、そのたびに画面全体を描き直していた（建物が全部写っている遠い眺めでは1回の描き直しが重い）。
+  //   頂点が見分けられる大きさに写っているとき（14px が 14m 以内＝1px が 1m 以内）だけ探す。自分で作った建屋の印はいつも探す
+  const 取込も = mPerPx <= 1.0 || (typeof window !== 'undefined' && window.__CESIUM_IMP_HOVER_FAR === true);
+  const x0 = Math.min(...P.map(q => q.x)) - r, x1 = Math.max(...P.map(q => q.x)) + r;
+  const y0 = Math.min(...P.map(q => q.y)) - r, y1 = Math.max(...P.map(q => q.y)) + r;
+  if ((x1 - x0) / H.区 * (y1 - y0) / H.区 > 400) return null;   // 真横から見ていて範囲が広すぎるときは探さない
+  const seen = new Set(); let best = null, bd = _IMP_HOVER_PX;
+  const now = Cesium.JulianDate.now();
+  for (let cx = Math.floor(x0 / H.区); cx <= Math.floor(x1 / H.区); cx++)
+    for (let cy = Math.floor(y0 / H.区); cy <= Math.floor(y1 / H.区); cy++) {
+      const L = H.idx.get(cx + ',' + cy); if (!L) continue;
+      for (const e of L) {
+        if (seen.has(e)) continue; seen.add(e);
+        if (e.mk) {
+          const m = e.mk;
+          const wp = m._isVertMarker ? (m.point && m.point.position) : (m.position && m.position.getValue && m.position.getValue(now));
+          if (!wp) continue;
+          const sp = Cesium.SceneTransforms.worldToWindowCoordinates(v.scene, wp); if (!sp) continue;
+          const d = Math.hypot(sp.x - pos.x, sp.y - pos.y); if (d <= bd) { bd = d; best = { mk: m }; }
+        } else if (取込も) {
+          for (const q of _cesiumImpHoverVerts(e.imp)) {
+            const sp = Cesium.SceneTransforms.worldToWindowCoordinates(v.scene, q.c); if (!sp) continue;
+            const d = Math.hypot(sp.x - pos.x, sp.y - pos.y); if (d <= bd) { bd = d; best = { imp: q }; }
+          }
+        }
+      }
+    }
+  return best;
+}
+// 取り込んだ建物の頂点の点を q に出す（q が無ければ消す）
+function _cesiumImpHoverShowAt(v, q) {
+  if (!q) { _cesiumImpHoverHide(v); return; }
+  if (!v._impHoverPts || v._impHoverPts.isDestroyed()) {
+    v._impHoverPts = v.scene.primitives.add(new Cesium.PointPrimitiveCollection());
+    v._impHoverId = { _isImpHover: true, _vertexInfo: null };
+    v._impHoverPt = v._impHoverPts.add({ position: q.c, pixelSize: 14, color: Cesium.Color.CYAN.withAlpha(0.8),
+      outlineColor: Cesium.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: Number.POSITIVE_INFINITY, id: v._impHoverId, show: false });
+  }
+  v._impHoverId._vertexInfo = q.info;
+  if (v._impHoverAt !== q || !v._impHoverPt.show) {
+    v._impHoverPt.position = q.c; v._impHoverPt.show = true; v._impHoverAt = q;
+    v.scene.requestRender();
+  }
+}
+// ══ カメラは地面より下に入れない・2026-12-02 ══
+// 【ユーザー報告】「２ｄで拡大したときに地面が真っ暗になる」（画像: 地面が真っ黒 (0,0,0)・建物を下から見上げる形）
+// 【分かったこと】Cesium は、カメラが地面より下にあると地面の裏側を黒（undergroundColor）で塗る。カメラをわざと地下 5m に
+//   置くと同じ絵になった。Cesium 自身の「地面に当たって止まる」仕組み（衝突判定）は、マウスで動かしたときだけ働き、
+//   飛ぶ（flyTo）・位置を直接決める（setView・move）操作では働かない。実際に「選んだ面へ飛ぶ」（面を選んでダブルクリック）は
+//   高さの計算でメートルとグリッドを取り違えていて、建物の底の面だと行き先が地面の約8m下になる（cmFaceFlyTarget）。
+//   ★ご報告の手順そのものは再現できていない（拡大・傾け・ずらす・右ドラッグを高精細の画面も含めて66通り試して、地下には入らなかった）。
+// 【直し方】どの道から入っても、描く直前（preRender）にカメラが「地面の高さ＋最小距離（1m）」より下なら、向きはそのままで
+//   その高さへ戻す。地面の高さが分からない（読み込み前）ときは何もしない。近くを切り取る設定（衝突判定を切る）のときは
+//   その設定が床を決めるので何もしない。戻したときは window.__groundGuardLog に残す（1回目は console にも出す）。
+//   旗 window.__CESIUM_KEEP_ABOVE_GROUND = false で従来（地下に入れる）＝陽性対照
+function _cesiumKeepAboveGround(v) {
+  v.scene.preRender.addEventListener(() => {
+    try {
+      if (typeof window !== 'undefined' && window.__CESIUM_KEEP_ABOVE_GROUND === false) return;
+      const ctrl = v.scene.screenSpaceCameraController;
+      if (!ctrl || !ctrl.enableCollisionDetection) return;
+      const c = v.camera.positionCartographic;
+      if (!c || !Number.isFinite(c.height)) return;
+      const gh = v.scene.globe ? v.scene.globe.getHeight(c) : undefined;
+      if (gh == null || !Number.isFinite(gh)) return;
+      const min = gh + (ctrl.minimumZoomDistance || 1);
+      if (c.height >= min - 0.05) return;
+      const h = v.camera.heading, p = v.camera.pitch, r = v.camera.roll, was = c.height;
+      v.camera.setView({ destination: Cesium.Cartesian3.fromRadians(c.longitude, c.latitude, min), orientation: { heading: h, pitch: p, roll: r } });
+      if (typeof window !== 'undefined') {
+        const L = window.__groundGuardLog || (window.__groundGuardLog = []);
+        L.push({ 前: +was.toFixed(2), 後: +min.toFixed(2), 地面: +gh.toFixed(2) });
+        if (L.length > 50) L.shift();
+        if (L.length === 1) console.warn('[CESIUM] カメラが地面より下に入ったので地面の上へ戻した（' + was.toFixed(1) + 'm → ' + min.toFixed(1) + 'm・地面 ' + gh.toFixed(1) + 'm）');
+      }
+    } catch (e) {}
+  });
+}
 function _cesiumStopOwnLoop(viewer) {
   if (!viewer || !viewer._ownLoop) return;
   try { cancelAnimationFrame(viewer._ownLoopRaf); } catch (_) {}
-  viewer._ownLoop = false;
+  viewer._ownLoop = false;   // 寝ているタイマーは、起きたときに _ownLoop を見て何もしない
 }
 
 // ===== CesiumMapコンポーネント =====
-function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ, onDropNode, onAddWp, onMoveWp, onDropWp, onRemoveWp, onMoveNode, onStartDragNode, onEndDragNode, hoverId, hoverSeg, setHoverId, setHoverSeg, setWireTip, routeFilter, routeSegs, setRouteFilter, focusNodeRef, focusPosRef, onFocusNode, dragUpdateRef, dragStateRef, cesiumRenderRef, cesiumQueryRef, movedNodeRef, blds, solids, setSolids, setSolidsDirect, hSections = [], onAddBuilding, onResizeBuilding, onMoveBldFace, onDeleteBuilding, onRotateBuilding, onMoveBuilding, onAddBlock, onSetBlockPoints, onDeleteBlock, onRevertExtrude, onMergeBlockIntoParent, onRenameBuilding = null, sharedBaseElev, onBaseElevChange, onBldUndo, onBldRedo, onBldPushUndo, onRemoveNodePos, setCurrentSSE = () => {}, plantNorthAngle = 0, setPlantNorthAngle, qualitySettings = null, sectionOverlays = [], onFocusBld = null, onDeleteBld = null, buildingsFull = [], floorFollow = true, onToggleFloorFollow = null, onAddFloor = null, onUpdateFloor = null, onDeleteFloor = null, onExportBuildings = null, onImportBuildings = null, onAddPartition = null, onUpdatePartition = null, onDeletePartition = null, onAddDoor = null, onDeleteDoor = null, onOpenBuildingEditor = null, winState = null,
+function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ, onDropNode, onAddWp, onMoveWp, onDropWp, onRemoveWp, onMoveNode, onStartDragNode, onEndDragNode, hoverId, hoverSeg, setHoverId, setHoverSeg, setWireTip, routeFilter, routeSegs, setRouteFilter, focusNodeRef, focusPosRef, onFocusNode, dragUpdateRef, dragStateRef, cesiumRenderRef, cesiumQueryRef, movedNodeRef, blds, solids, setSolids, setSolidsDirect, hSections = [], onAddBuilding, onResizeBuilding, onMoveBldFace, onDeleteBuilding, onRotateBuilding, onMoveBuilding, onAddBlock, onSetBlockPoints, onDeleteBlock, onRevertExtrude, onMergeBlockIntoParent, onRenameBuilding = null, sharedBaseElev, onBaseElevChange, onBldUndo, onBldRedo, onBldPushUndo, onRemoveNodePos, setCurrentSSE = () => {}, plantNorthAngle = 0, setPlantNorthAngle, qualitySettings = null, impLabelDistM = _IMP_LABEL_DIST_DEFAULT, sectionOverlays = [], onFocusBld = null, onDeleteBld = null, buildingsFull = [], floorFollow = true, onToggleFloorFollow = null, onAddFloor = null, onUpdateFloor = null, onDeleteFloor = null, onExportBuildings = null, onImportBuildings = null, onAddPartition = null, onUpdatePartition = null, onDeletePartition = null, onAddDoor = null, onDeleteDoor = null, onOpenBuildingEditor = null, winState = null,
   // ── 配置済み配電盤 ──
   // 盤のスキーマ（wx,wyが角／rotが絶対角／wzがグリッドpx）を知るのは panelPlacementCore.js だけ。
   // ここでは ppc* ヘルパー越しにしか触らない。ドロップ判定も App 側の関数を受け取って使う
@@ -284,6 +860,23 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
   onMovePlacedPanel = null, onRotatePlacedPanel = null }) {
   const containerRef = useRef(null);
   const viewerRef = useRef(null);
+  // 【開いた直後に建物を2回組み立てない・2026-12-02】初回の組み立て（init の中）は立体（solids）を渡していなかったので、
+  //   すぐ後の useEffect が立体つきで組み立て直すと名前（id）が違って全部消して作り直していた（1,899件で約45秒の主因）。
+  //   init の閉包からも最新の立体を読めるようにする。旗 window.__CESIUM_BLD_INIT_SOLIDS = false で従来
+  const solidsNowRef = useRef(solids);
+  solidsNowRef.current = solids;
+  const bldsNowRef = useRef(blds);
+  bldsNowRef.current = blds;
+  // 取り込んだ建物の名前を出す近さ（歯車の設定・m）。init の1回目の組み立てにも効くよう ref で持つ
+  const impLabelDistRef = useRef(impLabelDistM);
+  impLabelDistRef.current = impLabelDistM;
+  const _initSolids = () => ((typeof window !== 'undefined' && window.__CESIUM_BLD_INIT_SOLIDS === false) ? undefined : solidsNowRef.current);
+  // 【3D が使えないときは2Dにせず知らせる・2026-11-28 ユーザー指摘「GitHubだとcesium３ｄは使えないの？ウインドウ押して
+  //   開いても２ｄにしかならんけど。かってに２ｄにするくらいならエラーで出ない方がいい」】
+  //   立体の地図（Google の 3D タイル）は Cesium ion の鍵で読み込む。公開版には鍵を置かない（ユーザー方針）ので必ず失敗し、
+  //   これまでは黙って衛星写真の地球（見た目が2D）に切り替えていた。切り替えずに理由を窓に出す。
+  //   旗 window.__CESIUM3D_FALLBACK_SATELLITE = true で従来（衛星写真に切り替える）＝陽性対照。
+  const [unavail3d, setUnavail3d] = useState(null);
   // ===== 階（建物内部 Phase A）用のUI状態 =====
   const [floorAddZ, setFloorAddZ] = useState(0);      // 追加する階の床標高(m)
   const [floorAddH, setFloorAddH] = useState(3);      // 追加する階の階高(m)
@@ -797,6 +1390,15 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
   // Cesiumビューア初期化（1回だけ）
   useEffect(() => {
     if (!containerRef.current || typeof Cesium === 'undefined') return;
+    const _衛星へ = typeof window !== 'undefined' && window.__CESIUM3D_FALLBACK_SATELLITE === true;
+    if (mode === '3d' && !CESIUM_TOKEN && !_衛星へ) {
+      // 鍵が無い＝立体の地図は必ず読めない。地図そのものを作らない（何も描かず、重さも使わない）
+      setUnavail3d('CesiumJS 3D を表示できません。\n'
+        + '立体の地図（Google の 3D タイル）は Cesium ion の鍵で読み込みますが、この公開版には鍵を置いていません（鍵は GitHub に置かないため）。\n'
+        + '鍵を入れた手元のサーバーでは使えます。衛星写真の地図は「CesiumJS 2D」で見られます。');
+      console.warn('[CESIUM_INIT 3d] Cesium ion の鍵が無いので 3D の地図を作りません');
+      return;
+    }
     let destroyed = false;
     Cesium.Ion.defaultAccessToken = CESIUM_TOKEN;
 
@@ -857,6 +1459,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
 
       // タイルキャッシュ拡大: 行き来の多い用途向け（デフォルト100→300）
       viewer.scene.globe.tileCacheSize = 300;
+      _cesiumKeepAboveGround(viewer);   // カメラは地面より下に入れない（説明は関数の上）
       // アンチエイリアス: FXAAを無効化してMSAA x4で滑らか描画（ジラつき軽減）
       viewer.scene.postProcessStages.fxaa.enabled = false;
       if (viewer.scene.msaaSamples !== undefined) viewer.scene.msaaSamples = 4;
@@ -974,6 +1577,14 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
           );
           viewer.scene.requestRender();
         };
+        // 立体の地図が使えないとき: 衛星写真に切り替えず、理由を窓に出して描くのをやめる（旗で従来に戻せる）
+        const _3d使えない = (理由) => {
+          if (_衛星へ) { _fallbackToSatellite(); return; }
+          if (viewer.isDestroyed()) return;
+          viewer._unavailable3d = true;
+          setUnavail3d('CesiumJS 3D を表示できません。\n' + 理由);
+          console.warn('[3DTiles] 3D の地図を出せません: ' + 理由);
+        };
 
         try {
           console.log(`[CESIUM_INIT 3d] 3DTiles 読み込み開始...`);
@@ -1047,13 +1658,13 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
               ?? -1;
             console.log(`[3DTiles] 15秒後チェック: タイル読み込み数=${loaded}`);
             if (loaded === 0) {
-              _fallbackToSatellite();
+              _3d使えない('立体の地図（Google の 3D タイル）が 15 秒たっても1枚も届きませんでした。通信か Cesium ion の鍵を確かめてください。');
             }
           }, 15000);
 
         } catch (e) {
           console.warn('3D Tiles failed:', e.message);
-          _fallbackToSatellite();
+          _3d使えない('立体の地図（Google の 3D タイル）を読み込めませんでした（' + ((e && e.message) || e) + '）。');
         }
       }
       viewer._tileset3d = tileset3d;
@@ -1101,7 +1712,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
         for (const [cid, cac] of v._solidCache) {
           if (!_activeIds.has(cid)) {
             if (cac.labelEnt && v.entities.contains(cac.labelEnt)) v.entities.remove(cac.labelEnt);
-            (cac.extraEnts || []).forEach(e => { if (e && v.entities.contains(e)) v.entities.remove(e); });
+            (cac.extraEnts || []).forEach(e => _cesiumRemoveBldExtra(v, e));
             v._solidCache.delete(cid);
           }
         }
@@ -1115,7 +1726,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
           v._bldEntities.forEach(e => { if (e && !_cachedEntitySet.has(e) && v.entities.contains(e)) v.entities.remove(e); });
         }
         if (v._bldExtraEntities) {
-          v._bldExtraEntities.forEach(e => { if (e && !_cachedEntitySet.has(e) && v.entities.contains(e)) v.entities.remove(e); });
+          v._bldExtraEntities.forEach(e => { if (e && !_cachedEntitySet.has(e)) _cesiumRemoveBldExtra(v, e); });
         }
         v._bldEntities = [];
         v._bldExtraEntities = [];
@@ -1240,11 +1851,8 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
                 if (addedKeys.has(key)) return;
                 addedKeys.add(key);
                 const g = gridToGeo(vt.x, vt.y);
-                v._bldExtraEntities.push(v.entities.add({
-                  position: Cesium.Cartesian3.fromDegrees(g.lng, g.lat, localBaseElev + vt.z),
-                  point: { pixelSize: 1, color: Cesium.Color.CYAN.withAlpha(0.01), outlineColor: Cesium.Color.CYAN, outlineWidth: 0, disableDepthTestDistance: Number.POSITIVE_INFINITY },
-                  _vertexInfo: { solidIdx, faceId: face2.id, vertIdx: vi, gx: vt.x, gy: vt.y, gz: vt.z },
-                }));
+                v._bldExtraEntities.push(_cesiumAddVertMarker(v, Cesium.Cartesian3.fromDegrees(g.lng, g.lat, localBaseElev + vt.z),
+                  { solidIdx, faceId: face2.id, vertIdx: vi, gx: vt.x, gy: vt.y, gz: vt.z }));
               });
             });
           });
@@ -1262,7 +1870,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
           //   並べた部材（螺旋階段の段板）が落ちていた。passedSolids が間に合わない
           //   1コマだけ走る道だが、「新しい形の作り方を知らない道」を残すと必ず再発する
           currentSolids = [];
-          if (!bldList || bldList.length === 0) return;
+          if (!bldList || bldList.length === 0) { _cesiumImpBatchClear(v); v._impBatchInfo = null; return; }
           bldList.forEach((blk, flatIdx) => {
             const pts = blk.points;
             if (!pts || pts.length < 3) return;
@@ -1284,8 +1892,41 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
         // solidsをviewerに保存（pushpull確定時に参照）
         v._solids = currentSolids;
 
+        // 取り込んだ建物は entity を作らず「まとめた絵」にする（_cesiumImpBatchSync の説明を参照）
+        const _impOn = _cesiumImpBatchOn();
+        const _impKeys = new Set();
+        const _取込 = (b) => !!(b && b._src && b._src.由来);
+        if (_impOn) (bldList || []).forEach(b => { if (_取込(b)) _impKeys.add(b.buildingId + '|' + b.blockIdx); });
+        const _isImp = (s) => {
+          if (!_impKeys.size) return false;
+          if (s.flatIdx != null) return _取込((bldList || [])[s.flatIdx]);   // 立体が来る前の道（blockIdx は 0 で来る）
+          return _impKeys.has(s.buildingId + '|' + s.blockIdx);
+        };
+        const _impItems = [];
+
         // solidsから描画
         currentSolids.forEach((solid, solidIdx) => {
+          if (_impOn && _isImp(solid)) {
+            // 地面の高さ（2D）。entity の道と同じ決め方
+            let _base = baseElev;
+            if (!abs && v.scene.globe && v.scene.globe.show && solid.faces.length > 0) {
+              const vt0 = solid.faces[0].vertices && solid.faces[0].vertices[0];
+              if (vt0) { const g = gridToGeo(vt0.x, vt0.y); const gh = v.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(g.lng, g.lat)); if (gh != null && gh > -500) _base = gh; }
+            }
+            // 指紋に印を足す（旗を切ったとき entity の道がこの記録を使い回さないように）。名前は塊の LabelCollection に置く
+            const _fpI = _solidFP(solid, baseElev, abs) + '~imp';
+            const _cacI = v._solidCache.get(solid.id);
+            if (!(_cacI && _cacI.fp === _fpI)) {
+              if (_cacI) {
+                if (_cacI.labelEnt && v.entities.contains(_cacI.labelEnt)) v.entities.remove(_cacI.labelEnt);
+                (_cacI.extraEnts || []).forEach(e => _cesiumRemoveBldExtra(v, e));
+              }
+              v._solidCache.set(solid.id, { fp: _fpI, labelEnt: null, extraEnts: [], imp: true });
+            }
+            v._bldEntities.push(null);
+            _impItems.push({ solid, solidIdx, fp: _fpI, base: _base });
+            return;
+          }
           // ===== キャッシュチェック =====
           const _fp = _solidFP(solid, baseElev, abs);
           const _cac = v._solidCache.get(solid.id);
@@ -1296,7 +1937,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
           }
           if (_cac) {
             if (_cac.labelEnt && v.entities.contains(_cac.labelEnt)) v.entities.remove(_cac.labelEnt);
-            (_cac.extraEnts || []).forEach(e => { if (e && v.entities.contains(e)) v.entities.remove(e); });
+            (_cac.extraEnts || []).forEach(e => _cesiumRemoveBldExtra(v, e));
           }
           // 配列を一時的にper-solidコレクターに差し替え（_addWallPolyなどの全pushが捕捉される）
           const _mainBldEnts = v._bldEntities;
@@ -1533,17 +2174,8 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
               if (addedVertKeys.has(key)) return;
               addedVertKeys.add(key);
               const g = gridToGeo(vt.x, vt.y);
-              const ptEnt = v.entities.add({
-                position: Cesium.Cartesian3.fromDegrees(g.lng, g.lat, localBaseElev + vt.z),
-                point: {
-                  pixelSize: 1,
-                  color: Cesium.Color.CYAN.withAlpha(0.01),
-                  outlineColor: Cesium.Color.CYAN,
-                  outlineWidth: 0,
-                  disableDepthTestDistance: Number.POSITIVE_INFINITY,
-                },
-                _vertexInfo: { solidIdx, flatIdx: solid.flatIdx, faceId: face.id, vertIdx: vi, gx: vt.x, gy: vt.y, gz: vt.z },
-              });
+              const ptEnt = _cesiumAddVertMarker(v, Cesium.Cartesian3.fromDegrees(g.lng, g.lat, localBaseElev + vt.z),
+                { solidIdx, flatIdx: solid.flatIdx, faceId: face.id, vertIdx: vi, gx: vt.x, gy: vt.y, gz: vt.z });
               v._bldExtraEntities.push(ptEnt);
             });
           });
@@ -1644,6 +2276,25 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
           // ===== キャッシュ保存終了 =====
         });
 
+        // 取り込んだ建物の「まとめた絵」を合わせる。面の押し先（proxy）も _bldExtraEntities に並べる
+        //   （押し出しの下見で e._bldFlatIdx を見て e.show = false にする処理がそのまま効く）
+        if (_impOn) {
+          const _t0 = performance.now();
+          const B = _cesiumImpBatchSync(v, _impItems);
+          if (B) for (const ch of B.chunks) for (const p of ch.proxies) v._bldExtraEntities.push(p);
+          // カーソルを当てたときの頂点の点のための一覧（番号が変わり得るので、当たっていた建物は忘れる）
+          v._impSolidMap = new Map(_impItems.map(it => [it.solidIdx, { solid: it.solid, solidIdx: it.solidIdx, base: it.base }]));
+          v._impHoverSolid = null; _cesiumImpHoverHide(v);
+          v._hoverIdx = null;   // カーソルの近くの頂点の索引は、次に探すときに作り直す
+          v._impBatchInfo = { 件: _impItems.length, 塊: B ? B.chunks.length : 0, 作った塊: B ? B.作った塊 : 0,
+            使い回した塊: B ? B.使い回した塊 : 0, ms: Math.round(performance.now() - _t0) };
+        } else {
+          _cesiumImpBatchClear(v);
+          v._impBatchInfo = null;
+          v._impSolidMap = null;
+        }
+        v._hoverIdx = null;
+
         // solidsがない場合のフォールバック（旧bldListから描画）
         if (currentSolids.length === 0 && bldList && bldList.length > 0) {
           console.warn('[RENDER] solidsなし、bldListフォールバック');
@@ -1654,6 +2305,13 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       // 各建屋の周辺地表面高さをサンプルし、建屋ごとのローカル0mを設定
       const adjustBldGroundLevel = (v, bldList, baseElev) => {
         if (!v || v.isDestroyed() || !bldList || bldList.length === 0) return;
+        // 【当てはめる先が無いなら測らない・2026-12-02】測った高さを当てはめる先は v._bldEntities の多角形（polygon）だけ。
+        //   いまの建物は面（solids）で描くので v._bldEntities は名前の文字（label）しか持たず、当てはめる先が1つも無い
+        //   ＝この処理は結果を何も変えない。それなのに建物1件につき4点を Cesium の sampleHeightMostDetailed で測り、
+        //   1点ずつ画面から読み戻す（readPixels）ので、取り込んだ建物 1,899件で CesiumJS 3D が 236秒固まった（実測）。
+        //   旗 window.__CESIUM_GROUND_ADJUST_SKIP_NOOP = false で従来（いつも測る）＝陽性対照
+        if (!(typeof window !== 'undefined' && window.__CESIUM_GROUND_ADJUST_SKIP_NOOP === false)
+            && !(v._bldEntities || []).some(e => e && e.polygon)) { v._groundAdjustSkipped = (v._groundAdjustSkipped || 0) + 1; return; }
         // 各建屋の外周4方向にオフセットしたサンプル点を生成（3DTiles建物を避ける）
         const buildingInfo = {};
         const allPositions = [];
@@ -1726,7 +2384,8 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
 
       // 初回建屋追加（2D: RELATIVE_TO_GROUND、3D: 仮配置→後でサンプルして再配置）
       const _blds = blds || INIT_BLDS;
-      buildBldEntities(viewer, _blds, baseElevation, mode === '3d');
+      viewer._impLabelDistM = impLabelDistRef.current;
+      buildBldEntities(viewer, _initSolids() ? (bldsNowRef.current || INIT_BLDS) : _blds, baseElevation, mode === '3d', _initSolids());
 
       // 3Dモード: 3D Tilesの実際の地表面を非同期サンプル → 建屋再配置
       if (mode === '3d' && using3DTiles) {
@@ -1754,7 +2413,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
             viewer._siteBaseElevation = groundH;
             setLocalBaseElev(groundH); // nodeEntities useEffectを再トリガー → アイコン位置をwireに合わせる
             if (onBaseElevChange) onBaseElevChange(groundH);
-            buildBldEntities(viewer, _blds, groundH, true);
+            buildBldEntities(viewer, _initSolids() ? (bldsNowRef.current || INIT_BLDS) : _blds, groundH, true, _initSolids());
             viewer.scene.requestRender();
             // 各建屋の周辺地表面をサンプルして個別に高さ補正
             adjustBldGroundLevel(viewer, _blds, groundH);
@@ -1900,9 +2559,34 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
     const v = viewerRef.current;
     if (!v || v.isDestroyed() || !initDoneRef.current) return;
     const handler = new Cesium.ScreenSpaceEventHandler(v.scene.canvas);
+    // 【座標の表示は GPU を待たない・2026-12-02】カーソルを動かすたびの scene.pickPosition（GPU の読み戻し）が重さの片方だった
+    //   （_cesiumHoverNearest の説明を参照）。動かしている間は地面との交点を計算ですぐ出し、建物・立体の地図の上の高さは
+    //   カーソルが 150ms 止まったときだけ pickPosition で出し直す。旗 window.__CESIUM_COORD_PICK_DEBOUNCE = false で従来（毎回 pickPosition）
+    let _coordTimer = null;
+    const _setCoord = (cartesian) => {
+      if (cartesian) {
+        const carto = Cesium.Cartographic.fromCartesian(cartesian);
+        setCoordInfo({ lat: Cesium.Math.toDegrees(carto.latitude), lng: Cesium.Math.toDegrees(carto.longitude), alt: carto.height });
+      } else setCoordInfo(null);
+    };
     handler.setInputAction((movement) => {
       const scene = v.scene;
       let cartesian;
+      if (!(typeof window !== 'undefined' && window.__CESIUM_COORD_PICK_DEBOUNCE === false)) {
+        const ray = v.camera.getPickRay(movement.endPosition);
+        if (ray) cartesian = scene.globe.pick(ray, scene);
+        _setCoord(cartesian);
+        if (_coordTimer) clearTimeout(_coordTimer);
+        if (scene.mode === Cesium.SceneMode.SCENE3D) {
+          const p = Cesium.Cartesian2.clone(movement.endPosition);
+          _coordTimer = setTimeout(() => {
+            _coordTimer = null;
+            if (v.isDestroyed()) return;
+            try { const c = scene.pickPosition(p); if (c) _setCoord(c); } catch (e) {}
+          }, 150);
+        }
+        return;
+      }
       if (scene.mode === Cesium.SceneMode.SCENE3D) {
         // 3Dモード: 3DTilesまたは地形からピック
         cartesian = scene.pickPosition(movement.endPosition);
@@ -1925,7 +2609,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
         setCoordInfo(null);
       }
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    return () => handler.destroy();
+    return () => { handler.destroy(); if (_coordTimer) clearTimeout(_coordTimer); };
   }, [initDoneRef.current]);
 
   // フィールド描画モードのクリックハンドラ
@@ -2300,73 +2984,23 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       }
       return null;
     };
-    // メートル空間変換ヘルパー（cos(lat)補正）
-    const toMetric = (p, cosLat) => ({ x: p.lng * cosLat, y: p.lat });
-    // 直角判定: 2辺のcos角度を返す（0に近い=直角）
-    const angleCos = (eX, eY, dX, dY) => {
-      const el = Math.sqrt(eX * eX + eY * eY), dl = Math.sqrt(dX * dX + dY * dY);
-      if (el < 1e-12 || dl < 1e-12) return 1;
-      return (eX * dX + eY * dY) / (el * dl);
-    };
-    const SNAP_COS = 0.087; // cos(85°)≈0.087 → ±5度以内で直角スナップ
-    // 統合スナップ: 直前辺90° + 閉辺90° を同時に考慮
+    // 【直角の吸い付きの規則は geometry.js の perpSnap2D 1つ・2026-11-28】
+    //   国土地理院の窓で点をつないで範囲を決めるときも同じ規則を使う（同じ規則を2か所に書かない）。
+    //   ここでは緯度経度を、直前の点を原点にしたメートルの平面（経度に cos(緯度) を掛ける）に直して渡すだけ。
+    //   置き換え前と同じ答えになることは checks/perp_snap_same.cjs で突き合わせる。
     const computeSnap = (pt, prev) => {
       const result = { target: pt, snap90: false, snapClose90: false };
       // 【一時解除】判定は snapGate.js が唯一の実装。ここは1行見るだけ（2026-09-03）
       // 以前は呼び出し側の1箇所だけ isAlt を見ていたが、ホバー中の候補線は素通りしていた
       if (typeof snapSuppressed === 'function' && snapSuppressed()) return result;
       if (prev.length < 2) return result;
-      const pB = prev[prev.length - 1], pA = prev[prev.length - 2], pS = prev[0];
+      const pB = prev[prev.length - 1];
       const cosLat = Math.cos(pB.lat * Math.PI / 180);
-      // 直前辺 A→B（メートル空間）
-      const eX = (pB.lng - pA.lng) * cosLat, eY = pB.lat - pA.lat;
-      const elen = Math.sqrt(eX * eX + eY * eY);
-      if (elen < 1e-12) return result;
-      const perpX = -eY / elen, perpY = eX / elen; // A→B の垂直方向
-      // カーソル B→pt（メートル空間）
-      const dX = (pt.lng - pB.lng) * cosLat, dY = pt.lat - pB.lat;
-      // 直前辺に対する90°判定
-      const dotPrev = angleCos(eX, eY, dX, dY);
-      const near90 = Math.abs(dotPrev) < SNAP_COS;
-      // 閉辺90°の理想位置: B→N ⊥ A→B かつ N→S ⊥ B→N を同時に満たす点
-      // N = B + t * perp, 条件: (S-N)·perp = 0 → t = (S-B)·perp
-      if (prev.length >= 3) {
-        const sX = (pS.lng - pB.lng) * cosLat, sY = pS.lat - pB.lat;
-        const tIdeal = sX * perpX + sY * perpY;
-        const idealX = perpX * tIdeal, idealY = perpY * tIdeal;
-        const idealLng = pB.lng + idealX / cosLat, idealLat = pB.lat + idealY;
-        // カーソルが理想位置に近いか（距離で判定）
-        const distX = (pt.lng - idealLng) * cosLat, distY = pt.lat - idealLat;
-        const cursorDist = Math.sqrt(distX * distX + distY * distY);
-        const edgeDist = Math.sqrt(dX * dX + dY * dY);
-        if (edgeDist > 1e-12 && cursorDist / edgeDist < 0.15) {
-          // 理想位置にスナップ（直前辺90° + 閉辺90° を両方満たす）
-          result.target = { ...pt, lat: idealLat, lng: idealLng };
-          result.snap90 = true;
-          result.snapClose90 = true;
-          return result;
-        }
-      }
-      // 直前辺90°のみスナップ
-      if (near90) {
-        const proj = dX * perpX + dY * perpY;
-        const snapLat = pB.lat + perpY * proj, snapLng = pB.lng + perpX * proj / cosLat;
-        result.target = { ...pt, lat: snapLat, lng: snapLng };
-        result.snap90 = true;
-        // スナップ後の閉辺90°チェック（視覚フィードバック用）
-        if (prev.length >= 3) {
-          const nX = (snapLng - pB.lng) * cosLat, nY = snapLat - pB.lat;
-          const cX = (pS.lng - snapLng) * cosLat, cY = pS.lat - snapLat;
-          if (Math.abs(angleCos(nX, nY, cX, cY)) < SNAP_COS) result.snapClose90 = true;
-        }
-        return result;
-      }
-      // スナップなし: 閉辺90°チェックだけ（視覚フィードバック用）
-      if (prev.length >= 3) {
-        const cX = (pS.lng - pt.lng) * cosLat, cY = pS.lat - pt.lat;
-        if (Math.abs(angleCos(dX, dY, cX, cY)) < SNAP_COS) result.snapClose90 = true;
-      }
-      return result;
+      const toM = (p) => ({ x: (p.lng - pB.lng) * cosLat, y: p.lat - pB.lat });
+      const q = toM(pt);
+      const r = perpSnap2D(prev.map(toM), q);
+      if (r.target === q) return { ...result, snap90: r.snap90, snapClose90: r.snapClose90 };
+      return { target: { ...pt, lat: pB.lat + r.target.y, lng: pB.lng + r.target.x / cosLat }, snap90: r.snap90, snapClose90: r.snapClose90 };
     };
     // L字マーク描画ヘルパー
     const drawPerpMark = (corner, edgeFrom, edgeTo, cosLat) => {
@@ -5251,9 +5885,25 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       if (v._hoveredVertEnt && v._hoveredVertEnt.point) {
         v._hoveredVertEnt.point.pixelSize = 1;
         v._hoveredVertEnt.point.color = Cesium.Color.CYAN.withAlpha(0.01);
+        v._hoveredVertEnt.point.outlineColor = _cesiumVertMarkerOutline();   // 白のままだと点が残って見える
         v._hoveredVertEnt.point.outlineWidth = 0;
+        v.scene.requestRender();
       }
       v._hoveredVertEnt = null;
+      // GPU に聞かずに探す（_cesiumHoverNearest の説明を参照）。地図をずらしている間は探さない
+      if (_cesiumHoverNoGpuOn()) {
+        if (v._hoverPressed || _cameraMovingRef.current) { _cesiumImpHoverHide(v); return; }
+        if (!v._hoverIdx) _cesiumHoverIndexBuild(v);
+        const near = _cesiumHoverNearest(v, movement.endPosition);
+        if (near && near.mk && near.mk.point) {
+          const pt = near.mk.point;
+          pt.pixelSize = 14; pt.color = Cesium.Color.CYAN.withAlpha(0.8); pt.outlineColor = Cesium.Color.WHITE; pt.outlineWidth = 2;
+          v._hoveredVertEnt = near.mk;
+          v.scene.requestRender();
+        }
+        _cesiumImpHoverShowAt(v, near && near.imp ? near.imp : null);
+        return;
+      }
       const picked = v.scene.pick(movement.endPosition);
       if (picked && picked.id && picked.id._vertexInfo && picked.id.point) {
         picked.id.point.pixelSize = 14;
@@ -5263,7 +5913,16 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
         v._hoveredVertEnt = picked.id;
         v.scene.requestRender();
       }
+      // 取り込んだ建物は印を持たないので、当てた建物の一番近い頂点に点を1つだけ出す
+      _cesiumImpHover(v, movement.endPosition, picked);
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    const _impHoverLeave = () => _cesiumImpHoverHide(v);
+    v.scene.canvas.addEventListener('mouseleave', _impHoverLeave);
+    // ボタンを押している間（地図をずらしている間）は頂点を探さない
+    const _hoverDown = () => { v._hoverPressed = true; };
+    const _hoverUp = () => { v._hoverPressed = false; };
+    v.scene.canvas.addEventListener('pointerdown', _hoverDown);
+    window.addEventListener('pointerup', _hoverUp);
 
     // カメラ移動時に矢印の画面座標を更新
     const updateArrowOnRender = () => {
@@ -5299,6 +5958,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
     return () => {
       handler.destroy();
       vertHoverHandler.destroy();
+      try { v.scene.canvas.removeEventListener('mouseleave', _impHoverLeave); v.scene.canvas.removeEventListener('pointerdown', _hoverDown); window.removeEventListener('pointerup', _hoverUp); } catch (e) {}
       removeRenderListener();
     };
   }, [bldAddMode, fieldDrawMode, faceSketchPhase, initDone, bldSelected, blds, computeArrowScreen, updateArrowScreen]);
@@ -5731,6 +6391,13 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       v._adjustBldGroundLevel(v, blds || INIT_BLDS, baseElev);
     }
   }, [blds, solids, initDone, sharedBaseElev]);
+
+  // 歯車の「取り込んだ建物の名前を出す近さ」が変わったら、作り直さずに近さだけ変える
+  useEffect(() => {
+    const v = viewerRef.current;
+    if (!v || v.isDestroyed() || !initDone) return;
+    _cesiumImpLabelDistApply(v, impLabelDistM);
+  }, [impLabelDistM, initDone]);
 
   // フォーカスノード登録（カメラアイコンクリック時にCesiumMapがそのノードにflyTo）
   useEffect(() => {
@@ -8242,6 +8909,12 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
         onDrop={handleCesiumDrop}
         style={{ width: '100%', height: '100%', cursor: (fieldDrawMode || bldAddMode || faceSketchPhase) ? 'crosshair' : undefined }}
       />
+      {unavail3d && (
+        <div data-cesium3d-unavailable="1" style={{ position: 'absolute', inset: 0, zIndex: 30, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: '#1E293B', color: '#FCA5A5', fontSize: 13, lineHeight: 1.6, padding: 20, textAlign: 'center', whiteSpace: 'pre-wrap' }}>
+          {unavail3d}
+        </div>
+      )}
       {/* ワイヤー描画Canvas: postRenderで同期描画（ちらつきなし） */}
       <canvas ref={wireCanvasRef} style={{ position:'absolute', inset:0, width:'100%', height:'100%', pointerEvents:'none', zIndex:7 }} />
       {/* アイコンホバーオーバーレイ: カメラ/×ボタン（ドラッグ中はcanvasに描画するため非表示） */}

@@ -10,7 +10,10 @@
 <!-- 診断ツール（常時は無効。必要になったらコメントを外す。Reactより後・アプリ本体より前）
 <script src="nan-probe.js"></script>
 -->
-<script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js"></script>
+<!-- Babel（約3MB）は変換が要るときだけ bootCache.js が取りに行く。変換の結果は貯めておき、公開版には公開時に変換を済ませたもの
+     （boot-prebuilt-panel.txt）を置く（2026-11-29 実測: この窓が再読み込みのたびに本体を 0.7〜0.8秒止めていた） -->
+<script>window.BOOT_BABEL_URL = 'https://unpkg.com/@babel/standalone@7.26.4/babel.min.js';</script>
+<script src="bootCache.js"></script>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { background: #334155; overflow: hidden; font-family: 'Segoe UI', sans-serif; }
@@ -44,32 +47,43 @@ window.SOLO_WIN = new URLSearchParams(location.search).get('solo') || '';
   ];
 
   try {
-    const ts = Date.now();
-    let combined = `const { useState, useRef, useCallback, useEffect, useMemo, useLayoutEffect } = React;\n`;
-    // solidModel.js は末尾で INIT_BUILDINGS を参照する（配置図用）→ 空配列でスタブ
-    combined += `const INIT_BUILDINGS = [];\n`;
-
-    for (const f of srcFiles) {
-      const res = await fetch(f + '?t=' + ts);
-      if (!res.ok) throw new Error(`Failed to load ${f}: ${res.status}`);
-      let code = await res.text();
-      // react import を削除（グローバルから使うため）
-      code = code.replace(/^import\s+\{[^}]+\}\s+from\s+["']react["'];?\s*\n?/gm, '');
-      // ES module export を削除（evalコンテキストではSyntaxError）
-      code = code.replace(/^export\s+(function|const|class|let|var)\s+/gm, '$1 ');
-      combined += `\n// ===== ${f} =====\n` + code + '\n';
+    // 【?t=<毎回違う数> をやめた・取得は並列】本体（cesium-integrated.html）と同じ。サーバーは no-cache＋ETag を返すので
+    //   毎回検証はするが、変わっていなければ本文は送られない。毎回違う URL だとブラウザのキャッシュが一度も効かない
+    // 【公開版は変換済みの結果だけで起動・2026-11-29】元のファイルを取らずに、印のファイル＋変換済みの結果（または貯め）で起動する
+    //   開発サーバーには置かないので null が返り、従来どおり元のファイルを取って変換する（bootCache.js の bootFromPrebuilt）
+    const _先 = await bootFromPrebuilt({ name: 'panel', prebuilt: 'boot-prebuilt-panel.txt' });
+    let _結果;
+    if (_先) _結果 = { code: _先.code, 貯めから: true, 公開時の変換: true, 組み立てms: 0, 変換ms: 0 };
+    else {
+      const texts = await Promise.all(srcFiles.map(async (f) => {
+        const res = await fetch(f);
+        if (!res.ok) throw new Error(`Failed to load ${f}: ${res.status}`);
+        return res.text();
+      }));
+      // 組み立て（import/export を落として結合）と Babel の変換は、貯めが無いときだけ（bootCache.js）
+      _結果 = await bootBuild(texts, () => {
+        let combined = `const { useState, useRef, useCallback, useEffect, useMemo, useLayoutEffect } = React;\n`;
+        // solidModel.js は末尾で INIT_BUILDINGS を参照する（配置図用）→ 空配列でスタブ
+        combined += `const INIT_BUILDINGS = [];\n`;
+        for (let i = 0; i < srcFiles.length; i++) {
+          let code = texts[i];
+          // react import を削除（グローバルから使うため）
+          code = code.replace(/^import\s+\{[^}]+\}\s+from\s+["']react["'];?\s*\n?/gm, '');
+          // ES module export を削除（evalコンテキストではSyntaxError）
+          code = code.replace(/^export\s+(function|const|class|let|var)\s+/gm, '$1 ');
+          combined += `\n// ===== ${srcFiles[i]} =====\n` + code + '\n';
+        }
+        // export default function PanelApp() → window.PanelApp = function PanelApp()
+        combined = combined.replace(
+          /export\s+default\s+function\s+PanelApp\s*\(\)/,
+          'window.PanelApp = function PanelApp()'
+        );
+        return combined;
+      }, window.Babel || null, { name: 'panel', prebuilt: 'boot-prebuilt-panel.txt',
+        babelOptions: { presets: [['react', { runtime: 'classic' }]], filename: 'panel-app.jsx' } });
     }
-
-    // export default function PanelApp() → window.PanelApp = function PanelApp()
-    combined = combined.replace(
-      /export\s+default\s+function\s+PanelApp\s*\(\)/,
-      'window.PanelApp = function PanelApp()'
-    );
-
-    const result = Babel.transform(combined, {
-      presets: [['react', { runtime: 'classic' }]],
-      filename: 'panel-app.jsx',
-    });
+    const result = { code: _結果.code };
+    window.__panelBootTimes = { 貯めから: _結果.貯めから, 公開時の変換: !!_結果.公開時の変換, 組み立て: _結果.組み立てms, 変換: _結果.変換ms };
 
     eval(result.code);
 

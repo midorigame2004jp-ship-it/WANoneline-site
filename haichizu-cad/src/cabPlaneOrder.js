@@ -171,11 +171,16 @@ function _cpoClip(vs, ed, sd, sgn) {
 //   { 種:'面', 元: item, 層 }（建屋の面。切らない・並びも元のまま）
 //   { 種:'平面', 元: plane, 層, vs, projected, depth, area2, edges }（平面の片。vs はグリッド空間の3Dの形）
 // 層＝その項目より前に差し込んだ平面の片の数（円柱の側面を1枚にまとめるとき、平面の片をまたいでまとめないために使う）
-function cabOrderWithPlanes(items, planes, proj3) {
+//   opts（任意・WebGL から呼ぶとき）… 面が画面の形（projected）や vs を持たないとき、呼ぶ側が求め方を渡す：
+//     opts.vsOf(e)   … 面のグリッド空間の頂点（e.vs が無いとき。重なりそうな面だけ求める）
+//     opts.inBox(e, x0, x1, y0, y1) … 面の画面の箱がこの箱に掛かるか（e.projected が無いときの速い判定。入れ物を作らずに答える）
+function cabOrderWithPlanes(items, planes, proj3, opts) {
+  const _vsOf = (opts && typeof opts.vsOf === 'function') ? opts.vsOf : null;
+  const _inBox = (opts && typeof opts.inBox === 'function') ? opts.inBox : null;
   // 並び（面と、差し込んだ平面の片）。平面を1枚ずつ差し込む（先に差し込んだ片は、次の平面から見ると面と同じ）。
   //   面は呼ぶ側の物をそのまま並べる（全部の面に入れ物を作らない＝建屋が多いときの手間を平面のまわりだけにする）
   let 列 = [];
-  for (const it of (items || [])) if (it && it.vs && it.vs.length >= 3) 列.push(it);
+  for (const it of (items || [])) if (it && ((it.vs && it.vs.length >= 3) || (_vsOf && !it.vs))) 列.push(it);
   let 片の数 = 0, 見た面 = 0;
   // 面ごとの画面の形・箱・凸・平らな面は、平面に重なりそうな面だけ求めて控える（並びの番号で持つ・平面1枚の間だけ）
   let 控え = [];
@@ -183,8 +188,8 @@ function cabOrderWithPlanes(items, planes, proj3) {
     const e = 列[i];
     if (e.種 === '平面') return e;
     let c = 控え[i];
-    if (!c) { const 形 = e.projected || e.vs.map(v => proj3(v.x, v.y, v.z));
-      c = { 形, 箱: _cpoBoxOf(形), 凸: _cpoConvex(形), vs: e.vs, depth: e.depth, 面の平: undefined }; 控え[i] = c; }
+    if (!c) { const vs = e.vs || _vsOf(e); const 形 = e.projected || vs.map(v => proj3(v.x, v.y, v.z));
+      c = { 形, 箱: _cpoBoxOf(形), 凸: _cpoConvex(形), vs, depth: e.depth, 面の平: undefined }; 控え[i] = c; }
     return c;
   };
   const 片の形 = (vs, ed) => {
@@ -217,6 +222,7 @@ function cabOrderWithPlanes(items, planes, proj3) {
           const pr = e.projected; if (pr) { let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
             for (const q of pr) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; }
             if (x1 < bx0 || x0 > bx1 || y1 < by0 || y0 > by1) continue; }
+          else if (_inBox && !_inBox(e, bx0, bx1, by0, by1)) continue;
         }
         const c = 詳しく(i);
         if (!重なる(c, 全体)) continue;

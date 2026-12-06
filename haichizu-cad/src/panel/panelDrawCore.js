@@ -999,6 +999,7 @@ function pdcIconLabelText(icon) {
 //   数値の意味が散って「なぜその値か」が誰にも分からなくなる（Codex監査の指摘）。
 const PDC_LABEL = {
   SIZE_CSS: 13,           // 文字の大きさ[画面px]。**倍率によらず常にこれ**（2026-09-16 ユーザー「小さくて何と書いてあるか分からない」で 11→13）
+  NAME_REF: '取込00',     // 建物の名前を「寄ったら出す」ときの基準の幅（この文字の幅より建物が大きく写れば出す。名前ごとの長さでは決めない・2026-12-03）
   SHOW_FROM_PX: 16,       // 本体がこれ未満に見えるときは出さない（隠す方針のときだけ）
   GAP_CSS: 4,             // 本体とのすき間[画面px]（選択しても変えない＝ラベルが動かない）
   HALO_CSS: 2,            // 縁取りの太さ[画面px]
@@ -1116,6 +1117,52 @@ function pdcLabelCamBadge(rightX, midY, lm, scale) {
 function pdcLabelWidth(text, fs) {
   return Array.from(String(text || '')).reduce(
     (w, ch) => w + (ch.codePointAt(0) > 0xFF ? 1.05 : 0.62), 0) * fs;
+}
+
+// ══ 建物の名前を「どれ出すか」決める（3次元図・平面図・国土地理院で共通の1つ）・2026-12-03 ユーザー要望 ══
+// 「3次元図でもカーソルあてたら名前出るようにして。また、設定次第ではある一定の拡大状況だとカーソルを当てなくても表示するようにして。
+//   文字が被らない程度の距離感。3次元図も平面図も国土地理院も同じ見え方にして」
+// 「（奥の建物の名前が手前の建物に重なる件）グーグルマップとかどうなってるか。同様にしてくれ」
+//   → 地図のラベルと同じ作り: 優先の高い順に置き、置いた名前と重なるものは出さない。3次元図では手前の建物に隠れた名前も出さない。
+// ・カーソルを当てた建物・選んでいる建物は必ず出す（ほかより先に置く）
+// ・mode 1（寄ったら出す）: 文字がその建物の画面上の大きさに収まるほど寄った建物だけ候補にする（遠いと出ず、寄るほど大きい建物から出る）
+// ・候補は order の小さい順（3次元図＝手前、平面図・地図＝大きい建物）に置く。既に置いた名前と重なるもの、hidden(it) が真のもの（隠れている）は出さない
+// items: [{ id, label, x, y（文字の真ん中・画面px）, size（建物の実際の大きさ×拡大率＝画面上の大きさ。向きで変えない）, order, order2 }]。返すのは出すものだけ（pinned 付き）
+// 【出る出ないをそろえる・2026-12-03 ユーザー指摘「出る出ないの判定がばらばらで気持ち悪い。取込61の右隣はなぜでないのか」】
+//   「文字がその建物に収まるか」を名前ごとの文字の幅で見ていたので、同じ大きさの建物でも名前が長い（取込106・取込1202）ほど外れ、
+//   さらに大きさを画面に写った外枠で測っていたので、建物の向きでも結果が変わった。
+//   → 出すかは「建物の実際の大きさ×今の拡大率」（size。呼ぶ側が向きによらない値で渡す）が基準の幅（PDC_LABEL.NAME_REF の幅）以上か、の1つ。
+//     同じ大きさの建物は名前に依らず同じ判定になり、違いが出るのは「重なり」「隠れ」のときだけ。並べる順は大きい建物から（同じなら order2）。
+//   旗 window.__BLD_NAME_UNIFORM = false で従来（名前ごとの文字の幅・order だけ）
+function pdcBldNameUniformOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_UNIFORM === false); }
+function pdcBldNamePick(items, o) {
+  o = o || {};
+  const fs = o.fontPx || PDC_LABEL.SIZE_CSS, pad = o.padPx == null ? 3 : o.padPx, max = o.max || 400;
+  const 揃 = o.uniform == null ? pdcBldNameUniformOn() : !!o.uniform;
+  const 基準 = pdcLabelWidth(o.refLabel || PDC_LABEL.NAME_REF, fs);
+  const 置いた = [], 出 = [];
+  const 箱 = (it) => { const w = pdcLabelWidth(it.label, fs);
+    return { x0: it.x - w / 2 - pad, x1: it.x + w / 2 + pad, y0: it.y - fs * 0.6 - pad, y1: it.y + fs * 0.6 + pad, w }; };
+  const 重なる = (b) => { for (const a of 置いた) if (!(b.x1 < a.x0 || b.x0 > a.x1 || b.y1 < a.y0 || b.y0 > a.y1)) return true; return false; };
+  const pin = [], 候 = [];
+  for (const it of (items || [])) {
+    if (!it || !it.label || !Number.isFinite(it.x) || !Number.isFinite(it.y)) continue;
+    const p = (o.selectedId != null && it.id === o.selectedId) || (o.hoverId != null && it.id === o.hoverId);
+    if (p) pin.push(it); else if (o.mode === 1) 候.push(it);
+  }
+  for (const it of pin) { 置いた.push(箱(it)); 出.push(Object.assign({}, it, { pinned: true })); }
+  候.sort((a, b) => (a.order - b.order) || (揃 ? ((a.order2 || 0) - (b.order2 || 0)) : 0));
+  const st = o.stats || null;   // 観測（どの理由で出さなかったか）
+  if (st) { st.候補 = 候.length; st.小さい = 0; st.重なり = 0; st.隠れ = 0; st.理由 = {}; }
+  for (const it of 候) {
+    if (出.length >= max) break;
+    const b = 箱(it);
+    if (!(it.size >= (揃 ? 基準 : b.w))) { if (st) { st.小さい++; st.理由[it.id] = '小さい'; } continue; }   // 建物が基準の幅ほどに写るまで寄っていない
+    if (重なる(b)) { if (st) { st.重なり++; st.理由[it.id] = '重なり'; } continue; }             // 先に置いた名前と重なる
+    if (o.hidden && o.hidden(it)) { if (st) { st.隠れ++; st.理由[it.id] = '隠れ'; } continue; }   // 手前の建物に隠れている（重い判定なので最後）
+    置いた.push(b); 出.push(Object.assign({}, it, { pinned: false }));
+  }
+  return 出;
 }
 
 // pt: view.proj で得たアイコン中心の2D点。opts: { alpha, isSel }

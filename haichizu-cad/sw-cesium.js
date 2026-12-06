@@ -38,11 +38,14 @@ function isStaticAsset(url) {
 }
 
 // インストール: 静的アセットを事前キャッシュ
+//   【後回し・2026-11-29 ユーザー要望「初回を速くすることはできないのか。後回しにしてもよいものは後回しにする」】
+//   登録はページの読み込みが終わってから少し後にする（cesium-integrated.html）ので、この先読みは初回の読み込みと回線を取り合わない。
+//   Babel は公開版では使わない（変換済みの結果で起動する）ので先読みしない（使ったときは下の「キャッシュ優先」で貯める）
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(STATIC_CACHE).then(cache => {
       console.log('[SW] 静的アセットをプリキャッシュ');
-      return cache.addAll(STATIC_URLS);
+      return cache.addAll(STATIC_URLS.filter(u => !/babel/.test(u)));
     }).then(() => self.skipWaiting())
   );
 });

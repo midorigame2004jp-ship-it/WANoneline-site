@@ -62,6 +62,9 @@ function calcInitPan(az, el, zoom, blds) {
 //   project3D は呼ぶたびに Math.cos/sin を4回計算するので、同じカメラで何万点も投影するときは
 //   係数を使い回した方が速い。**式はここ1本**（project3D もこれを使う）。
 // 使い方: const P = makeProjector(az, el, zoom, panX, panY); P(wx, wy, wz)
+// 【wz の単位は**メートル**】中で `/mpp` してグリッドpx に直す（project3D と同じ）。
+//   グリッドpx の高さ（機器の wz・地形の面の z）を渡すときは、呼ぶ側で `* mpp` してから渡す
+//   （3次元図の proj・地形の _地面の投影 がそうしている）。
 function makeProjector(az, el, zoom, panX, panY) {
   const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 1;
   const cosA = Math.cos(az), sinA = Math.sin(az);
@@ -80,7 +83,15 @@ function makeProjector(az, el, zoom, panX, panY) {
 // ══ 同じ投影を 4×4 行列にする（WebGL 用）・2026-11-24 ══
 // 【式を2つ作らない】makeProjector と**同じ係数**から作る。向こうを直したらここも直す。
 //   平行投影（アフィン）なので行列で厳密に表せる（検査 terrain_webgl.cjs で代表点を突き合わせる）。
-// 【入力】wx, wy はグリッド座標、wz は**グリッドpx**（makeProjector と同じ約束）。
+// 【入力】wx, wy はグリッド座標、wz は**メートル**（makeProjector と同じ約束）。
+//   opts.zMul を渡すと、wz にその倍率を掛けてから投影する（＝ M * vec4(wx, wy, wz, 1) の wz が
+//   wz*zMul として扱われる）。**グリッドpx の高さをそのまま頂点に入れるときは zMul = mpp**
+//   （canvas 2D の地面が `_P(x, y, z * _mpp)` と直しているのと同じ換算）。
+//   【2026-11-27 ユーザー報告「地面を作った後に建物を取り込むと、地面を無視して置かれる」】
+//   以前はコメントが「wz はグリッドpx」と誤っていて、地面の WebGL が px の高さをそのまま渡していた。
+//   行列が `/mpp` するので**地面だけ 1/mpp 倍（mpp=0.1 なら10倍）の高さ**で描かれ、
+//   地面の高さに乗せた建物が丘の中に埋まって見えた。3次元範囲で mpp が変わるので
+//   「取込範囲によって地面の高さが違う」（2026-11-24・11-26 のご報告）も同じ原因。
 // 【出力】列優先の16要素。gl_Position = M * vec4(wx, wy, wz, 1) が **そのまま NDC**。
 // 【画面への写り方】CAB 座標（CAB_W×CAB_H）を letterbox（sc・ox・oy）で canvas へ、
 //   さらに NDC（中心原点・y上向き・-1..1）へ直す。ここを落とすと図が伸びる／上下が逆になる。
@@ -99,6 +110,8 @@ function makeProjMatrix(az, el, zoom, panX, panY, opts) {
   const ox = (cw - CAB_W * sc) / 2, oy = (ch - CAB_H * sc) / 2;
   const zN = Number.isFinite(o.zNear) ? o.zNear : -10000;
   const zF = Number.isFinite(o.zFar) ? o.zFar : 10000;
+  // 入力の高さに掛ける倍率（既定 1＝wz はメートル）。上の【入力】を見よ
+  const zMul = (Number.isFinite(o.zMul) && o.zMul > 0) ? o.zMul : 1;
   // ── CAB 座標（makeProjector と同じ）──
   //   rx =  (wx-hw)*cosA + (wy-hh)*sinA          ← cy = -(wy-hh) なので符号に注意
   //   ry =  (wx-hw)*sinA - (wy-hh)*cosA
@@ -108,9 +121,9 @@ function makeProjMatrix(az, el, zoom, panX, panY, opts) {
   const Xx = zoom * cosA, Xy = zoom * sinA, Xz = 0;
   const X0 = px - zoom * (hw * cosA + hh * sinA);
   // Y = -zoom*sinE*ry - zoom*cosE*(wz/mpp) + py。ry の定数項は -(hw*sinA - hh*cosA)
-  const Yx = -zoom * sinE * sinA, Yy = zoom * sinE * cosA, Yz = -zoom * cosE / mpp;
+  const Yx = -zoom * sinE * sinA, Yy = zoom * sinE * cosA, Yz = -zoom * cosE * zMul / mpp;
   const Y0b = py + zoom * sinE * (hw * sinA - hh * cosA);
-  const Dx = cosE * sinA, Dy = -cosE * cosA, Dz = -sinE / mpp;
+  const Dx = cosE * sinA, Dy = -cosE * cosA, Dz = -sinE * zMul / mpp;
   const D0 = -cosE * (hw * sinA - hh * cosA);
   // ── 画面（canvas 画素）へ ──  sx = X*sc + ox,  sy = Y*sc + oy
   // ── NDC へ ──  ndcX = sx/cw*2 - 1,  ndcY = 1 - sy/ch*2
@@ -351,4 +364,161 @@ function contentRotatePoint(cx, cy, deg, ox, oy) {
 function eventClientXY(e) {
   const t = (e.touches && e.touches[0]) || (e.changedTouches && e.changedTouches[0]) || e;
   return { clientX: t.clientX, clientY: t.clientY };
+}
+
+// ══ 2つの多角形の重なり（A ∩ B）・2026-11-28 ══
+// 【用途】取り込んだ建物の足元を描写範囲（範囲の形）で切り取る（ユーザー裁定「描写範囲に従い建物を切り取って表現してくれ」）。
+// 【やり方】A と B の辺を全部集めて交点で割り、囲まれた面をたどる。A∩B のひとまとまりは、どの辺にも横切られない
+//   ＝ちょうど1つの面になる（A の辺は A の縁、B の辺は B の縁なので、重なりの内側を通らない）。
+//   面の中の1点が A の中かつ B の中なら採る。凹んだ形どうしでも、切った結果が2つに分かれても扱える。
+//   立体計算の道具（WASM）は使わない（公開サイトで読めないことがあるため）。
+// 【入力】A, B: [{x, y}, …]（閉じ点なし・向きは問わない）。【出力】[[{x, y}, …], …]（重なりが無ければ []）
+function clipPolygonByPolygon(A, B) {
+  const 整 = (P) => { const o = []; for (const p of P || []) { const q = o[o.length - 1]; if (!q || Math.abs(q.x - p.x) > 1e-9 || Math.abs(q.y - p.y) > 1e-9) o.push({ x: p.x, y: p.y }); }
+    if (o.length > 1 && Math.abs(o[0].x - o[o.length - 1].x) < 1e-9 && Math.abs(o[0].y - o[o.length - 1].y) < 1e-9) o.pop(); return o; };
+  A = 整(A); B = 整(B);
+  if (A.length < 3 || B.length < 3) return [];
+  const 中 = (P, q) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j];
+    if ((a.y > q.y) !== (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
+  let span = 0; for (const p of A.concat(B)) span = Math.max(span, Math.abs(p.x), Math.abs(p.y));
+  const eps = Math.max(1e-9, span * 1e-9);
+  const 段 = [];
+  const 入れる = (P) => { for (let i = 0; i < P.length; i++) 段.push({ a: P[i], b: P[(i + 1) % P.length], t: [0, 1] }); };
+  入れる(A); 入れる(B);
+  // 【A と B が触れていないときは面をたどらない・2026-12-01 ユーザー報告「熊本城近辺で3次元図が全部グレー」】
+  //   A の辺と B の辺がどこでも交わらない・触れないと、2つの輪は別々の塊になる。面をたどると B の輪がそのまま1つの面になり
+  //   （中の A は穴として見えない）、その面の「中の1点」を B の角の近くに打つ。A が B の角のすぐそばにあると、その点が A の中に落ち、
+  //   **B（範囲）全体を A∩B と答えていた**（実測: 範囲の左上の角から数mの建物 1033 グリッド² → 範囲と同じ大きさの建物）。
+  //   触れていなければ答えは「A が B の中なら A／B が A の中なら B／どちらでもなければ無し」で決まる。
+  //   旗 window.__CLIP_DISJOINT_FIX = false で従来（面をたどる）＝陽性対照。
+  const _触れない時 = !(typeof window !== 'undefined' && window.__CLIP_DISJOINT_FIX === false);
+  let _触れた = false;
+  const _nA = A.length;
+  // 交点（重なって平行な辺は、相手の端点を割り点にする）
+  for (let i = 0; i < 段.length; i++) for (let j = i + 1; j < 段.length; j++) {
+    const _AとB = (i < _nA) !== (j < _nA);
+    const s = 段[i], u = 段[j];
+    const rx = s.b.x - s.a.x, ry = s.b.y - s.a.y, qx = u.b.x - u.a.x, qy = u.b.y - u.a.y;
+    const den = rx * qy - ry * qx, wx = u.a.x - s.a.x, wy = u.a.y - s.a.y;
+    const L1 = rx * rx + ry * ry, L2 = qx * qx + qy * qy;
+    if (Math.abs(den) <= eps * Math.sqrt(L1 * L2)) {
+      // 平行: 同じ直線上なら端点を相手の上に割り点として足す
+      if (Math.abs(wx * ry - wy * rx) > eps * Math.sqrt(L1) * 10) continue;
+      let _重 = false;
+      for (const p of [u.a, u.b]) { const t = ((p.x - s.a.x) * rx + (p.y - s.a.y) * ry) / L1; if (t > 0 && t < 1) s.t.push(t); if (t >= -1e-12 && t <= 1 + 1e-12) _重 = true; }
+      for (const p of [s.a, s.b]) { const t = ((p.x - u.a.x) * qx + (p.y - u.a.y) * qy) / L2; if (t > 0 && t < 1) u.t.push(t); if (t >= -1e-12 && t <= 1 + 1e-12) _重 = true; }
+      if (_AとB && _重) _触れた = true;
+      continue;
+    }
+    const t = (wx * qy - wy * qx) / den, v = (wx * ry - wy * rx) / den;
+    const tol = 1e-12;
+    if (t < -tol || t > 1 + tol || v < -tol || v > 1 + tol) continue;
+    s.t.push(Math.max(0, Math.min(1, t))); u.t.push(Math.max(0, Math.min(1, v)));
+    if (_AとB) _触れた = true;
+  }
+  if (_触れない時 && !_触れた) {
+    if (中(B, A[0])) return [A];
+    if (中(A, B[0])) return [B];
+    return [];
+  }
+  // 頂点を作る（近い点は1つにまとめる）
+  const 頂 = [], 鍵 = new Map(), g = eps * 1e3 || 1e-6;
+  const 番 = (x, y) => { const k = Math.round(x / g) + ',' + Math.round(y / g); let n = 鍵.get(k); if (n == null) { n = 頂.length; 頂.push({ x, y }); 鍵.set(k, n); } return n; };
+  const 隣 = [], 辺 = new Set();
+  for (const s of 段) {
+    const ts = [...new Set(s.t.map(t => +t.toFixed(12)))].sort((p, q) => p - q);
+    let 前 = 番(s.a.x + (s.b.x - s.a.x) * ts[0], s.a.y + (s.b.y - s.a.y) * ts[0]);
+    for (let k = 1; k < ts.length; k++) {
+      const v = 番(s.a.x + (s.b.x - s.a.x) * ts[k], s.a.y + (s.b.y - s.a.y) * ts[k]);
+      if (v === 前) continue;
+      const kk = 前 < v ? 前 + ',' + v : v + ',' + 前;
+      if (!辺.has(kk)) { 辺.add(kk); (隣[前] = 隣[前] || []).push(v); (隣[v] = 隣[v] || []).push(前); }
+      前 = v;
+    }
+  }
+  for (let v = 0; v < 頂.length; v++) if (隣[v]) { const p = 頂[v]; 隣[v].sort((a, b) => Math.atan2(頂[a].y - p.y, 頂[a].x - p.x) - Math.atan2(頂[b].y - p.y, 頂[b].x - p.x)); }
+  // 面をたどる（囲まれた面は面積が正）
+  const 通 = new Set(), 出 = [];
+  for (let u0 = 0; u0 < 頂.length; u0++) {
+    if (!隣[u0]) continue;
+    for (const v0 of 隣[u0]) {
+      if (通.has(u0 + '>' + v0)) continue;
+      const 輪 = []; let u = u0, v = v0, 歩 = 0;
+      do { 通.add(u + '>' + v); 輪.push(u); const N = 隣[v], i = N.indexOf(u), w = N[(i - 1 + N.length) % N.length]; u = v; v = w; }
+      while (!(u === u0 && v === v0) && ++歩 < 100000);
+      let a2 = 0; for (let k = 0; k < 輪.length; k++) { const p = 頂[輪[k]], q = 頂[輪[(k + 1) % 輪.length]]; a2 += p.x * q.y - q.x * p.y; }
+      if (!(a2 > 0)) continue;
+      const P = 輪.map(n => 頂[n]);
+      // 面の中の1点: 凸の角から角の二等分線の方向へ少し入った点（面の中に入っているか確かめる）
+      let 点 = null;
+      for (let k = 0; k < P.length && !点; k++) {
+        const a = P[(k - 1 + P.length) % P.length], b = P[k], c = P[(k + 1) % P.length];
+        if ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) <= 0) continue;   // 凸の角だけ（a2>0 と同じ向き）
+        const 長 = Math.min(Math.hypot(a.x - b.x, a.y - b.y), Math.hypot(c.x - b.x, c.y - b.y));
+        for (const f of [0.01, 0.1, 0.3]) {
+          const q = { x: b.x + ((a.x - b.x) + (c.x - b.x)) * f * 0.5, y: b.y + ((a.y - b.y) + (c.y - b.y)) * f * 0.5 };
+          if (長 > 0 && 中(P, q)) { 点 = q; break; }
+        }
+      }
+      if (!点) continue;
+      if (!中(A, 点) || !中(B, 点)) continue;
+      // 一直線上の点を落とす
+      const 簡 = P.filter((q, k) => { const a = P[(k - 1 + P.length) % P.length], b = P[(k + 1) % P.length];
+        return Math.abs((q.x - a.x) * (b.y - a.y) - (q.y - a.y) * (b.x - a.x)) > eps * Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)); });
+      if (簡.length >= 3) 出.push(簡);
+    }
+  }
+  return 出;
+}
+
+// ══ 点を結んで形を作るときの直角の吸い付き（平らな2次元・どの図でも同じ規則）・2026-11-28 ══
+// 【規則】Cesium の「建物を点で結んで作る」（src/CesiumMap.jsx の computeSnap）と同じ:
+//   ・直前の辺と、直前の点→カーソル の角が 90°±5° なら、直前の点を通る垂線の上へ吸い付く（snap90）
+//   ・点が3つ以上あり、カーソルが「直前の辺に直角」かつ「始点へ戻る辺にも直角」になる位置
+//     （＝長方形の4つ目の角）に近ければ、そこへ吸い付く（snap90 と snapClose90 の両方）
+//   ・吸い付かなくても、始点へ戻る辺がカーソルの所で直角なら snapClose90（印だけ）
+// 【入力】prev: これまでの点 [{x,y}]、q: カーソル {x,y}。座標は角度が地面と同じになる平面（画面の地図・メートル）。
+// 【戻り】{ target: 吸い付いた点（吸い付かなければ q）, snap90, snapClose90 }
+// 吸い付きを止める（Alt）かどうかは呼ぶ側が決める（snapGate.js の snapSuppressedFor）。
+const PERP_SNAP_COS = 0.087;          // cos(85°)。±5° 以内を直角とみなす（Cesium と同じ値）
+const PERP_SNAP_CLOSE_RATIO = 0.15;   // 長方形の4つ目の角へは「辺の長さの 15% 以内」で吸い付く（Cesium と同じ値）
+function perpSnap2D(prev, q) {
+  const result = { target: q, snap90: false, snapClose90: false };
+  if (!prev || prev.length < 2 || !q) return result;
+  const B = prev[prev.length - 1], A = prev[prev.length - 2], S = prev[0];
+  const cos2 = (ax, ay, bx, by) => { const al = Math.hypot(ax, ay), bl = Math.hypot(bx, by); return (al < 1e-12 || bl < 1e-12) ? 1 : (ax * bx + ay * by) / (al * bl); };
+  const eX = B.x - A.x, eY = B.y - A.y, el = Math.hypot(eX, eY);
+  if (el < 1e-12) return result;
+  const px = -eY / el, py = eX / el;          // 直前の辺に垂直な向き
+  const dX = q.x - B.x, dY = q.y - B.y;
+  const near90 = Math.abs(cos2(eX, eY, dX, dY)) < PERP_SNAP_COS;
+  if (prev.length >= 3) {
+    // 長方形の4つ目の角: N = B + t·垂直、(S − N)·垂直 = 0 → t = (S − B)·垂直
+    const t = (S.x - B.x) * px + (S.y - B.y) * py;
+    const N = { x: B.x + px * t, y: B.y + py * t };
+    const 辺 = Math.hypot(dX, dY);
+    if (辺 > 1e-12 && Math.hypot(q.x - N.x, q.y - N.y) / 辺 < PERP_SNAP_CLOSE_RATIO) {
+      return { target: N, snap90: true, snapClose90: true };
+    }
+  }
+  if (near90) {
+    const k = dX * px + dY * py;
+    const T = { x: B.x + px * k, y: B.y + py * k };
+    const r = { target: T, snap90: true, snapClose90: false };
+    if (prev.length >= 3 && Math.abs(cos2(T.x - B.x, T.y - B.y, S.x - T.x, S.y - T.y)) < PERP_SNAP_COS) r.snapClose90 = true;
+    return r;
+  }
+  if (prev.length >= 3 && Math.abs(cos2(dX, dY, S.x - q.x, S.y - q.y)) < PERP_SNAP_COS) result.snapClose90 = true;
+  return result;
+}
+// 直角の印（L字）の3点。corner の角で、from→corner の辺と corner→to の辺の内側に描く。size は辺の長さの 40% まで
+function perpMark2D(corner, from, to, size) {
+  const ux = corner.x - from.x, uy = corner.y - from.y, ul = Math.hypot(ux, uy);
+  const vx = to.x - corner.x, vy = to.y - corner.y, vl = Math.hypot(vx, vy);
+  if (ul < 1e-9 || vl < 1e-9) return null;
+  const s = Math.min(size, ul * 0.4, vl * 0.4);
+  const a = { x: corner.x - ux / ul * s, y: corner.y - uy / ul * s };
+  const b = { x: a.x + vx / vl * s, y: a.y + vy / vl * s };
+  const c = { x: corner.x + vx / vl * s, y: corner.y + vy / vl * s };
+  return [a, b, c];
 }
