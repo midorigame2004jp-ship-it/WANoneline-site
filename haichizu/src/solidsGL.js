@@ -29,6 +29,7 @@ const SGL_VS = [
   'uniform mat4 uMVP;',
   'uniform vec2 uHalfView;',  // canvas の画素の半分（幅/2, 高さ/2）
   'uniform float uPxPerCab;', // CAB 座標 1 が canvas の何画素か（letterbox の sc × dpr）
+  'uniform float uDepth;',    // 1＝奥行きを使う（山で隠す・solidsGLDepthBegin の後）。0＝使わない（従来）
   'varying vec4 vCol;',
   'void main() {',
   '  vec4 p = uMVP * vec4(aPos, 1.0);',
@@ -46,8 +47,9 @@ const SGL_VS = [
   '      p.xy += n * (0.5 * sign(aSide) * wd) / uHalfView;',
   '    }',
   '  }',
-  // 奥行きは使わない（painter's で並べてある）。0 にして奥行きの範囲で切られないようにする
-  '  gl_Position = vec4(p.xy, 0.0, 1.0);',
+  // 奥行きは使わない（painter's で並べてある）。0 にして奥行きの範囲で切られないようにする。
+  //   山で隠すとき（uDepth=1）だけ奥行きを出す。範囲の外で切られないように -1〜1 に収める
+  '  gl_Position = vec4(p.xy, uDepth > 0.5 ? clamp(p.z, -1.0, 1.0) : 0.0, 1.0);',
   '  vCol = vec4(aCol.rgb, aCol.a * k);',
   '}',
 ].join('\n');
@@ -58,6 +60,24 @@ const SGL_FS = [
   'varying vec4 vCol;',
   'void main() { gl_FragColor = vec4(vCol.rgb * vCol.a, vCol.a); }',
 ].join('\n');
+
+// ══ 山で隠す（地面の奥行きだけを書く）・2026-12-06 ユーザー要望 ══
+//   「陰影の強さ0の時に山が透けるようなエフェクトになっているが透ける透けないを選べないのか。
+//    取込286は手前の山があるので透けない状況も見たいはずだが」
+//   建物はこの canvas に地面とは別に描くので、地面の奥行きを知らない＝山の向こうの建物も描かれていた（透けて見える）。
+//   隠すときは、建物を描く前に**地面の三角形を奥行きだけ**この canvas に書き（色は書かない）、
+//   建物は奥行きを比べて描く（奥行きは書かない＝半透明の重なり方は従来の並べ順のまま）。
+//   地面の奥行きは少し奥へずらす（uBias）。地面に乗せた建物の足元が地面と同じ奥行きになって欠けないように。
+const SGL_OCC_VS = [
+  'attribute vec3 aPos;',
+  'uniform mat4 uMVP;',
+  'uniform float uBias;',
+  'void main() {',
+  '  vec4 p = uMVP * vec4(aPos, 1.0);',
+  '  gl_Position = vec4(p.xy, clamp(p.z + uBias, -1.0, 1.0), 1.0);',
+  '}',
+].join('\n');
+const SGL_OCC_FS = ['precision mediump float;', 'void main() { gl_FragColor = vec4(0.0); }'].join('\n');
 
 function _sglShader(gl, 種, src) {
   const sh = gl.createShader(種);
@@ -79,7 +99,9 @@ function solidsGLCreate(canvas) {
     // 縁のギザギザを canvas 2D・SVG に近づけるため MSAA を入れる（頂点数は地面よりずっと少ない）。
     //   window.__CAB_SOLIDS_GL_AA = false で切る（GPU の仕事を減らす）
     const _aa = !(typeof window !== 'undefined' && window.__CAB_SOLIDS_GL_AA === false);
-    const o = { alpha: true, antialias: _aa, depth: false, stencil: false, premultipliedAlpha: true };
+    // 奥行きの入れ物は「山で隠す」のときだけ使う（使わないときは毎コマ消すだけ）。旗 window.__CAB_SOLIDS_GL_DEPTH = false で持たない（従来）
+    const _dp = !(typeof window !== 'undefined' && window.__CAB_SOLIDS_GL_DEPTH === false);
+    const o = { alpha: true, antialias: _aa, depth: _dp, stencil: false, premultipliedAlpha: true };
     gl = canvas.getContext('webgl', o) || canvas.getContext('experimental-webgl', o);
   } catch (e) { return { gl: null, 失敗: String(e && e.message).slice(0, 120) }; }
   if (!gl) return { gl: null, 失敗: 'webgl が使えない' };
@@ -126,6 +148,8 @@ function solidsGLCreate(canvas) {
     uMVP: gl.getUniformLocation(prog, 'uMVP'),
     uHalfView: gl.getUniformLocation(prog, 'uHalfView'),
     uPxPerCab: gl.getUniformLocation(prog, 'uPxPerCab'),
+    uDepth: gl.getUniformLocation(prog, 'uDepth'),
+    奥行きあり: !!(gl.getContextAttributes && gl.getContextAttributes() && gl.getContextAttributes().depth),
     bufPos: gl.createBuffer(), bufOther: gl.createBuffer(), bufSide: gl.createBuffer(), bufCol: gl.createBuffer(),
     bufIdx: gl.createBuffer(),
     頂点: 0, 番号: 0, 版: null,
@@ -402,7 +426,7 @@ function solidsGLOrderStep(G, J, 予算ms) {
 
 // 描く。mat は makeProjMatrix の列優先16要素。cw, ch は CSS 画素の大きさ、sc は letterbox の倍率
 // 【canvas の大きさ】変わったときだけ代入する（毎回代入すると中身が消える・確保し直しで重い）
-function solidsGLDraw(G, mat, cw, ch, dpr, sc) {
+function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ) {
   if (!G || !G.gl) return 0;
   const gl = G.gl, cv = gl.canvas;
   const w = Math.max(1, Math.round(cw * (dpr || 1)));
@@ -413,12 +437,12 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc) {
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
   if (!G.番号) return 0;
-  gl.disable(gl.DEPTH_TEST);
   gl.disable(gl.CULL_FACE);
+  solidsGLDepthBegin(G, occ);
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.useProgram(G.prog);
-  gl.uniformMatrix4fv(G.uMVP, false, mat);
+  gl.uniformMatrix4fv(G.uMVP, false, (G.隠す && occ && occ.matB) ? occ.matB : mat);
   gl.uniform2f(G.uHalfView, w / 2, h / 2);
   gl.uniform1f(G.uPxPerCab, (sc || 1) * (dpr || 1));
   const at = (buf, loc, size, type, norm) => {
@@ -434,6 +458,68 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
   gl.drawElements(gl.TRIANGLES, G.番号, G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
   return G.番号;
+}
+
+// 地面の三角形（山で隠すための奥行きだけ）を送る。pos＝三角形ごとに3頂点の (x, y, 高さ)（地面の WebGL と同じグリッド空間）
+//   版が同じなら送らない
+function solidsGLUploadOccluder(G, pos, 版) {
+  if (!G || !G.gl) return false;
+  const gl = G.gl;
+  if (版 != null && G.occ && G.occ.版 === 版) return true;
+  if (!G.occ) {
+    let prog;
+    try {
+      const vs = _sglShader(gl, gl.VERTEX_SHADER, SGL_OCC_VS), fs = _sglShader(gl, gl.FRAGMENT_SHADER, SGL_OCC_FS);
+      prog = gl.createProgram(); gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+      gl.deleteShader(vs); gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { gl.deleteProgram(prog); return false; }
+    } catch (e) { return false; }
+    G.occ = { prog, aPos: gl.getAttribLocation(prog, 'aPos'), uMVP: gl.getUniformLocation(prog, 'uMVP'), uBias: gl.getUniformLocation(prog, 'uBias'),
+      buf: gl.createBuffer(), 頂点: 0, 版: null };
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, G.occ.buf);
+  gl.bufferData(gl.ARRAY_BUFFER, pos || new Float32Array(0), gl.STATIC_DRAW);
+  G.occ.頂点 = pos ? Math.floor(pos.length / 3) : 0;
+  G.occ.版 = (版 != null) ? 版 : null;
+  return true;
+}
+
+// 建物を描く前に呼ぶ（solidsGLDraw・cabPlanesGL の cpgDraw の共通の入口）。
+//   occ＝{ matT: 地面の行列, matB: 建物の行列（2つは同じ奥行きの範囲で作る）, bias: 地面を奥へずらす量（NDC） } のとき、
+//   地面の奥行きを書いてから、建物を奥行きを比べて描く状態にする（G.隠す = true）。occ が無ければ従来（奥行きを使わない）
+function solidsGLDepthBegin(G, occ) {
+  const gl = G.gl;
+  const 使う = !!(occ && occ.matT && occ.matB && G.occ && G.occ.頂点 > 0 && G.奥行きあり);
+  G.隠す = 使う;
+  if (!使う) {
+    gl.disable(gl.DEPTH_TEST);
+    if (G.uDepth) { gl.useProgram(G.prog); gl.uniform1f(G.uDepth, 0); }
+    return false;
+  }
+  gl.clearDepth(1);
+  gl.depthMask(true);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LESS);
+  gl.colorMask(false, false, false, false);
+  gl.disable(gl.BLEND);
+  // 建物の頂点の入れ物（位置以外）は使わないので外す（WebGL は有効な入れ物の長さも確かめる）
+  for (const loc of [G.aPos, G.aOther, G.aSide, G.aCol]) if (loc >= 0) gl.disableVertexAttribArray(loc);
+  gl.useProgram(G.occ.prog);
+  gl.uniformMatrix4fv(G.occ.uMVP, false, occ.matT);
+  gl.uniform1f(G.occ.uBias, occ.bias || 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, G.occ.buf);
+  gl.enableVertexAttribArray(G.occ.aPos);
+  gl.vertexAttribPointer(G.occ.aPos, 3, gl.FLOAT, false, 0, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, G.occ.頂点);
+  gl.disableVertexAttribArray(G.occ.aPos);
+  gl.colorMask(true, true, true, true);
+  // 建物: 奥行きを比べるが書かない（半透明の重なりは並べ順のまま）
+  gl.depthMask(false);
+  gl.depthFunc(gl.LEQUAL);
+  gl.useProgram(G.prog);
+  gl.uniform1f(G.uDepth, 1);
+  return true;
 }
 
 function solidsGLClear(G) {

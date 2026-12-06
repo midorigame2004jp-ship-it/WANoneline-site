@@ -479,8 +479,11 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
   // 端が橋・トンネルにつながる点か（地面を合わせるとき、その端より先へは広げない＝橋の下の谷を埋めない）
   const 橋の端 = new Uint8Array(M);
   for (let e = 0; e < A.length; e++) if (種[e] !== 0) { 橋の端[A[e]] = 1; 橋の端[B[e]] = 1; }
+  // 点ごとに、つながる辺の種類（ビット: 1<<種）。引く で「除いた種類の辺へ続く端より先」を切るのに使う
+  const 端の種 = new Uint8Array(M);
+  for (let e = 0; e < A.length; e++) { 端の種[A[e]] |= (1 << 種[e]); 端の種[B[e]] |= (1 << 種[e]); }
   for (let e = 0; e < A.length; e++) 辺.push({ ax: PX[A[e]], ay: PY[A[e]], bx: PX[B[e]], by: PY[B[e]], za: Z[A[e]], zb: Z[B[e]], hw: 幅[e], 種: 種[e],
-    ea: !!橋の端[A[e]], eb: !!橋の端[B[e]] });
+    ea: !!橋の端[A[e]], eb: !!橋の端[B[e]], ka: 端の種[A[e]], kb: 端の種[B[e]] });
   const 升目 = Math.max(20 / mpp, 1e-6), 表 = new Map(), 余白 = (o.余白m || 8) / mpp;
   辺.forEach((g, i) => {
     const r = g.hw + 余白;
@@ -489,12 +492,23 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
     for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) { const k = 鍵(cx, cy); let a = 表.get(k); if (!a) 表.set(k, a = []); a.push(i); }
   });
   // 引く: いちばん近い辺（中心線から 半幅＋余白px 以内）の高さ。無ければ null
-  const 引く = (x, y, 余白px, 種の条件) => {
+  //   種の条件 … 辺の種類（0 通常・1 橋・2 トンネル）で絞る（省くと全部）
+  //   端の先を切る … 種の条件で除いた種類の辺へ続く端より先（0.5m を超えて先）の点には、その辺を使わない。
+  //     トンネルを除いて引いても、トンネルの入口で終わる手前の道路の辺が、入口より先（トンネルの上）の点に入口の高さを渡していた
+  //     （地面を道路に合わせる terrainConformRoads の「橋・トンネルの端より先は触らない」と同じ考え）
+  const 先の許し = 0.5 / mpp;
+  const 引く = (x, y, 余白px, 種の条件, 端の先を切る) => {
     const a = 表.get(鍵(Math.floor(x / 升目), Math.floor(y / 升目))); if (!a) return null;
     let 最 = null, 最d = Infinity;
+    let 除く種 = 0;
+    if (端の先を切る && 種の条件 != null) for (let k = 0; k < 3; k++) if (!種の条件(k)) 除く種 |= (1 << k);
     for (const i of a) {
       const g = 辺[i]; if (種の条件 != null && !種の条件(g.種)) continue;
       const vx = g.bx - g.ax, vy = g.by - g.ay, L2 = vx * vx + vy * vy;
+      if (除く種 && L2 > 0) {
+        const L = Math.sqrt(L2), s = ((x - g.ax) * vx + (y - g.ay) * vy) / L;
+        if ((s < -先の許し && (g.ka & 除く種)) || (s > L + 先の許し && (g.kb & 除く種))) continue;
+      }
       const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - g.ax) * vx + (y - g.ay) * vy) / L2)) : 0;
       const ex = x - (g.ax + vx * t), ey = y - (g.ay + vy * t), d2 = ex * ex + ey * ey, lim = g.hw + 余白px;
       if (d2 <= lim * lim && d2 < 最d) { 最d = d2; 最 = { z: g.za + (g.zb - g.za) * t, d: Math.sqrt(d2), hw: g.hw, 種: g.種 }; }

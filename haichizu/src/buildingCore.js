@@ -497,14 +497,48 @@ function bcFloorsOutOfRange(building) {
 //   建屋に属さない独立した立体（タンク・サイロ）も置けるため（Codex監査）。
 //   v1 のデータを読むと bodies は空になる（後方互換）。
 const BC_SCHEMA_VERSION = 2;
-function bcExportBuildings(buildings, bodies) {
-  return JSON.stringify({
+function bcExportBuildings(buildings, bodies, planes, hidden) {
+  const out = {
     version: BC_SCHEMA_VERSION,
     kind: 'wanol_buildings',
     savedAt: new Date().toISOString(),
     buildings: buildings,
     bodies: Array.isArray(bodies) ? bodies : []
-  }, null, 2);
+  };
+  // 【作業平面（段U-4・2026-12-03）】〔構築 ▾ オフセット平面〕で作った平面。無ければ項目を書かない
+  //   （古い版の読み手は知らない項目を無視するので、版の番号は上げない）
+  if (Array.isArray(planes) && planes.length) out.planes = planes;
+  // 【ブラウザの目の状態・2026-12-04 ユーザー裁定「保存しろ。最終的に json として保存する際に状態を保存する」】
+  //   3次元図に出す／出さない（Fusion 360 も図と一緒に保存する）。鍵 → true の表（'bld:<id>' 等）。空なら項目を書かない
+  const 表示 = bcNormalizeHidden(hidden);
+  if (Object.keys(表示).length) out.hidden = 表示;
+  return JSON.stringify(out, null, 2);
+}
+// 目の状態を安全な形に整える（鍵は文字列・値は true だけ。知らない形は落とす）
+function bcNormalizeHidden(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  Object.keys(raw).forEach(k => {
+    if (raw[k] === true && /^(show:)?(bld|body|plane|origin|sketch|imported):/.test(k)) out[k] = true;
+  });
+  return out;
+}
+// 読んだ作業平面を安全な形に整える。枠（o,u,v,n）が数として読めない物は落とす（読み込み全体は失敗させない）
+function bcNormalizePlanes(raw) {
+  if (!Array.isArray(raw)) return [];
+  const 数か = (v) => typeof v === 'number' && isFinite(v);
+  const ベクトルか = (q) => !!q && 数か(q.x) && 数か(q.y) && 数か(q.z);
+  const out = [];
+  for (const q of raw) {
+    if (!q || !q.id || !q.枠) continue;
+    const f = q.枠;
+    if (!ベクトルか(f.o) || !ベクトルか(f.u) || !ベクトルか(f.v) || !ベクトルか(f.n)) continue;
+    out.push({ id: String(q.id), label: String(q.label || q.id), 元: q.元 || null,
+      距離m: 数か(q.距離m) ? q.距離m : 0, 枠: { o: f.o, u: f.u, v: f.v, n: f.n },
+      // 図に描く四角の真ん中と大きさ（グリッド）。無ければ枠の原点・既定の大きさで描く
+      中心: ベクトルか(q.中心) ? q.中心 : f.o, 大きさ: 数か(q.大きさ) && q.大きさ > 0 ? q.大きさ : null });
+  }
+  return out;
 }
 // 読んだ bodies を安全な形に整える。壊れた段は落とす（読み込み全体を失敗させない）
 function bcNormalizeBodies(raw) {
@@ -2946,7 +2980,10 @@ function bcImportBuildings(jsonText) {
     }));
     // 【v2】CSGボディ。v1 のデータには無いので空になる（後方互換）
     const bodies = bcNormalizeBodies(data.bodies);
-    return { ok: true, buildings, bodies };
+    // 【段U-4】作業平面。無いデータなら空
+    const planes = bcNormalizePlanes(data.planes);
+    const hidden = bcNormalizeHidden(data.hidden);   // ブラウザの目の状態（無い古いデータは空＝全部出す）
+    return { ok: true, buildings, bodies, planes, hidden };
   } catch (e) {
     return { ok: false, error: 'jsonの読み込みに失敗: ' + e.message };
   }

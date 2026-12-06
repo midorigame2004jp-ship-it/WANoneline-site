@@ -65,6 +65,54 @@ const BC_WORDS = {
       'この棟は図に描いた輪郭を断面にしているため、幅・高さの欄はありません。'
       + '形を変えるときは輪郭を描き直して作り直してください（Ctrl+Z で今の棟は消せます）。',
   },
+  // ── 3次元図のツールバー（Fusion 360 と同じ並び・段U・2026-12-01 ユーザー裁定）──
+  //   名前の正はここ。並び・押したときの動き・押せるかの正は src/fusionToolbar.jsx の台帳 FUSION_COMMANDS。
+  //   台帳の行の id と同じ鍵で引く（台帳に名前を書かない＝改名が1か所で済む）。
+  //   【いまの名前との対応】押し出し＝〔⬆ 引き抜く〕／回転＝〔⟳ 回す〕／スイープ＝〔⌁ 沿わせる〕
+  //     （古いボタンは段U-5で外すまで残る。外したら上の 操作 の値もこちらの名前にそろえる）
+  タブ: { solid: 'ソリッド', sketch: 'スケッチ' },
+  コマンド: {
+    'sketch.create': 'スケッチを作成', 'solid.extrude': '押し出し', 'solid.revolve': '回転',
+    'solid.sweep': 'スイープ', 'solid.coil': 'らせん',
+    'solid.box': '箱', 'solid.cylinder': '円柱', 'solid.sphere': '球',
+    'solid.pattern': 'パターン', 'solid.mirror': 'ミラー', 'solid.loft': 'ロフト',
+    'solid.component': '新規コンポーネント',
+    'mod.presspull': 'プレス/プル', 'mod.combine': '結合', 'mod.shell': 'シェル',
+    'mod.moveface': '面を移動', 'mod.fillet': 'フィレット', 'mod.chamfer': '面取り',
+    'mod.split': 'ボディを分割', 'mod.delete': '削除',
+    'plane.offset': 'オフセット平面', 'plane.angle': '角度平面',
+    'inspect.measure': '計測', 'inspect.interference': '干渉チェック',
+    'insert.drawing': '図面を取り込む',
+    'sk.line': '線', 'sk.rect': '2点矩形', 'sk.circle': '中心と直径の円', 'sk.poly': '多角形',
+    'sk.arc3': '3点円弧', 'sk.arct': '接線円弧', 'sk.spline': 'スプライン',
+    'sk.mirror': 'スケッチのミラー', 'sk.pattern': 'スケッチのパターン', 'sk.profile': '断面の型を挿入',
+    'sk.offset': 'オフセット', 'sk.trim': 'トリム', 'sk.extend': '延長',
+    'sk.coincident': '一致', 'sk.hv': '水平/垂直', 'sk.parallel': '平行', 'sk.perpendicular': '直交',
+    'sk.fix': '固定', 'sk.measure': '計測',
+    'sketch.finish': '✓ スケッチを終了',
+  },
+  // ── 設定窓（押し出し・回転などを押すと右に出る窓・段U-3・2026-12-02）──
+  //   欄の名前（Fusion 360 の並び）。並び・どの欄を出すかの正は src/fusionCommandDialog.jsx の台帳 FUSION_DIALOGS、
+  //   欄の値と書き手の正は App の 設定の欄（古い行の数値欄・矢印の横の数値の箱も同じ書き手を呼ぶ）
+  設定: {
+    profile: 'プロファイル', start: '開始', direction: '方向', extent: '範囲', distance: '距離',
+    taper: '先の太さ', twist: 'ひねり', operation: '操作', axis: '軸', type: '種類', angle: '角度',
+    turnDir: '回る向き', path: '経路', orient: '向き', roll: '断面の向き', anchor: '通りに合わせる',
+    bulge: '曲がり', nextZ: '次の点の高さ', turn: '回る角度', rise: '上がり',
+    faces: '面', offset: '距離', plane: '平面', planeDist: '距離',
+    ok: 'OK', cancel: 'キャンセル',
+  },
+  // 設定窓の選択肢の名前（〔操作〕〔方向〕〔範囲〕〔種類〕〔向き〕〔回る向き〕）
+  設定の選択肢: {
+    'operation.newBld': '新規建屋', 'operation.newBody': '新規ボディ', 'operation.join': '結合',
+    'operation.cut': '切り取り', 'operation.intersect': '交差',
+    'direction.one': '片側', 'direction.sym': '対称', 'direction.two': '2方向',
+    'extent.dist': '距離', 'extent.to': 'オブジェクトまで',
+    'start.plane': 'プロファイル平面', 'start.offset': 'オフセット',
+    'type.angle': '角度', 'type.full': '全周',
+    'orient.upright': '経路に垂直', 'orient.flat': '経路に平行',
+    'turnDir.ccw': '正回り', 'turnDir.cw': '逆回り',
+  },
 };
 // ── 3次元図の面の見た目（2026-10-18）──
 // 【なぜ1か所に置くか】CSG立体にだけ『光の当たり方で陰影を付ける』『継ぎ目に線を引かない』

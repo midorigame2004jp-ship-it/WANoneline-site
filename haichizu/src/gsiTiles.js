@@ -2504,8 +2504,10 @@ async function gsiLoadBuildings(bounds, opts) {
                 //   幅m＝帯の幅（実測なら左＋右）。区分幅m＝幅員区分の幅（線をつなぐときの「同じ道路か」に使う）。
                 //   幅左m・幅右m＝中心線の各点の左右の半幅（実測できたときだけ。描く側の gsiBandRing が受ける）。
                 const _帯幅m = _実 ? (_実.左m + _実.右m) : _幅m;
+                // 橋の印（高さの計算用の芯線と同じ決め方: 27x3 か lvOrder 1 以上＝高架）。道路の高さを引くときの種類の判断に使う
+                const _橋 = _末 === 3 || Number(f.props.lvOrder) >= 1;
                 const _帯 = { layer: L.name, ftCode: f.props.ftCode, 種別, key, 塗る: !!表.塗る,
-                  中心線: 芯, 幅m: _帯幅m, 区分幅m: _幅m, color: 表.色,
+                  中心線: 芯, 幅m: _帯幅m, 区分幅m: _幅m, color: 表.色, ...(_橋 ? { 橋: true } : {}),
                   ...(_実 ? { 幅左m: 芯.map(() => _実.左m), 幅右m: 芯.map(() => _実.右m) } : {}),
                   srcAdd: { rnkWidth: _rw, rdCtg: f.props.rdCtg, 幅m: _帯幅m, 区分幅m: _幅m,
                     幅の出所: _実 ? '道路の縁の線から実測' : '幅員区分',
