@@ -3195,11 +3195,8 @@ window.PakuribatText ??= (()=>{
         nodes.push(node);
       }
 
-      if (annotation.id === selectedId) {
-        const moving = state.drag?.annotationId === annotation.id && state.drag.moving;
-        for (const element of renderSelectionOverlay(annotation)) {
-          if (!moving || !element.dataset.handle) nodes.push(element);
-        }
+      if (annotation.id === selectedId && state.drag?.annotationId !== annotation.id) {
+        nodes.push(...renderSelectionOverlay(annotation));
       }
     }
 
@@ -3580,7 +3577,6 @@ window.PakuribatText ??= (()=>{
       pointerId: event.pointerId,
       annotationId: annotation.id,
       handle,
-      moving: false,
       startPoint: clone(point),
       original: clone(annotation)
     };
@@ -3607,7 +3603,6 @@ window.PakuribatText ??= (()=>{
     } else {
       const dx = point.x - state.drag.startPoint.x;
       const dy = point.y - state.drag.startPoint.y;
-      if (dx !== 0 || dy !== 0) state.drag.moving = true;
 
       moveAnnotation(working, dx, dy);
     }
@@ -4067,6 +4062,10 @@ window.PakuribatText ??= (()=>{
       "pointercancel",
       handlePointerUp
     );
+
+    el.annotationLayer.addEventListener("lostpointercapture", event => {
+      if (event.target === el.annotationLayer) endDrag(event);
+    });
 
     el.annotationLayer.addEventListener(
       "dblclick",
@@ -8519,6 +8518,70 @@ cgo8PC9TaXplIDEyCi9Sb290IDcgMCBSCi9JbmZvIDEgMCBSPj4Kc3RhcnR4cmVmCjk5NDcKJSVF
 T0YK
   </script>
 
+  <!-- Editable PDF annotations for testing whole-shape and handle drags. -->
+  <script id="pkShapeDragSample" type="application/octet-stream">
+JVBERi0xLjcKJcK1wrYKCjEgMCBvYmoKPDwvVHlwZS9DYXRhbG9nL1BhZ2VzIDIgMCBSPj4KZW5k
+b2JqCgoyIDAgb2JqCjw8L1R5cGUvUGFnZXMvQ291bnQgMS9LaWRzWzQgMCBSXT4+CmVuZG9iagoK
+MyAwIG9iago8PC9Gb250PDwvamFwYW4gNSAwIFI+Pj4+CmVuZG9iagoKNCAwIG9iago8PC9UeXBl
+L1BhZ2UvTWVkaWFCb3hbMCAwIDQ2MCAzNDBdL1JvdGF0ZSAwL1Jlc291cmNlcyAzIDAgUi9QYXJl
+bnQgMiAwIFIvQ29udGVudHNbOCAwIFIgOSAwIFIgMTIgMCBSIDE1IDAgUl0vQW5ub3RzWzEwIDAg
+UiAxMyAwIFIgMTYgMCBSXT4+CmVuZG9iagoKNSAwIG9iago8PC9UeXBlL0ZvbnQvU3VidHlwZS9U
+eXBlMC9CYXNlRm9udC9Hb3RoaWMvRW5jb2RpbmcvVW5pSklTLVVURjE2LUgvRGVzY2VuZGFudEZv
+bnRzWzYgMCBSXT4+CmVuZG9iagoKNiAwIG9iago8PC9UeXBlL0ZvbnQvU3VidHlwZS9DSURGb250
+VHlwZTAvQmFzZUZvbnQvR290aGljL0NJRFN5c3RlbUluZm88PC9SZWdpc3RyeShBZG9iZSkvT3Jk
+ZXJpbmcoSmFwYW4xKS9TdXBwbGVtZW50IDY+Pi9Gb250RGVzY3JpcHRvciA3IDAgUj4+CmVuZG9i
+agoKNyAwIG9iago8PC9UeXBlL0ZvbnREZXNjcmlwdG9yL0ZvbnROYW1lKEdvdGhpYykvRm9udEJC
+b3hbLTIwMCAtMjAwIDEyMDAgMTIwMF0vRmxhZ3MgNC9JdGFsaWNBbmdsZSAwL0FzY2VudCAxMDAw
+L0Rlc2NlbnQgLTIwMC9TdGVtViA4MD4+CmVuZG9iagoKOCAwIG9iago8PC9MZW5ndGggODgvRmls
+dGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBTMDBSNLE4WQXC79rMSCxDwF
+IyOFkDSFaBvzlJREYwMzC1OzNGPTNDMjIDvV2CDZ0tggFYiTjY0NkgzsYkO8uFxDuAK5AEfXFCsK
+ZW5kc3RyZWFtCmVuZG9iagoKOSAwIG9iago8PC9MZW5ndGggNjMvRmlsdGVyL0ZsYXRlRGVjb2Rl
+Pj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBTNjBSMTS4WQXC79rMSCxDwFQ2OFkDSFaBtzszQT85SU
+RLvYEC8u1xCuQC4Aa+QNcQplbmRzdHJlYW0KZW5kb2JqCgoxMCAwIG9iago8PC9UeXBlL0Fubm90
+L1N1YnR5cGUvTGluZS9MWzEyMyAyNTUgMzMzIDIwMV0vTk0oZml0ei1BMCkvQ1suODIgLjEyIC4x
+Ml0vUCA0IDAgUi9GIDQvUmVjdFsxMjEgMTk5IDMzNSAyNTddL0FQPDwvTiAxMSAwIFI+Pi9CUzw8
+L1cgMi9TL1M+Pj4+CmVuZG9iagoKMTEgMCBvYmoKPDwvVHlwZS9YT2JqZWN0L1N1YnR5cGUvRm9y
+bS9CQm94WzEyMSAxOTkgMzM1IDI1N10vTWF0cml4WzEgMCAwIDEgMCAwXS9MZW5ndGggNDMvRmls
+dGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnicM1Io59KzMFLQM4TgIHcuQyNjBSNTU4VcLmNjIMvA
+UCGHK5gLAKMcB7kKZW5kc3RyZWFtCmVuZG9iagoKMTIgMCBvYmoKPDwvTGVuZ3RoIDYzL0ZpbHRl
+ci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwUzYwVDU1OFkFwu/azEgsQ8BUNj
+hZA0hWgbc/NUI1NjcwO72BAvLtcQrkAuAGReDNoKZW5kc3RyZWFtCmVuZG9iagoKMTMgMCBvYmoK
+PDwvVHlwZS9Bbm5vdC9TdWJ0eXBlL0xpbmUvTFsxMjMgMTYyIDMzMyAxNjJdL0xFWy9Ob25lL0Ns
+b3NlZEFycm93XS9DWy44MiAuMTIgLjEyXS9QIDQgMCBSL0YgNC9SZWN0WzExOSAxNDkgMzM3IDE3
+NV0vQVA8PC9OIDE0IDAgUj4+L05NKGZpdHotQTEpL0JTPDwvVyAyL1MvUz4+Pj4KZW5kb2JqCgox
+NCAwIG9iago8PC9UeXBlL1hPYmplY3QvU3VidHlwZS9Gb3JtL0JCb3hbMTE5IDE0OSAzMzcgMTc1
+XS9NYXRyaXhbMSAwIDAgMSAwIDBdL0xlbmd0aCA2MC9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJl
+YW0KeJwzUijn0rMwUtAzhOAgdy5DI2MFQzMjhVwuY2MIK4crmMvY0FTPRMHQ1BhFHCpqbghkZwBV
+AQBXKA8ICmVuZHN0cmVhbQplbmRvYmoKCjE1IDAgb2JqCjw8L0xlbmd0aCA2Ny9GaWx0ZXIvRmxh
+dGVEZWNvZGU+PgpzdHJlYW0KeJzjKuRyCuEyVDAAQkMFM2MFQwNDhZBcLv2sxILEPAVDY4WQNIVo
+G1OzlCQLyxQj0zQzI7vYEC8u1xCuQC4AoMoOOAplbmRzdHJlYW0KZW5kb2JqCgoxNiAwIG9iago8
+PC9UeXBlL0Fubm90L1N1YnR5cGUvU3F1YXJlL1JlY3RbMTIyIDY3IDMzNCAxMTVdL1JEWzEgMSAx
+IDFdL05NKGZpdHotQTIpL0NbLjgyIC4xMiAuMTJdL1AgNCAwIFIvRiA0L0FQPDwvTiAxNyAwIFI+
+Pi9CUzw8L1cgMi9TL1M+Pj4+CmVuZG9iagoKMTcgMCBvYmoKPDwvVHlwZS9YT2JqZWN0L1N1YnR5
+cGUvRm9ybS9CQm94WzEyMiA2NyAzMzQgMTE1XS9NYXRyaXhbMSAwIDAgMSAwIDBdL0xlbmd0aCA0
+MS9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeJwzUijn0rMwUtAzhOAgdy5DI2MFMwsFI0MD
+BRMzhaJUrmAuAIyCB1AKZW5kc3RyZWFtCmVuZG9iagoKeHJlZgowIDE4CjAwMDAwMDAwMDAgNjU1
+MzUgZiAKMDAwMDAwMDAxNiAwMDAwMCBuIAowMDAwMDAwMDYyIDAwMDAwIG4gCjAwMDAwMDAxMTQg
+MDAwMDAgbiAKMDAwMDAwMDE1NiAwMDAwMCBuIAowMDAwMDAwMzEyIDAwMDAwIG4gCjAwMDAwMDA0
+MjAgMDAwMDAgbiAKMDAwMDAwMDU3MyAwMDAwMCBuIAowMDAwMDAwNzE3IDAwMDAwIG4gCjAwMDAw
+MDA4NzMgMDAwMDAgbiAKMDAwMDAwMTAwNCAwMDAwMCBuIAowMDAwMDAxMTYxIDAwMDAwIG4gCjAw
+MDAwMDEzNDEgMDAwMDAgbiAKMDAwMDAwMTQ3MyAwMDAwMCBuIAowMDAwMDAxNjUyIDAwMDAwIG4g
+CjAwMDAwMDE4NDkgMDAwMDAgbiAKMDAwMDAwMTk4NSAwMDAwMCBuIAowMDAwMDAyMTM2IDAwMDAw
+IG4gCgp0cmFpbGVyCjw8L1NpemUgMTgvUm9vdCAxIDAgUi9JRFs8QzI4M0MyQjFDMkE3NkEzNUMz
+QjNDMzk2MTc2RkMzODU+PEQ4QjJBNTJFRjdGQUQ2MjYyRkNFRDcwREE4OEFEOEU3Pl0+PgpzdGFy
+dHhyZWYKMjMxMwolJUVPRgoKMTMgMCBvYmoKPDwvVHlwZS9Bbm5vdC9TdWJ0eXBlL0xpbmUvTFsx
+MjMgMTYyIDMzMyAxNjJdL0xFWy9Ob25lL09wZW5BcnJvd10vQ1suODIgLjEyIC4xMl0vUCA0IDAg
+Ui9GIDQvUmVjdFsxMTkgMTQ5IDMzNyAxNzVdL0FQPDwvTiAxOCAwIFI+Pi9OTShmaXR6LUExKS9C
+Uzw8L1cgMi9TL1M+Pj4+CmVuZG9iagoKMTggMCBvYmoKPDwvVHlwZS9YT2JqZWN0L1N1YnR5cGUv
+Rm9ybS9CQm94WzExOSAxNDkgMzM3IDE3NV0vTWF0cml4WzEgMCAwIDEgMCAwXS9MZW5ndGggNzc+
+PgpzdHJlYW0KMiB3Ci44MiAuMTIgLjEyIFJHCjEyMyAxNjIgbQozMzMgMTYyIGwKUwozMTUuNCAx
+NTMgbQozMzMgMTYyIGwKMzE1LjQgMTcxIGwKUwoKZW5kc3RyZWFtCmVuZG9iagoKeHJlZgoxMyAx
+CjAwMDAwMDI4MTEgMDAwMDAgbiAKMTggMQowMDAwMDAyOTg4IDAwMDAwIG4gCgp0cmFpbGVyCjw8
+L1NpemUgMTkvUm9vdCAxIDAgUi9JRFs8QzI4M0MyQjFDMkE3NkEzNUMzQjNDMzk2MTc2RkMzODU+
+PDc1RjIxRURFRDBCQzM1NTQzMjk1NEJCOTdCRDVBNTNCPl0vUHJldiAyMzEzPj4Kc3RhcnR4cmVm
+CjMxODMKJSVFT0YK
+  </script>
+
   <!-- The scanned reference pages before OCR. -->
   <script id="pkWordOcrSample" type="application/octet-stream">
 JVBERi0xLjcKJYGBgYEKCjUgMCBvYmoKPDwKL1R5cGUgL1hPYmplY3QKL1N1YnR5cGUgL0ltYWdl
@@ -11281,7 +11344,8 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       ["form-edit", ["pkFormEditSample", "部品内の本文編集_動作確認用.pdf"]],
       ["rtl-selection", ["pkRtlSample", "右から左の文字選択_動作確認用.pdf"]],
       ["ocr-correction", ["pkOcrCorrectionSample", "OCR結果の修正_動作確認用.pdf"]],
-      ["word-ocr-check", ["pkWordOcrSample", "Word変換前のOCR_動作確認用.pdf"]]
+      ["word-ocr-check", ["pkWordOcrSample", "Word変換前のOCR_動作確認用.pdf"]],
+      ["shape-drag", ["pkShapeDragSample", "線と図形のドラッグ_動作確認用.pdf"]]
     ]);
     const sample = samples.get(new URLSearchParams(window.location.search).get("sample"));
     if (!sample) return;
@@ -17834,7 +17898,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261205-word-ocr-check-216';mb.title='UI版 20261205-word-ocr-check-216';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261207-shape-drag-217';mb.title='UI版 20261207-shape-drag-217';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
