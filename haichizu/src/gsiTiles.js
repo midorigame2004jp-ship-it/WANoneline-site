@@ -582,6 +582,28 @@ function gsiBandRing(pts, 幅, 左列, 右列) {
   if (p.length < 2) return null;
   return _gsiBand(p, 幅 / 2, hl, hr);
 }
+// 【塗る面の形・2026-12-06】塗り（App.jsx の地面の塗り）と、地面を道路に合わせる範囲（terrainConformRoads の 面ら）が同じ形を使う。
+//   輪で持つ面は 輪＋穴（偶奇）、中心線の帯は左右の幅（無ければ 幅m の一定幅）で太らせた輪。mpp＝グリッド1pxの実寸m。戻り: [輪, 穴...] か null
+function gsiPaintRings(a, mpp) {
+  if (!a) return null;
+  if (Array.isArray(a.輪) && a.輪.length >= 3) return [a.輪].concat(Array.isArray(a.穴) ? a.穴.filter(Q => Array.isArray(Q) && Q.length >= 3) : []);
+  if (!Array.isArray(a.中心線) || a.中心線.length < 2) return null;
+  const px = mpp || 0.1;
+  const 左 = Array.isArray(a.幅左m) ? a.幅左m.map(v => v / px) : null, 右 = Array.isArray(a.幅右m) ? a.幅右m.map(v => v / px) : null;
+  const 帯 = gsiBandRing(a.中心線, (a.幅m || 2) / px, 左, 右);
+  return (帯 && 帯.length >= 3) ? [帯] : null;
+}
+// 【塗る面が使う辺の種類・2026-12-06】'normal'（通常の道路・線路の辺だけ）／'bridge'（橋の辺だけ）／'any'（トンネル以外）。
+//   帯は自分の線の印、縁の線から作った面・交差点の角は中に入る中心線の種類（_gsi線の種）。両方を含む面は長さの多い方。
+//   絞る＝false なら 'any'（従来）。塗りの高さ・地面を合わせる範囲・山で隠すの被せが同じ判定を使う
+function gsiPaintEdgeKind(a, 絞る) {
+  if (!絞る || !a) return 'any';
+  if (a.ftCode != null) return a.橋 ? 'bridge' : 'normal';
+  if (a.含む橋 === true && a.含む通常 !== true) return 'bridge';
+  if (a.含む通常 === true && a.含む橋 !== true) return 'normal';
+  if (a.含む橋 === true && a.含む通常 === true && Number.isFinite(a.橋の割合)) return a.橋の割合 >= 0.5 ? 'bridge' : 'normal';
+  return 'any';
+}
 // ══ 道路の実際の幅を、道路の縁の線から測る・2026-11-27 ══
 // 【なぜ】中心線の幅員区分（rnkWidth）は「3m以上5.5m未満」のような**区分**しか無く、実幅員は配信されていない。
 //   一方、道路縁（ftCode 22xx・道路の両側の線）は**実際の道路の輪郭**なので、中心線から縁までの距離が本来の幅になる。

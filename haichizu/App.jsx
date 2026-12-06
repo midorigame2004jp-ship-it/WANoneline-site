@@ -892,6 +892,13 @@ function BldCanvasLayer({ items, drawSig, draw, getVisible, getScrollEl, W, H, z
     const mx = Math.min((v.x1 - v.x0) / 2, Math.max(0, (上限 - (v.x1 - v.x0)) / 2));
     const my = Math.min((v.y1 - v.y0) / 2, Math.max(0, (上限 - (v.y1 - v.y0)) / 2));
     const r = { x0: Math.max(0, v.x0 - mx), y0: Math.max(0, v.y0 - my), x1: Math.min(W, v.x1 + mx), y1: Math.min(H, v.y1 + my) };
+    // 【2026-12-06】キャンバスの左上を画面の画素の格子に合わせる（図の座標で 1/(倍率×dpr) の倍数へ切り下げ）。
+    //   合わせないと、図の縦の範囲が伸びて見えている範囲が半端な位置から始まったとき、建物の縁の線が
+    //   部品で描いたときと半画素ずれてにじむ（plan_bld_canvas の E2 で実測）。旗 __BLD_CANVAS_PIXEL_SNAP=false で従来。
+    if (typeof window === 'undefined' || window.__BLD_CANVAS_PIXEL_SNAP !== false) {
+      const k = z * dpr;
+      r.x0 = Math.floor(r.x0 * k) / k; r.y0 = Math.floor(r.y0 * k) / k;
+    }
     if (!(r.x1 > r.x0) || !(r.y1 > r.y0)) return null;
     return r;
   }, [getVisible, W, H, z]);
@@ -1127,8 +1134,10 @@ const SETTING_DEFS = [
   //   トンネルのように中身を通るものは透けないと何も見えないだろ」】地面に塗る物（道路・水面・鉄道）も同じ設定で山に隠す
   //   （src/terrainGL.js の groundPaintGLDraw）。トンネルの破線は山の中を通るので透かしたまま。
   //   地面に埋まった建屋は、地面の上に出た所だけ見える（ユーザー「地面の中と外をまたがるようにあるなら地面の外の範囲だけは見えるようにしろ」）。
-  { id: 'cabHillHide', label: '山に隠れる物（3次元図）', 既定: 0, min: 0, max: 1, step: 1,
-    選: [{ v: 0, label: '透かす（従来）' }, { v: 1, label: '山で隠す' }],
+  // 【既定は山で隠す・2026-12-06 ユーザー指示「山に建物隠れてないけど。デフォルトは隠すにして」】設定は変えた項目だけ覚えるので、
+  //   自分で選んでいない人は次に開いたときから山で隠す。旗 window.__CAB_HILL_HIDE === false で山で隠さない（陽性対照）
+  { id: 'cabHillHide', label: '山に隠れる物（3次元図）', 既定: 1, min: 0, max: 1, step: 1,
+    選: [{ v: 0, label: '透かす' }, { v: 1, label: '山で隠す' }],
     note: '「山で隠す」は、手前の地面（山・崖）に隠れる建物・道路・水面・鉄道と、建物の名前を描かない。トンネルの破線は地面の中を通るので透けて見える。地面に埋まった建屋は地面の上に出た所だけ見える。GPU で描いているときに効く（すぐ効く）' },
   // 等高線（2026-11-23 ユーザー要望）。色や陰影は相対的で絶対値が読めないが、
   //   等高線なら「線と線の間が 50cm」と数で分かる。0＝描かない。
@@ -1522,6 +1531,15 @@ function _whoUseState(init) {
 window.App = function App() {
   // App の状態の書き換えを数えるため、この本体の中の useState だけ差し替える（上の説明）
   const useState = _whoUseState;
+  // ══ 断面図・側面図・矢視図の縦の広さは中の一番高い物に合わせて伸ばす・2026-12-06 ══
+  //   ユーザー報告「（作った箱が）断面図とかにはなさそう」。縦の広さが定数（地面から 28.8m＝MAX_Z ＋余白）で、それより上は図の外で切れていた
+  //   （30m を超える建屋・作業平面や地形の上に置いた建屋・高いオフセット平面に描いた物が、断面図・側面図・矢視図に出ない）。
+  //   地面の位置 GL_Y・図の高さ ELEV_H／SIDE_H を、定数と同じ名前でここで定義し直す（App の中の読み手 100 余りはそのまま）。
+  //   伸ばすだけで縮めない（縮めると描いてある物の図の座標が動く）。伸びた分はスクロールも同じだけ動かして、見ている所を保つ（下の useLayoutEffect）。
+  //   旗 window.__VIEW_TOP_GROWS = false で従来（28.8m で切れる）
+  //   値は src/constants.js の GL_Y・ELEV_H・SIDE_H（let）を _setViewTopZ で書き換える。描く前にここで合わせる。
+  const [図の上, set図の上] = useState(MAX_Z);
+  if (typeof _setViewTopZ === 'function') _setViewTopZ(図の上);
   const [nodes, setNodes] = useState(initNodes);
   const [segs] = useState(initSegs);
   const [currentSSE, setCurrentSSE] = useState(null); // 3DタイルSSE表示用
@@ -1717,7 +1735,7 @@ window.App = function App() {
   const _外形の控え = useRef(new WeakMap());
   const _外形 = (bid, 向き) => {
     const S = _図の形.建屋.get(bid); if (!S || typeof vsSilhouette !== 'function') return null;
-    const _zk = _bldZPx(1), 鍵 = 向き + '|' + _zk;
+    const _zk = _bldZPx(1), 鍵 = 向き + '|' + _zk + '|' + GL_Y;   // 地面の位置は図の上に合わせて伸びるので鍵に入れる
     let m = _外形の控え.current.get(S); if (!m) { m = new Map(); _外形の控え.current.set(S, m); }
     if (m.has(鍵)) return m.get(鍵);
     const proj = 向き === 'plan' ? ((x, y) => [x, y]) : 向き === 'elev' ? ((x, y, z) => [x, GL_Y - z * _zk]) : ((x, y, z) => [y, GL_Y - z * _zk]);
@@ -3610,6 +3628,15 @@ window.App = function App() {
   const [selectedBld, setSelectedBld] = useState(null); // building id
   // 観測の口（製品は読まない）: 検査が「図で建物を選んだ」状態を作る（2026-12-01 建物エディタの一覧を絞った件）
   if (typeof window !== 'undefined') window.__selectBldForCheck = (id) => setSelectedBld(id);
+  // 【🏗 を入れても選んだ建屋を外さない・2026-12-06 ユーザー報告「取っ手ってどれ？」】
+  //   取っ手は「🏗 が入っていて、その建屋を選んでいる」ときに出る。従来は 🏗 を押すと選択を外していたので、
+  //   「建屋を選んで 🏗 を押す」では取っ手が一度も出なかった。入れるときは選択を残し、切るときだけ外す（平面図・断面図・側面図・水平断面のボタン）。
+  //   旗 window.__BLD_EDIT_KEEPS_SELECTION = false で従来（入れても切っても外す）
+  const _建屋の編集を切り替える = () => {
+    const 入 = !bldEditMode;
+    setBldEditMode(入);
+    if (!入 || (typeof window !== 'undefined' && window.__BLD_EDIT_KEEPS_SELECTION === false)) setSelectedBld(null);
+  };
   if (typeof window !== 'undefined') window.__selectedBldNow = selectedBld;   // 観測（製品は読まない）
   // 【既定は「輪郭を描く」・2026-10-14 ユーザー裁定】
   //   「そもそも掃引がその段階でいらないんじゃないの？まず平面を作ることに集中し…」
@@ -8323,7 +8350,8 @@ window.App = function App() {
     const _面の観測 = (a) => ({
       id: a.id, key: a.key, layer: a.layer, ftCode: a.ftCode, 種別: a.種別, 中心線: a.中心線 || null, 輪: a.輪 || null, 穴: a.穴 || null, 幅m: a.幅m,
       幅左m: a.幅左m || null, 幅右m: a.幅右m || null, 出所: a._src && a._src.幅の出所,
-      芯線: a.芯線 || null, 橋: !!a.橋, トンネル: !!a.トンネル });
+      芯線: a.芯線 || null, 橋: !!a.橋, トンネル: !!a.トンネル,
+      ...(a.含む橋 != null ? { 含む橋: !!a.含む橋, 含む通常: !!a.含む通常 } : {}), ...(Number.isFinite(a.橋の割合) ? { 橋の割合: a.橋の割合 } : {}) });
     // 地面に塗る面だけ（道路の芯＝高さの計算用で塗らないもの は含めない。2026-12-05: 含めると「塗る面の数」を数える検査が崩れた）
     window.__groundAreasForCheck = () => (groundAreasRef.current || []).filter(a => !Array.isArray(a.芯線)).map(_面の観測);
     // 道路の芯も含めた全部
@@ -9879,6 +9907,118 @@ window.App = function App() {
   const _道路の高さ = !(typeof window !== 'undefined' && window.__ROAD_PROFILE_SMOOTH === false);
   const _道路に地面を合わせる = _道路の高さ && !(typeof window !== 'undefined' && window.__ROAD_CONFORM_GROUND === false);
   const _mppの今 = _bldZMpp();
+  // 【塗りは合わせた後の地面に乗せる・2026-12-06 ユーザー指摘「沈んでいる道は相変わらず描写されていないか？道路の縁も一緒に改善しないとダメだろ」】
+  //   地面を合わせる範囲（中心線の幅）と塗りの形（縁の線から作った実際の幅）が違い、塗りの端が地面に沈んだり浮いたりした。
+  //   地面は塗る面の形そのもので道路（線路）の高さに合わせ（terrainConformRoads の 面ら）、塗りは合わせた後の地面に乗せる（橋の区間だけは網の高さ）。
+  //   こうすると塗りと地面の差は仕組みの上で出ない。鉄道も同じ（鉄道の網の高さで地面を合わせる）。
+  //   旗 window.__ROAD_PAINT_ON_GROUND === false で従来（中心線の幅だけ合わせ、塗りは網の高さ）
+  const _塗りを地面に乗せる = _道路に地面を合わせる && !(typeof window !== 'undefined' && window.__ROAD_PAINT_ON_GROUND === false);
+  // 鉄道の塗りの形でも地面を合わせるか（旗 window.__RAIL_CONFORM_GROUND === false で合わせない＝鉄道の塗りは鉄道の網の高さ）
+  const _鉄道で地面を合わせる = _塗りを地面に乗せる && !(typeof window !== 'undefined' && window.__RAIL_CONFORM_GROUND === false);
+  // 面の種類（gsiPaintEdgeKind）で絞って、その点の網（道路／鉄道）の高さを引く。塗りの高さ・地面を合わせる範囲・山で隠すの被せが同じ物を使う。
+  //   絞った種類の辺が余白の中に無いときはトンネル以外の辺に戻る。トンネルの区間（種 2）は使わない・トンネルの入口より先は切る（下の塗りの説明）
+  //   種類で絞って引く範囲は 余白＋15m（面の縁の外まで地面を合わせる幅と同じ）。8m だけだと、通常の道路の面の縁の点が
+  //   通常の辺から外れて近くの橋の高さを拾い、地面の高さと橋の高さが交互になって塗りの縁がギザギザになった（実測）。
+  //   旗 window.__ROAD_PAINT_KIND_MARGIN === false で従来（絞っても 余白 のまま）
+  const roadPaintNetPick = (網, x, y, 余白, 種) => {
+    const W = typeof window !== 'undefined' ? window : {};
+    const 以外 = W.__ROAD_PAINT_SKIP_TUNNEL === false ? undefined : ((k) => k !== 2);
+    const 切る = !!以外 && W.__ROAD_PAINT_CUT_PORTAL !== false;
+    // 'mixed'＝橋を含む通常の面（取り付け道路の面が橋の床の始まりまで含む・橋の下を別の道路がくぐる所の面）。
+    //   橋の区間の上（橋の中心線から 余白 以内・橋の両端より先は含めない）の点は橋の高さ、ほかは通常の辺
+    if (種 === 'mixed') { const rb = 網.引く(x, y, 余白, (k) => k === 1, true); if (rb) return rb; 種 = 'normal'; }
+    const 条件 = 種 === 'normal' ? ((k) => k === 0) : (種 === 'bridge' ? ((k) => k === 1) : 以外);
+    const 余白絞り = (種 === 'any' || W.__ROAD_PAINT_KIND_MARGIN === false || !_塗りを地面に乗せる) ? 余白 : 余白 + 15 / (網.mpp || 0.1);
+    let r = 網.引く(x, y, 余白絞り, 条件, 切る);
+    if (!r && 種 !== 'any') r = 網.引く(x, y, 余白, 以外, 切る);
+    return r;
+  };
+  const _面の種類で絞る = () => !(typeof window !== 'undefined' && (window.__ROAD_PAINT_SKIP_TUNNEL === false || window.__ROAD_PAINT_BRIDGE_KIND === false));
+  // 【道路の縁は橋の上を走る部分だけ橋・2026-12-06 ユーザー指摘「道路の縁も一緒に改善しないとダメだろ」】
+  //   実測（犬飼の 169m の橋）: 橋の両側の道路の縁は地図で橋の印が無い（2201・lvOrder 0）。1本が長い線（橋の手前から先まで）なので、
+  //   線ごとには決められない。線を2m ごとに見て、橋の区間の上（橋の中心線から 半幅＋8m 以内・橋の両端より先は含めない）を
+  //   **橋と同じ向き**（向きの差 25°以内）に走る部分を切り分けて橋の印を付ける。橋の下を横切って通る道路の縁は向きが違うので橋にしない。
+  //   8m より短い橋の部分は切り分けない（ちらつき防止）。塗りと地面を合わせる範囲が同じこれを使う。
+  //   旗 window.__ROAD_EDGE_SPLIT_AT_BRIDGE === false で従来（切り分けない）
+  const _縁を分けた控え = useRef(new WeakMap());
+  const roadPaintSplitAtBridges = (items) => {
+    const 網 = roadNet;
+    if (!網 || !網.辺 || !網.辺.some(g => g.種 === 1) || (typeof window !== 'undefined' && window.__ROAD_EDGE_SPLIT_AT_BRIDGE === false)
+      || (typeof window !== 'undefined' && (window.__ROAD_PAINT_BRIDGE_KIND === false || window.__ROAD_PAINT_SKIP_TUNNEL === false))) return items;
+    const mpp = 網.mpp || 0.1, 余白 = 8 / mpp, 刻 = 2 / mpp, 最短 = 8 / mpp, cos = Math.cos(25 * Math.PI / 180);
+    const out = [];
+    for (const a of (items || [])) {
+      if (!a || a.layer !== 'roadedge' || a.橋 || a.トンネル || a.トンネルの高さ || a.地面に乗せる || !Array.isArray(a.中心線) || a.中心線.length < 2) { out.push(a); continue; }
+      const 控 = _縁を分けた控え.current.get(a);
+      if (控 && 控.網 === 網) { for (const b of 控.片) out.push(b); continue; }
+      const P = a.中心線, WL = Array.isArray(a.幅左m) ? a.幅左m : null, WR = Array.isArray(a.幅右m) ? a.幅右m : null;
+      // 点ごと（元の頂点と2m ごとの点）に橋の上か
+      const 点 = [];   // { x, y, 橋, 元: 頂点の番号 or null, wl, wr }
+      for (let i = 0; i < P.length - 1; i++) {
+        const p = P[i], q = P[i + 1], L = Math.hypot(q.x - p.x, q.y - p.y); if (L < 1e-9) continue;
+        const dx = (q.x - p.x) / L, dy = (q.y - p.y) / L, m = Math.max(1, Math.ceil(L / 刻));
+        for (let k = 0; k < m; k++) {
+          const t = k / m, x = p.x + (q.x - p.x) * t, y = p.y + (q.y - p.y) * t;
+          const r = 網.引く(x, y, 余白, (g) => g === 1, true);
+          点.push({ x, y, 橋: !!(r && Math.abs(r.ux * dx + r.uy * dy) >= cos), 元: k === 0 ? i : null,
+            wl: WL ? WL[i] + (WL[i + 1] - WL[i]) * t : null, wr: WR ? WR[i] + (WR[i + 1] - WR[i]) * t : null });
+        }
+      }
+      { const q = P[P.length - 1], 前 = 点.length ? 点[点.length - 1] : null; 点.push({ x: q.x, y: q.y, 橋: 前 ? 前.橋 : false, 元: P.length - 1, wl: WL ? WL[P.length - 1] : null, wr: WR ? WR[P.length - 1] : null }); }
+      // 続く同じ印の区間にまとめ、短い橋の区間は橋にしない
+      let 区 = []; for (let i = 0; i < 点.length; i++) { const b = 点[i].橋; if (!区.length || 区[区.length - 1].橋 !== b) 区.push({ 橋: b, s: i, e: i }); else 区[区.length - 1].e = i; }
+      const 長 = (u) => { let L = 0; for (let i = u.s + 1; i <= Math.min(u.e + 1, 点.length - 1); i++) L += Math.hypot(点[i].x - 点[i - 1].x, 点[i].y - 点[i - 1].y); return L; };
+      for (const u of 区) if (u.橋 && 長(u) < 最短) u.橋 = false;
+      const 区2 = []; for (const u of 区) { if (区2.length && 区2[区2.length - 1].橋 === u.橋) 区2[区2.length - 1].e = u.e; else 区2.push({ ...u }); }
+      if (区2.length < 2 && !(区2.length === 1 && 区2[0].橋)) { _縁を分けた控え.current.set(a, { 網, 片: [a] }); out.push(a); continue; }
+      // 区間ごとの線（元の頂点と区間の境の点だけ残す・境の点は前後の区間の両方に入れる）
+      const 片 = 区2.map((u, n) => {
+        const 線 = [], wl = [], wr = [];
+        for (let i = u.s; i <= Math.min(u.e + 1, 点.length - 1); i++) {
+          const c = 点[i], 端 = (i === u.s || i === Math.min(u.e + 1, 点.length - 1));
+          if (c.元 != null || 端) { 線.push({ x: c.x, y: c.y }); if (WL) wl.push(c.wl); if (WR) wr.push(c.wr); }
+        }
+        return { ...a, key: (a.key || a.id) + '#橋で分けた' + n, 中心線: 線, ...(WL ? { 幅左m: wl } : {}), ...(WR ? { 幅右m: wr } : {}), 橋: u.橋, 橋の上で分けた: true };
+      }).filter(b => b.中心線.length >= 2);
+      _縁を分けた控え.current.set(a, { 網, 片 });
+      for (const b of 片) out.push(b);
+    }
+    return out;
+  };
+  // 【橋の上にある面は橋・2026-12-06 ユーザー指摘「沈んでいる道は相変わらず描写されていないか？道路の縁も一緒に改善しないとダメだろ」】
+  //   実測（犬飼の 169m の橋）: 橋の下を別の道路がくぐる所の面（橋の床の一部）は、中に入る中心線の長さで「くぐる道路の方が長い」となり
+  //   通常の道路と判定され、床がそこだけ谷の高さまで落ちていた。橋の両側の道路の縁は地図で橋の印が無い（2201）ので谷の道路の高さを引き、
+  //   縦に落ちる線になっていた。印でなく**置かれている場所**で決める: 面の中（帯は中心線）の点の半分以上が橋の区間の上
+  //   （橋の中心線から 半幅＋8m 以内・橋の両端より先は含めない）なら橋。判定は塗りと地面を合わせる範囲が同じこれを使う。
+  //   旗 window.__ROAD_PAINT_BRIDGE_BY_PLACE === false で従来（印と中心線の長さだけで決める）
+  const _面の種の控え = useRef(new WeakMap());
+  const roadPaintKindOf = (a, 網, 絞る) => {
+    const k0 = (typeof gsiPaintEdgeKind === 'function') ? gsiPaintEdgeKind(a, 絞る) : 'any';
+    if (!絞る || k0 === 'bridge' || !網 || !a || (typeof window !== 'undefined' && window.__ROAD_PAINT_BRIDGE_BY_PLACE === false)) return k0;
+    const 控 = _面の種の控え.current.get(a);
+    if (控 && 控.網 === 網) return 控.種;
+    const 余白 = 8 / (網.mpp || 0.1), 橋の上 = (x, y) => !!網.引く(x, y, 余白, (k) => k === 1, true);
+    // 帯（中心線で持つ物）はここでは決めない（長い縁の線は橋の上を走る部分だけ roadPaintSplitAtBridges で切り分ける）
+    if (!(Array.isArray(a.輪) && a.輪.length >= 3)) return k0;
+    // 橋を含む通常の面（中に入る中心線は通常の方が長いが橋も入る）は、橋の区間の上の点だけ橋の高さ
+    if (k0 === 'normal' && a.含む橋 === true) return 'mixed';
+    const 点ら = [];
+    {
+      const RS = [a.輪].concat(Array.isArray(a.穴) ? a.穴 : []);
+      let xa = Infinity, xb = -Infinity, ya = Infinity, yb = -Infinity;
+      for (const q of a.輪) { if (q.x < xa) xa = q.x; if (q.x > xb) xb = q.x; if (q.y < ya) ya = q.y; if (q.y > yb) yb = q.y; }
+      const 中 = (x, y) => { let c = false; for (const R of RS) for (let i = 0, j = R.length - 1; i < R.length; j = i++) { const u = R[i], v = R[j];
+        if ((u.y > y) !== (v.y > y) && x < (v.x - u.x) * (y - u.y) / (v.y - u.y) + u.x) c = !c; } return c; };
+      const n = 10;
+      for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { const x = xa + (xb - xa) * (i + 0.5) / n, y = ya + (yb - ya) * (j + 0.5) / n; if (中(x, y)) 点ら.push({ x, y }); }
+      if (!点ら.length) for (const q of a.輪) 点ら.push(q);
+    }
+    let 上 = 0; for (const q of 点ら) if (橋の上(q.x, q.y)) 上++;
+    const 種 = (点ら.length && 上 / 点ら.length >= 0.5) ? 'bridge' : k0;
+    if (typeof window !== 'undefined' && window.__PAINT_KIND_TRACE === true) (window.__paintKindTrace || (window.__paintKindTrace = [])).push({ key: a.key, layer: a.layer, k0, 種, 点: 点ら.length, 上, 箱: 点ら.length ? [Math.round(Math.min(...点ら.map(q => q.x))), Math.round(Math.min(...点ら.map(q => q.y))), Math.round(Math.max(...点ら.map(q => q.x))), Math.round(Math.max(...点ら.map(q => q.y)))] : null, 中: 点ら.length ? [Math.round(点ら.reduce((s2, q) => s2 + q.x, 0) / 点ら.length), Math.round(点ら.reduce((s2, q) => s2 + q.y, 0) / 点ら.length)] : null });   // 観測
+    _面の種の控え.current.set(a, { 網, 種 });
+    return 種;
+  };
   const roadNet = useMemo(() => {
     if (!terrain || !_道路の高さ || typeof roadSurfaceBuild !== 'function') return null;
     const mpp = _mppの今;
@@ -9895,7 +10035,8 @@ window.App = function App() {
     if (!線.length) return null;
     const _G = (typeof window !== 'undefined' && Number.isFinite(window.__ROAD_GRADE_MAX) && window.__ROAD_GRADE_MAX > 0) ? window.__ROAD_GRADE_MAX : 0.15;
     let net = null;
-    try { net = roadSurfaceBuild(線, terrain, TW, TH, { mpp, 勾配: _G }); } catch (e) { console.warn('[道路の高さ] 作れなかった', e); return null; }
+    // 余白m: 辺を探す目次に入れる範囲（中心線から 半幅＋余白）。種類で絞って引くときは 8m＋15m まで引く（roadPaintNetPick）ので、それに合わせる
+    try { net = roadSurfaceBuild(線, terrain, TW, TH, { mpp, 勾配: _G, 余白m: 8 + 15 }); } catch (e) { console.warn('[道路の高さ] 作れなかった', e); return null; }
     if (net) net.代わり = 代わり;
     if (typeof window !== 'undefined' && net) window.__roadNetInfo = { 線: 線.length, 点: net.点の数, 辺: net.辺.length, 橋の点: net.橋の点,
       橋: 線.filter(l => l.橋).length, トンネル: 線.filter(l => l.トンネル).length, ms: net.ms, 勾配の上限: _G, 代わり, まとめ: net.まとめ };
@@ -9915,7 +10056,7 @@ window.App = function App() {
     // 鉄道の勾配は道路より緩い（上限 window.__RAIL_GRADE_MAX・既定 0.05＝5%）
     const _G = (typeof window !== 'undefined' && Number.isFinite(window.__RAIL_GRADE_MAX) && window.__RAIL_GRADE_MAX > 0) ? window.__RAIL_GRADE_MAX : 0.05;
     let net = null;
-    try { net = roadSurfaceBuild(線, terrain, TW, TH, { mpp, 勾配: _G }); } catch (e) { console.warn('[鉄道の高さ] 作れなかった', e); return null; }
+    try { net = roadSurfaceBuild(線, terrain, TW, TH, { mpp, 勾配: _G, 余白m: 8 + 15 }); } catch (e) { console.warn('[鉄道の高さ] 作れなかった', e); return null; }
     if (typeof window !== 'undefined' && net) window.__railNetInfo = { 線: 線.length, 点: net.点の数, 辺: net.辺.length, 橋: 線.filter(l => l.橋).length, トンネル: 線.filter(l => l.トンネル).length, ms: net.ms, 勾配の上限: _G };
     return net;
   }, [terrain, groundAreas, _道路の高さ, _mppの今]);
@@ -9933,10 +10074,29 @@ window.App = function App() {
     const d = _makeTerrainDraw(terrain, uiSettings);
     if (!d || !roadNet || !_道路に地面を合わせる || typeof terrainConformRoads !== 'function') return d;
     let 合 = null;
-    try { 合 = terrainConformRoads(d, TW, TH, roadNet, {}); } catch (e) { console.warn('[道路の高さ] 地面を合わせられなかった', e); }
+    // 塗る面の形（道路・道路の縁・鉄道）。橋の面は触らない（谷の上を渡る）。トンネルの印・地面に乗せる印は入れない
+    let 面ら = null;
+    if (_塗りを地面に乗せる && typeof gsiPaintRings === 'function' && typeof gsiPaintEdgeKind === 'function') {
+      面ら = []; const 絞る = _面の種類で絞る();
+      for (const a of roadPaintSplitAtBridges(groundAreas || [])) {
+        if (!a || a.トンネル || a.トンネルの高さ || a.地面に乗せる) continue;
+        const 網 = a.layer === 'railway' ? (_鉄道で地面を合わせる ? railNet : null) : ((a.layer === 'road' || a.layer === 'roadedge') ? roadNet : null);
+        if (!網) continue;
+        const 種 = roadPaintKindOf(a, 網, 絞る);
+        const 輪ら = gsiPaintRings(a, _mppの今); if (!輪ら) continue;
+        // 余白: 塗りと同じ 8m（種類で絞って引くときは roadPaintNetPick が 15m 足す＝縁の外の格子点も道路の高さを引ける）
+        const 余白 = 8 / (網.mpp || 0.1);
+        // 通常の区間は道路（線路）の高さに合わせる。橋の区間は削るだけ（橋の下の谷は触らず、橋台のまわりで床より高い地面だけ床の高さへ）
+        if (種 !== 'bridge') 面ら.push({ 輪ら, 高さ: (x, y) => { const r = roadPaintNetPick(網, x, y, 余白, 種); return (r && r.種 === 0) ? r.z : null; } });
+        if ((種 === 'bridge' || 種 === 'mixed') && !(typeof window !== 'undefined' && window.__BRIDGE_CONFORM_CUT === false)) 面ら.push({ 輪ら, 下げるだけ: true, 高さ: (x, y) => { const r = roadPaintNetPick(網, x, y, 余白, 種); return (r && r.種 === 1) ? r.z : null; } });
+      }
+    }
+    // 縁の外を何升目まで道路の高さにするか（既定 0.5・window.__ROAD_CONFORM_EDGE_CELLS で変えられる。terrainConformRoads の説明）
+    const _縁の外 = (typeof window !== 'undefined' && Number.isFinite(window.__ROAD_CONFORM_EDGE_CELLS)) ? window.__ROAD_CONFORM_EDGE_CELLS : undefined;
+    try { 合 = terrainConformRoads(d, TW, TH, roadNet, { 面ら, 縁の外の升目: _縁の外 }); } catch (e) { console.warn('[道路の高さ] 地面を合わせられなかった', e); }
     if (typeof window !== 'undefined') window.__roadConformInfo = 合 ? 合.道路で均した : { 見送り: true };
     return 合 || d;
-  }, [terrain, uiSettings, _makeTerrainDraw, roadNet, _道路に地面を合わせる]);
+  }, [terrain, uiSettings, _makeTerrainDraw, roadNet, railNet, groundAreas, _道路に地面を合わせる, _塗りを地面に乗せる, _鉄道で地面を合わせる, _mppの今]);
 
   // 【1m が何グリッドpx か・2026-11-24 ユーザー報告「取り込み範囲を小さくすると
   //   地面の高さも大きくなって 1m の箱と地面の 1m が合わない」】
@@ -10571,6 +10731,32 @@ window.App = function App() {
   const planZoomRef = useRef(1); planZoomRef.current = planZoom;
   const planFitRoRef = useRef(null);   // 開いた直後に全体を入れる見張り（窓に大きさが付くまで）
   const elevZoomRef = useRef(1); elevZoomRef.current = elevZoom;
+  // 図の上（断面図・側面図・矢視図の縦の広さ・App の頭）を中の一番高い物に合わせて伸ばす。立体（ブロックの箱・m）・ボディ・水平断面を見る
+  useEffect(() => {
+    if (typeof window !== 'undefined' && window.__VIEW_TOP_GROWS === false) return;
+    const zk = _bldZPx(1);
+    let 高 = 0;   // グリッドpx
+    for (const k of Object.keys(ブロックの箱 || {})) { const e = ブロックの箱[k]; if (e && Number.isFinite(e.z1) && e.z1 * zk > 高) 高 = e.z1 * zk; }
+    for (const sd of (csgSolids || [])) for (const f of ((sd && sd.faces) || [])) for (const v of (f.vertices || [])) { const z = (v.z || 0) * zk; if (z > 高) 高 = z; }
+    for (const hs of (hSections || [])) if (Number.isFinite(hs.zPx) && hs.zPx > 高) 高 = hs.zPx;
+    const 刻み = MAJOR * 5;
+    const 目 = Math.max(MAX_Z, Math.ceil((高 + MAJOR * 2) / 刻み) * 刻み);
+    if (目 > 図の上) set図の上(目);
+  }, [ブロックの箱, csgSolids, hSections, 図の上]);
+  const _図の上の前 = useRef(MAX_Z);
+  useLayoutEffect(() => {
+    const Δ = 図の上 - _図の上の前.current; _図の上の前.current = 図の上;
+    if (!(Δ > 0)) return;
+    // 地面が Δ だけ下がったので、見ている所が動かないようにスクロールも同じだけ下げる（倍率は CSS zoom の中）
+    [[elevRef, elevZoomRef], [sideRef, sideZoomRef]].forEach(([r, zr]) => {
+      const sc = r.current && r.current.parentElement && r.current.parentElement.parentElement;
+      if (sc) sc.scrollTop += Δ * (zr.current || 1); });
+    Object.keys(secRefs.current || {}).forEach(id => { const el = secRefs.current[id] && secRefs.current[id].el;
+      const sc = el && el.parentElement; if (sc) sc.scrollTop += Δ * ((secZoomsRef.current || {})[id] || 1); });
+    setElevRotateOrigin(o => ({ x: o.x, y: o.y + Δ })); setSideRotateOrigin(o => ({ x: o.x, y: o.y + Δ }));
+    if (typeof window !== 'undefined') window.__viewTopLog = (window.__viewTopLog || []).concat([{ 図の上: 図の上, Δ }]);
+  }, [図の上]);
+
   const sideZoomRef = useRef(1); sideZoomRef.current = sideZoom;
   const diagZoomRef = useRef(1); diagZoomRef.current = diagZoom;
   const secZoomsRef = useRef({}); secZoomsRef.current = secZooms;
@@ -12289,7 +12475,7 @@ window.App = function App() {
       //   旗 window.__GROUND_DRAPE_CACHE = false で従来（毎コマ作り直す）
       const _旗 = (k) => (typeof window !== 'undefined' && window[k] === false);
       const _鍵 = [_div, terrainExag, _terrainMToPx(), _mpp, _形で切る ? JSON.stringify(_形で切る) : '',
-        _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY'), _旗('__ROAD_PAINT_SKIP_TUNNEL'), _旗('__ROAD_PAINT_CUT_PORTAL'), _旗('__ROAD_PAINT_BRIDGE_KIND')].join('|');
+        _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY'), _旗('__ROAD_PAINT_SKIP_TUNNEL'), _旗('__ROAD_PAINT_CUT_PORTAL'), _旗('__ROAD_PAINT_BRIDGE_KIND'), _旗('__ROAD_PAINT_ON_GROUND'), _旗('__ROAD_PAINT_BRIDGE_BY_PLACE'), _旗('__ROAD_EDGE_SPLIT_AT_BRIDGE')].join('|');
       let 乗 = _乗の箱.current;
       if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreasShown || 乗.鍵 !== _鍵 || 乗.n !== roadNet || 乗.rn !== railNet) {
         const _乗t0 = performance.now();
@@ -12324,24 +12510,23 @@ window.App = function App() {
         //   絞った種類の辺が余白の中に無いときは従来どおり（橋もトンネル以外も候補）に戻す。
         //   旗 window.__ROAD_PAINT_BRIDGE_KIND === false で従来（どの面も橋の辺を候補にする）
         const _橋で絞る = !!_トンネル以外 && !(typeof window !== 'undefined' && window.__ROAD_PAINT_BRIDGE_KIND === false);
-        const _面の辺の種 = (a) => {
-          if (!_橋で絞る) return 'any';
-          if (a.ftCode != null) return a.橋 ? 'bridge' : 'normal';
-          if (a.含む橋 === true && a.含む通常 !== true) return 'bridge';
-          if (a.含む通常 === true && a.含む橋 !== true) return 'normal';
-          // 両方を含む面（橋とその先の道路が1つの面／橋の下を別の道路がくぐる）は、面の中に入る長さの多い方。
-          //   主でない種類へ続く端の先（橋のたもと）では、その種類の辺が見つからず従来どおり近い辺に戻る（_道路のz作る）
-          if (a.含む橋 === true && a.含む通常 === true && Number.isFinite(a.橋の割合)) return a.橋の割合 >= 0.5 ? 'bridge' : 'normal';
-          return 'any';
-        };
-        const _条件 = { any: _トンネル以外, normal: (k) => k === 0, bridge: (k) => k === 1 };
+        // 両方を含む面（橋とその先の道路が1つの面／橋の下を別の道路がくぐる）は、面の中に入る長さの多い方。
+        //   主でない種類へ続く端の先（橋のたもと）では、その種類の辺が見つからず従来どおり近い辺に戻る（roadPaintNetPick）。
+        //   判定は gsiTiles.js の gsiPaintEdgeKind 1つ（地面を合わせる範囲も同じ判定を使う）
+        const _面の辺の種 = (a) => roadPaintKindOf(a, a.layer === 'railway' ? railNet : roadNet, _橋で絞る);
+        // 【塗りは合わせた後の地面に乗せる・2026-12-06】地面が塗る面の形で合わせてあれば、通常の区間の塗りは地面の高さ（橋の区間だけ網の高さ）。
+        //   地面を合わせていない（旗・点が多すぎる）ときは従来どおり網の高さ
+        const _地面へ = !!(terrainDraw && terrainDraw.道路で均した && terrainDraw.道路で均した.塗りの形);
+        let _地面に乗せた点 = 0;
         let _橋の下_後 = 0, _橋の差_後 = { 差: -1 };
         // 網＝道路の網（roadNet）か鉄道の網（railNet・2026-12-06）。数える＝観測（道路の輪の高さのときだけ）
+        // 網の高さか、合わせた後の地面の高さか（通常の区間は地面・橋の区間は網）
+        const _網のz = (r, x, y, 地面へ = _地面へ) => (r && !(地面へ && r.種 !== 1)) ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y);
         const _道路のz作る = (種, 余白, 数える, 網 = roadNet) => (x, y) => {
-          let r = 網.引く(x, y, 余白, _条件[種], _入口の先を切る);
-          if (!r && 種 !== 'any') r = 網.引く(x, y, 余白, _トンネル以外, _入口の先を切る);
-          if (!数える) return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y);
+          const r = roadPaintNetPick(網, x, y, 余白, 種);
+          if (!数える) return _網のz(r, x, y, 網 === railNet ? (_地面へ && _鉄道で地面を合わせる) : _地面へ);
           if (r) _道路で乗せた++; else _道路の外++;
+          if (r && _地面へ && r.種 !== 1) _地面に乗せた点++;
           // 観測（製品は読まない）: 絞らなかったらトンネルの高さを拾っていた点の数。2回引くので旗のときだけ
           if (_道路の観測) { const r0 = roadNet.引く(x, y, _道路の余白), r1 = roadNet.引く(x, y, _道路の余白, (k) => k !== 2, true);
             const r2 = roadNet.引く(x, y, _道路の余白, (k) => k !== 2, false);
@@ -12357,22 +12542,22 @@ window.App = function App() {
                 if (差3 > _内.最大) { _内.最大 = +差3.toFixed(1); _内.x = +x.toFixed(1); _内.y = +y.toFixed(1); }
                 if (!(差3 <= _橋の差.差)) _橋の差 = { 差: +差3.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), 橋: +r0.z.toFixed(1), 通常: +rn.z.toFixed(1) }; } }
             // 直した後（面の種類で絞った結果）: 橋でない面の点が、それでも橋の高さを拾っている点
-            if (r && r.種 === 1 && 種 !== 'bridge' && rn && Math.abs(rn.z - r.z) > 3) { _橋の下_後++; const 差4 = Math.abs(rn.z - r.z);
+            if (r && r.種 === 1 && 種 !== 'bridge' && 種 !== 'mixed' && rn && Math.abs(rn.z - r.z) > 3) { _橋の下_後++; const 差4 = Math.abs(rn.z - r.z);
               if (!(差4 <= _橋の差_後.差)) _橋の差_後 = { 差: +差4.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), 種, 面: _今の面 ? ((_今の面.layer || '') + '|' + (_今の面.種別 || '')) : null }; }
             if (r0 && r0.種 === 2) { _トンネルを避けた++; const z1 = r1 ? r1.z : NaN, 差 = Math.abs(z1 - r0.z);
               if (!(差 <= _道路の差.差)) _道路の差 = { 差: +差.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), トンネル: +r0.z.toFixed(1), 地上: r1 ? +r1.z.toFixed(1) : null }; } }
-          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); };
+          return _網のz(r, x, y); };
         // 塗りの輪に使う高さ（種類ごと）と、山で隠すときの被せ（面の下の升目）の高さ。被せは中心線から少し遠く（余白＋15m）まで道路の高さを使う。
         //   升目の頂点は面の縁より外にも出るので、余白で地面の高さに切り替わると、盛り土の道路の縁の升目が地面へ下がり、
         //   画面で面の向こう側の縁が被せからはみ出して塗れない（実測: 道路の向こう側の縁に白い欠けが点々と出た）
-        const _道路のzら = roadNet ? { any: _道路のz作る('any', _道路の余白, true), normal: _道路のz作る('normal', _道路の余白, true), bridge: _道路のz作る('bridge', _道路の余白, true) } : null;
+        const _道路のzら = roadNet ? { any: _道路のz作る('any', _道路の余白, true), normal: _道路のz作る('normal', _道路の余白, true), bridge: _道路のz作る('bridge', _道路の余白, true), mixed: _道路のz作る('mixed', _道路の余白, true) } : null;
         const _被せの余白 = roadNet ? _道路の余白 + 15 / (roadNet.mpp || 0.1) : 0;
-        const _道路のz被せら = roadNet ? { any: _道路のz作る('any', _被せの余白), normal: _道路のz作る('normal', _被せの余白), bridge: _道路のz作る('bridge', _被せの余白) } : null;
+        const _道路のz被せら = roadNet ? { any: _道路のz作る('any', _被せの余白), normal: _道路のz作る('normal', _被せの余白), bridge: _道路のz作る('bridge', _被せの余白), mixed: _道路のz作る('mixed', _被せの余白) } : null;
         const _乗せる閉道ら = _道路のzら ? Object.fromEntries(Object.keys(_道路のzら).map(k => [k, (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _道路のzら[k], _許容)])) : null;
         // 【鉄道の塗り・2026-12-06】鉄道の帯・白い破線は鉄道の網の高さ（種類の絞り方は道路と同じ＝橋の帯は橋の辺・ほかは通常の辺）
         const _鉄道の余白 = railNet ? 8 / (railNet.mpp || 0.1) : 0;
-        const _鉄道のzら = railNet ? { any: _道路のz作る('any', _鉄道の余白, false, railNet), normal: _道路のz作る('normal', _鉄道の余白, false, railNet), bridge: _道路のz作る('bridge', _鉄道の余白, false, railNet) } : null;
-        const _鉄道のz被せら = railNet ? { any: _道路のz作る('any', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), normal: _道路のz作る('normal', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), bridge: _道路のz作る('bridge', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet) } : null;
+        const _鉄道のzら = railNet ? { any: _道路のz作る('any', _鉄道の余白, false, railNet), normal: _道路のz作る('normal', _鉄道の余白, false, railNet), bridge: _道路のz作る('bridge', _鉄道の余白, false, railNet), mixed: _道路のz作る('mixed', _鉄道の余白, false, railNet) } : null;
+        const _鉄道のz被せら = railNet ? { any: _道路のz作る('any', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), normal: _道路のz作る('normal', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), bridge: _道路のz作る('bridge', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), mixed: _道路のz作る('mixed', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet) } : null;
         const _乗せる閉鉄道ら = _鉄道のzら ? Object.fromEntries(Object.keys(_鉄道のzら).map(k => [k, (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _鉄道のzら[k], _許容)])) : null;
         const _鉄道の層 = (a) => !!_鉄道のzら && a.layer === 'railway' && !a.地面に乗せる;
         const _道路の層 = (a) => !!_道路のzら && (a.layer === 'road' || a.layer === 'roadedge') && !a.地面に乗せる;
@@ -12389,7 +12574,7 @@ window.App = function App() {
           return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
         const _乗せる閉鉄道トンネル = _鉄道トンネルのz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _鉄道トンネルのz, _許容) : _乗せる閉;
         const 面ら = [];
-        for (const a of groundAreasShown) {
+        for (const a of roadPaintSplitAtBridges(groundAreasShown)) {
           if (!a) continue;
           // 【形（輪）で持つ面＝交差点の角・2026-11-27】輪の辺を地面の格子の間隔で刻んで起伏に乗せる
           const _輪あり = Array.isArray(a.輪) && a.輪.length >= 3;
@@ -12398,8 +12583,6 @@ window.App = function App() {
           //   先に帯（輪）を作ってから、**輪の辺**を地面の格子の間隔で刻む（中心線を刻んでから帯にすると、
           //   刻んで増えた点に左右の幅が無い）。旗 __ROAD_BAND_THEN_RESAMPLE=false で従来（中心線を刻んでから帯）。
           const _px = (_mpp || 0.1);
-          const _左 = Array.isArray(a.幅左m) ? a.幅左m.map(v => v / _px) : null;
-          const _右 = Array.isArray(a.幅右m) ? a.幅右m.map(v => v / _px) : null;
           const _後で刻む = !_旗('__ROAD_BAND_THEN_RESAMPLE');
           let 輪;
           // 輪3 … 起伏に乗せた輪（x, y, 高さ）
@@ -12409,8 +12592,8 @@ window.App = function App() {
           const _透前 = !!a.トンネルの高さ && (_鉄 ? _鉄道トンネルの深さ : _トンネルの深さ);
           const _乗 = _透前 ? (_鉄 ? _乗せる閉鉄道トンネル : _乗せる閉トンネル) : (_種 ? (_鉄 ? _乗せる閉鉄道ら[_種] : _乗せる閉道ら[_種]) : _乗せる閉);
           _今の面 = a;
-          if (_輪あり) 輪3 = _乗(a.輪);
-          else if (_後で刻む) { const _帯 = gsiBandRing(a.中心線, (a.幅m || 2) / _px, _左, _右); 輪3 = (_帯 && _帯.length >= 3) ? _乗(_帯) : null; }
+          // 形は gsiPaintRings（地面を合わせる範囲と同じ形）
+          if (_輪あり || _後で刻む) { const _形 = gsiPaintRings(a, _px); 輪3 = _形 ? _乗(_形[0]) : null; }
           else {
             const 刻 = (typeof terrainResample === 'function') ? terrainResample(a.中心線, terrainDraw, TW, TH, _div) : a.中心線;
             輪 = gsiBandRing(刻, (a.幅m || 2) / _px);
@@ -12425,14 +12608,14 @@ window.App = function App() {
           if (_穴を抜く) for (const Q of a.穴) { if (!Array.isArray(Q) || Q.length < 3) continue; 穴++; 輪ら.push(_乗(Q)); }
           // 透かす … トンネルの破線（山の中を通る＝山で隠すにしても透けて見える）。zf … 面の高さの引き方（山で隠すときの被せに使う）
           const _透 = _透前;
-          面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く, 透かす: _透,
+          面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く, 透かす: _透, 元: { layer: a.layer, 種別: a.種別, ft: a.ftCode, 種: _種, 含む橋: a.含む橋 === true },
             zf: _透 ? (_鉄 ? _鉄道トンネルのz : _トンネルのz) : (_種 ? (_鉄 ? _鉄道のz被せら[_種] : _道路のz被せら[_種]) : _zAt) });
         }
         乗 = { t: terrainDraw, g: groundAreasShown, n: roadNet, rn: railNet, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
           点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0), ms: +(performance.now() - _乗t0).toFixed(0) };
         _乗の箱.current = 乗;
         if (typeof window !== 'undefined') window.__roadDrapeInfo = { 道路の高さで乗せた点: _道路で乗せた, 網の外の点: _道路の外, 網: !!roadNet, トンネルの区間に当たった点: _道路の観測 ? _トンネルを避けた : null, いちばん違う点: _道路の観測 ? _道路の差 : null, 入口の先を切った点: _道路の観測 ? _入口の先 : null, 入口でいちばん違う点: _道路の観測 ? _入口の差 : null, 橋に近く通常の道路と3m超違う点: _道路の観測 ? _橋の下 : null, 橋でいちばん違う点: _道路の観測 ? _橋の差 : null, 橋の内訳: _道路の観測 ? _橋の下の内訳 : null,
-          直した後も橋の高さを拾った点: _道路の観測 ? _橋の下_後 : null, 直した後でいちばん違う点: _道路の観測 ? _橋の差_後 : null, 面の種類で絞る: _橋で絞る, 種で絞った: !!_トンネル以外, 入口の先を切る: !!_入口の先を切る };   // 観測（製品は読まない）
+          直した後も橋の高さを拾った点: _道路の観測 ? _橋の下_後 : null, 直した後でいちばん違う点: _道路の観測 ? _橋の差_後 : null, 面の種類で絞る: _橋で絞る, 種で絞った: !!_トンネル以外, 入口の先を切る: !!_入口の先を切る, 地面に乗せる: _地面へ, 地面に乗せた点: _地面に乗せた点 };   // 観測（製品は読まない）
       }
       // ══ GPU の型抜きで塗る・2026-11-30 ユーザー報告「うーん、重い」══
       //   canvas 2D は毎コマ全部の点を写して塗り直す（広い範囲で約5万5千点・1コマ約50ms＝回転が重い一番の原因）。
@@ -12504,7 +12687,7 @@ window.App = function App() {
             if (typeof window !== 'undefined') window.__groundPaintPtsForCheck = (n) => { const out = []; const F = 乗.面ら; let 全 = 0;
               for (const f of F) 全 += f.輪ら[0] ? f.輪ら[0].length : 0;
               const 飛 = Math.max(1, Math.floor(全 / Math.max(1, n || 2000)));
-              let k = 0; F.forEach((f, fi) => { const R = f.輪ら[0]; if (!R) return; for (const q of R) { if ((k++ % 飛) === 0) out.push({ x: q.x, y: q.y, z: q.z, 面: fi, 色: f.色, 透かす: !!f.透かす }); } });
+              let k = 0; F.forEach((f, fi) => { const R = f.輪ら[0]; if (!R) return; for (const q of R) { if ((k++ % 飛) === 0) out.push({ x: q.x, y: q.y, z: q.z, 面: fi, 色: f.色, 透かす: !!f.透かす, 元: f.元 }); } });
               return out; };
             if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length,
               透かす束: T2.束.filter(k => k.透かす).length, 山で隠した: !!PG.隠した, 隠す: _隠す観測 } : null; };
@@ -14354,7 +14537,12 @@ window.App = function App() {
 
   // 建屋IDからbounds+中心を計算してfocusGridPosを呼ぶ
   const focusBld = useCallback((bid) => {
-    const blds = flatBlocks.filter(b => b.buildingId === bid);
+    // 範囲は図に描いている形と同じ（立体が記録の四角どおりでない棟は立体の外接箱・_図のブロック）。
+    //   記録のまま寄せると、作業平面や面の上に置いた棟（記録 0〜175m・立体 270〜445m など）で
+    //   断面図・側面図が地面の近くに寄り、箱が画面の外に描かれていた（2026-12-06 ユーザー報告「箱は断面図とかにはなさそう」）
+    //   旗 window.__FOCUS_BY_SOLID = false で従来（記録の四角で寄せる）
+    const blds = flatBlocks.filter(b => b.buildingId === bid)
+      .map(b => (typeof window !== 'undefined' && window.__FOCUS_BY_SOLID === false) ? b : _図のブロック(b));
     if (!blds.length) return;
     const bounds = {
       bxMin: Math.min(...blds.map(b => b.pxMinX)),
@@ -14431,7 +14619,7 @@ window.App = function App() {
 
     focusGridPos(cx, cy, cz, bounds, undefined, { buildingId: bid });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [flatBlocks, focusGridPos, sections]);
+  }, [flatBlocks, focusGridPos, sections, _図の形, ブロックの箱]);
 
   // 建屋選択バッジ（📷 / ×）をHTMLオーバーレイで描画
   // cssX/cssY: SVGと同じCSS px座標（zoom前）
@@ -14644,7 +14832,7 @@ window.App = function App() {
     } else if (view.startsWith("sec")) {
       const sec = sections.find(s => s.id === view); if (!sec) return;
       const vd = secViewDataRef.current[view];
-      const secGLY = vd ? vd.dynSecGLY : (30 + MAX_Z);
+      const secGLY = vd ? vd.dynSecGLY : (30 + 図の上);
       const SPD_V = vd ? vd.SPD : 40;
       const el = secRefs.current[view]?.el;
       const zoom = secZooms[view] || 1;
@@ -21368,7 +21556,7 @@ window.App = function App() {
               background: secMode ? "#DC2626" : "rgba(255,255,255,0.15)", color: "#FFF" }}>
             {secMode ? "✂ ON" : "✂ 矢視追加"}
           </button>
-          <button onClick={() => { setBldEditMode(m => !m); setSelectedBld(null); setBldDraw(null); setPolyPoints([]); setPolyMousePos(null); if (secMode) { setSecMode(false); setSecDrawing(null); } }}
+          <button onClick={() => { _建屋の編集を切り替える(); setBldDraw(null); setPolyPoints([]); setPolyMousePos(null); if (secMode) { setSecMode(false); setSecDrawing(null); } }}
             style={{ padding: "1px 6px", border: "none", borderRadius: 3, cursor: "pointer", fontSize: 8, fontWeight: 600,
               background: bldEditMode ? "#2563EB" : "rgba(255,255,255,0.15)", color: "#FFF" }}>
             {bldEditMode ? BC_WORDS.モード.建屋ON : BC_WORDS.モード.建屋}
@@ -22327,7 +22515,7 @@ window.App = function App() {
       <FloatWin id="elev" title={`断面図 (X-Z) x${elevZoom.toFixed(1)}`} winState={winState} setWinState={setWinState} bringFront={bringFront} overflow="hidden"
         onClose={() => setWinState(pr => ({ ...pr, elev: { ...pr.elev, hidden: true } }))}
         headerExtra={<>
-          <button onClick={() => { setBldEditMode(m => !m); setSelectedBld(null); setBldDraw(null); setPolyPoints([]); setPolyMousePos(null); }}
+          <button onClick={() => { _建屋の編集を切り替える(); setBldDraw(null); setPolyPoints([]); setPolyMousePos(null); }}
             style={{ padding: "1px 6px", border: "none", borderRadius: 3, cursor: "pointer", fontSize: 8, fontWeight: 600,
               background: bldEditMode ? "#2563EB" : "rgba(255,255,255,0.15)", color: "#FFF" }}>
             {bldEditMode ? BC_WORDS.モード.建屋ON : BC_WORDS.モード.建屋}
@@ -22536,7 +22724,7 @@ window.App = function App() {
               const _dx0 = Math.max(0, _dw.x0), _dx1 = Math.min(TW, _dw.x1);
               const _dy0 = Math.max(0, _dw.y0), _dy1 = Math.min(ELEV_H, _dw.y1);
               for (let x = Math.floor(_dx0 / MAJOR) * MAJOR; x <= _dx1; x += MAJOR) { if (x < 0) continue; ls.push(<line key={`ev${x}`} x1={x} y1={_dy0} x2={x} y2={_dy1} stroke="rgba(0,0,0,0.05)" strokeWidth={0.5/_ez} />); }
-              for (let z = MIN_Z; z <= MAX_Z; z += MAJOR) { const sy = GL_Y - z; if (sy < _dy0 || sy > _dy1) continue; const label = z < 0 ? `B${Math.round(-z / MAJOR)}` : `${Math.round(z / MAJOR)}F`; ls.push(<line key={`eh${z}`} x1={_dx0} y1={sy} x2={_dx1} y2={sy} stroke={z === 0 ? "rgba(0,0,0,0.08)" : z < 0 ? "rgba(139,92,40,0.08)" : "rgba(0,0,0,0.05)"} strokeWidth={z === 0 ? 1/_ez : 0.5/_ez} />); ls.push(<text key={`el${z}`} x={TW + 3} y={sy + 3} fontSize={6/_ez} fill={z < 0 ? "#A67C52" : "#94A3B8"}>{label}</text>); }
+              for (let z = MIN_Z; z <= 図の上; z += MAJOR) { const sy = GL_Y - z; if (sy < _dy0 || sy > _dy1) continue; const label = z < 0 ? `B${Math.round(-z / MAJOR)}` : `${Math.round(z / MAJOR)}F`; ls.push(<line key={`eh${z}`} x1={_dx0} y1={sy} x2={_dx1} y2={sy} stroke={z === 0 ? "rgba(0,0,0,0.08)" : z < 0 ? "rgba(139,92,40,0.08)" : "rgba(0,0,0,0.05)"} strokeWidth={z === 0 ? 1/_ez : 0.5/_ez} />); ls.push(<text key={`el${z}`} x={TW + 3} y={sy + 3} fontSize={6/_ez} fill={z < 0 ? "#A67C52" : "#94A3B8"}>{label}</text>); }
               if (GL_Y >= _dy0 && GL_Y <= _dy1) ls.push(<line key="gl" x1={_dx0} y1={GL_Y} x2={_dx1} y2={GL_Y} stroke="#8B6914" strokeWidth={2 / _ez} />);
               ls.push(<text key="glt" x={TW + 3} y={GL_Y + 3} fontSize={6 / _ez} fontWeight={700} fill="#8B6914">GL</text>);
               hSections.forEach(hs => {
@@ -22772,7 +22960,7 @@ window.App = function App() {
               _上.push(...ls.slice(_建物の後));
               return <>
                 <svg style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, pointerEvents: "none" }}>{_下}</svg>
-                <BldCanvasLayer name="elev" items={_bldCanvasItems} draw={_secCanvasDraw('elev', elevZoom || 1)} drawSig={String(elevZoom || 1)}
+                <BldCanvasLayer name="elev" items={_bldCanvasItems} draw={_secCanvasDraw('elev', elevZoom || 1)} drawSig={(elevZoom || 1) + '|' + GL_Y}
                   getVisible={_elevVisible} getScrollEl={_elevScrollEl} W={ELEV_W + 30} H={ELEV_H} zoom={elevZoom || 1} />
                 <svg style={{ position: "absolute", inset: 0, width: ELEV_W + 30, height: ELEV_H, pointerEvents: "none" }}>{_上}</svg>
               </>;
@@ -22926,7 +23114,7 @@ window.App = function App() {
       <FloatWin id="side" title={`側面図 (Y-Z) x${sideZoom.toFixed(1)}`} winState={winState} setWinState={setWinState} bringFront={bringFront} overflow="hidden"
         onClose={() => setWinState(pr => ({ ...pr, side: { ...pr.side, hidden: true } }))}
         headerExtra={<>
-          <button onClick={() => { setBldEditMode(m => !m); setSelectedBld(null); setBldDraw(null); setPolyPoints([]); setPolyMousePos(null); }}
+          <button onClick={() => { _建屋の編集を切り替える(); setBldDraw(null); setPolyPoints([]); setPolyMousePos(null); }}
             style={{ padding: "1px 6px", border: "none", borderRadius: 3, cursor: "pointer", fontSize: 8, fontWeight: 600,
               background: bldEditMode ? "#2563EB" : "rgba(255,255,255,0.15)", color: "#FFF" }}>
             {bldEditMode ? BC_WORDS.モード.建屋ON : BC_WORDS.モード.建屋}
@@ -23047,7 +23235,7 @@ window.App = function App() {
               const _dx0 = Math.max(0, _dw.x0), _dx1 = Math.min(SIDE_W, _dw.x1);
               const _dy0 = Math.max(0, _dw.y0), _dy1 = Math.min(SIDE_H, _dw.y1);
               for (let y = Math.floor(_dx0 / MAJOR) * MAJOR; y <= Math.min(TH, _dx1); y += MAJOR) { if (y < 0) continue; ls.push(<line key={`sv${y}`} x1={y} y1={_dy0} x2={y} y2={_dy1} stroke="rgba(0,0,0,0.05)" strokeWidth={0.5/_sz} />); }
-              for (let z = MIN_Z; z <= MAX_Z; z += MAJOR) { const sy = GL_Y - z; if (sy < _dy0 || sy > _dy1) continue; const label = z < 0 ? `B${Math.round(-z / MAJOR)}` : `${Math.round(z / MAJOR)}F`; ls.push(<line key={`sh${z}`} x1={_dx0} y1={sy} x2={_dx1} y2={sy} stroke={z === 0 ? "rgba(0,0,0,0.08)" : z < 0 ? "rgba(139,92,40,0.08)" : "rgba(0,0,0,0.05)"} strokeWidth={z === 0 ? 1/_sz : 0.5/_sz} />); ls.push(<text key={`sl${z}`} x={SIDE_W + 3} y={sy + 3} fontSize={6/_sz} fill={z < 0 ? "#A67C52" : "#94A3B8"}>{label}</text>); }
+              for (let z = MIN_Z; z <= 図の上; z += MAJOR) { const sy = GL_Y - z; if (sy < _dy0 || sy > _dy1) continue; const label = z < 0 ? `B${Math.round(-z / MAJOR)}` : `${Math.round(z / MAJOR)}F`; ls.push(<line key={`sh${z}`} x1={_dx0} y1={sy} x2={_dx1} y2={sy} stroke={z === 0 ? "rgba(0,0,0,0.08)" : z < 0 ? "rgba(139,92,40,0.08)" : "rgba(0,0,0,0.05)"} strokeWidth={z === 0 ? 1/_sz : 0.5/_sz} />); ls.push(<text key={`sl${z}`} x={SIDE_W + 3} y={sy + 3} fontSize={6/_sz} fill={z < 0 ? "#A67C52" : "#94A3B8"}>{label}</text>); }
               if (GL_Y >= _dy0 && GL_Y <= _dy1) ls.push(<line key="sgl" x1={_dx0} y1={GL_Y} x2={_dx1} y2={GL_Y} stroke="#8B6914" strokeWidth={2 / _sz} />);
               hSections.forEach(hs => {
                 const _liveZPx = hSecLiveZRef.current[hs.id] ?? hs.zPx;
@@ -23273,7 +23461,7 @@ window.App = function App() {
               _上.push(...ls.slice(_建物の後));
               return <>
                 <svg style={{ position: "absolute", inset: 0, width: SIDE_W + 30, height: SIDE_H, pointerEvents: "none" }}>{_下}</svg>
-                <BldCanvasLayer name="side" items={_bldCanvasItems} draw={_secCanvasDraw('side', sideZoom || 1)} drawSig={String(sideZoom || 1)}
+                <BldCanvasLayer name="side" items={_bldCanvasItems} draw={_secCanvasDraw('side', sideZoom || 1)} drawSig={(sideZoom || 1) + '|' + GL_Y}
                   getVisible={_sideVisible} getScrollEl={_sideScrollEl} W={SIDE_W + 30} H={SIDE_H} zoom={sideZoom || 1} />
                 <svg style={{ position: "absolute", inset: 0, width: SIDE_W + 30, height: SIDE_H, pointerEvents: "none" }}>{_上}</svg>
               </>;
@@ -27202,8 +27390,8 @@ window.App = function App() {
         // 左右の余白は断面の長さに比例させる（最低は実寸ではなく僅かな値に留める）。
         const SPD = Math.max(secLen * 0.1, 2);
         const SEC_W = secLen + SPD * 2;
-        const SEC_H = MAX_Z - MIN_Z + 80;
-        const secGLY = 30 + MAX_Z;
+        const SEC_H = 図の上 - MIN_Z + 80;   // 縦の広さは中の物に合わせて伸びる（App の頭の 図の上）
+        const secGLY = 30 + 図の上;
         const tsX = (a) => SPD + a, tsY = (z) => secGLY - z;
 
         // 建物: 矩形内のみフィルタして投影（OBBの場合はplant座標系でフィルタ）
@@ -27285,9 +27473,9 @@ window.App = function App() {
         const baseDynMaxZ = (_allZ.length > 0 ? Math.max(..._allZ) : MAJOR * 2) + MAJOR;
         const dynMinZ = allZBld.length > 0 ? Math.min(0, Math.min(...allZBld) - MAJOR * 0.5) : MIN_Z;
         // dynSecGLY は MAX_Z を基準に固定 → ドラッグ中も他アイコンの座標が一切変わらない
-        const dynSecGLY = 30 + MAX_Z;
-        const dynMaxZ = MAX_Z;
-        const dynSecH = Math.max(150, MAX_Z - dynMinZ + 60);
+        const dynSecGLY = 30 + 図の上;   // 縦の広さは中の物に合わせて伸びる（App の頭の 図の上・伸ばすだけ）
+        const dynMaxZ = 図の上;
+        const dynSecH = Math.max(150, 図の上 - dynMinZ + 60);
         const dynTsX = (a) => SPD + a;
         const dynTsY = (z) => dynSecGLY - z;
         const dynSEC_W = SEC_W;   // 横幅は断面の長さ＋比例した余白（固定下限を持たない）
@@ -28074,7 +28262,7 @@ window.App = function App() {
                   background: secMode ? "#DC2626" : "rgba(255,255,255,0.15)", color: "#FFF" }}>
                 {secMode ? "✂ ON" : "✂ 矢視追加"}
               </button>
-              <button onClick={() => { setBldEditMode(m => !m); setSelectedBld(null); setBldDraw(null); if (secMode) { setSecMode(false); setSecDrawing(null); } }}
+              <button onClick={() => { _建屋の編集を切り替える(); setBldDraw(null); if (secMode) { setSecMode(false); setSecDrawing(null); } }}
                 style={{ padding: "1px 6px", border: "none", borderRadius: 3, cursor: "pointer", fontSize: 8, fontWeight: 600,
                   background: bldEditMode ? "#2563EB" : "rgba(255,255,255,0.15)", color: "#FFF" }}>
                 {bldEditMode ? BC_WORDS.モード.建屋ON : BC_WORDS.モード.建屋}

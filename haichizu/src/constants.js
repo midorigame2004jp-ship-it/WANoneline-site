@@ -59,9 +59,18 @@ const MC = _FIELD_CELLS.MC, MR = _FIELD_CELLS.MR, TW = MC * MAJOR, TH = MR * MAJ
 const VIEW_PAD = 600; // 平面図・断面図・側面図の回転用余白（px）
 const CAB_W = 900, CAB_H = 700;
 const DEF_AZ = -0.21, DEF_EL = 0.26;
-const ELEV_W = TW, MIN_Z = -4 * MAJOR, ELEV_H = MAX_Z - MIN_Z + 60;
-const GL_Y = 30 + MAX_Z; // 断面図上の地面Y座標
-const SIDE_W = TH, SIDE_H = ELEV_H; // 側面図: 横=Y軸, 縦=Z軸
+const ELEV_W = TW, MIN_Z = -4 * MAJOR;
+// 【断面図・側面図・矢視図の縦の広さは中の一番高い物に合わせて伸びる・2026-12-06】
+//   ユーザー報告「（作った箱が）断面図とかにはなさそう」。縦の広さが MAX_Z（28.8m）で決まっていて、それより上は図の外で切れていた。
+//   地面の位置 GL_Y と図の高さ ELEV_H／SIDE_H は、App が _setViewTopZ（図の上・グリッドpx）で伸ばす。
+//   const にしないのは、控えて使い回している処理（useCallback 等）も呼ばれた時点の値を読めるようにするため（描くたびの値にすると古い値が残る）。
+let ELEV_H = MAX_Z - MIN_Z + 60;
+let GL_Y = 30 + MAX_Z; // 断面図上の地面Y座標
+const SIDE_W = TH; let SIDE_H = ELEV_H; // 側面図: 横=Y軸, 縦=Z軸
+function _setViewTopZ(zTop) {
+  const z = Math.max(MAX_Z, +zTop || 0);
+  ELEV_H = z - MIN_Z + 60; GL_Y = 30 + z; SIDE_H = ELEV_H;
+}
 const initNodes = [
   { id: "g1", kind: "symbol", label: "G1", shape: "gen", color: "#B45309", dPos: { x: 45, y: 30 } },
   { id: "g2", kind: "symbol", label: "G2", shape: "gen", color: "#B45309", dPos: { x: 160, y: 30 } },

@@ -638,7 +638,7 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
       }
       const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - g.ax) * vx + (y - g.ay) * vy) / L2)) : 0;
       const ex = x - (g.ax + vx * t), ey = y - (g.ay + vy * t), d2 = ex * ex + ey * ey, lim = g.hw + 余白px;
-      if (d2 <= lim * lim && d2 < 最d) { 最d = d2; 最 = { z: g.za + (g.zb - g.za) * t, d: Math.sqrt(d2), hw: g.hw, 種: g.種 }; }
+      if (d2 <= lim * lim && d2 < 最d) { 最d = d2; const L = Math.sqrt(L2) || 1; 最 = { z: g.za + (g.zb - g.za) * t, d: Math.sqrt(d2), hw: g.hw, 種: g.種, ux: vx / L, uy: vy / L }; }
     }
     return 最;
   };
@@ -679,6 +679,72 @@ function terrainConformRoads(terrain, worldW, worldH, net, opt) {
       if (w > 重[i] + 1e-6 || (Math.abs(w - 重[i]) <= 1e-6 && d < 距[i])) { 重[i] = w; 高[i] = g.za + (g.zb - g.za) * t; 距[i] = d; }
     }
   }
+  // 【塗る面の形でも合わせる・2026-12-06 ユーザー指摘「沈んでいる道は相変わらず描写されていないか？道路の縁も一緒に改善しないとダメだろ」】
+  //   中心線の幅（幅員の区分）だけで合わせると、縁の線から作った実際の幅の塗り（道路の面・道路の縁の帯）の端が合わせた範囲の外に出て、
+  //   塗りが地面に沈んだり浮いたりした（実測・犬飼: 塗りの点の 約7% が地面より 1m 以上沈む・最大 17.7m。崖のような暗い面が出る）。
+  //   塗る面そのもの（o.面ら＝[{輪ら, 高さ(x,y)→m|null}]・形は gsiPaintRings）の中と、その外 半升目 は重み 1、その外 余白 はなめらかに戻す。
+  //   高さは面ごとの引き方（null なら触らない＝橋の区間など）。中は行ごとに輪の辺との交点で偶奇に塗る（穴は抜ける）
+  let 面で = 0; const 重c = new Float32Array(cols * rows), 高c = new Float32Array(cols * rows), 距c = new Float32Array(cols * rows).fill(Infinity);
+  if (Array.isArray(o.面ら) && o.面ら.length) {
+    // 内r: 縁の外 半升目までを道路の高さにする（o.縁の外の升目 で変えられる）。
+    //   1.5 升目（縁の点の4つの格子点を全部そろえる幅）も試したが、道路のすぐ脇から立ち上がる斜面を 7.5m 削って
+    //   15〜20m の壁ができ、地面を 10m 以上変えた点が 564（半升目では 137）になった。縁の見た目は半升目と同じだった（実測・犬飼）。
+    //   半升目で縁がギザギザにならないのは、縁の外の格子点の高さを「いちばん近い縁の点の高さ」にしているため（下）
+    const cell = Math.max(cw, ch), 内r = (Number.isFinite(o.縁の外の升目) ? o.縁の外の升目 : 0.5) * cell, 外r = Math.max(内r + cell, 余白);
+    // z を渡せばその高さ、渡さなければ f.高さ(x, y)。f.下げるだけ＝その面は地面を削るだけ（盛らない）。
+    //   橋の面に使う: 橋の下の谷は触らず、橋台のまわりで橋の床より高い地面だけを床の高さまで削る（床の端が斜面に埋まらないように）
+    //   削るだけの面は別の控え（重c・高c・距c）に入れ、通常の合わせの後で「その高さより高い所だけ削る」をかける
+    //   （同じ控えに入れると、削るだけの面が格子点を取って、通常の道路の高さに合わせる処理がその点に届かなかった・実測: 橋の端のそばで地面が 10m 下がった）
+    const 置く = (i, x, y, w, d, f, zz) => {
+      const c = !!f.下げるだけ, W = c ? 重c : 重, D = c ? 距c : 距;
+      if (!(w > W[i] + 1e-6 || (Math.abs(w - W[i]) <= 1e-6 && d < D[i]))) return;
+      const z = zz != null ? zz : f.高さ(x, y); if (!Number.isFinite(z)) return;
+      W[i] = w; (c ? 高c : 高)[i] = z; D[i] = d; 面で++;
+    };
+    for (const f of o.面ら) {
+      const RS = f && f.輪ら; if (!RS || !RS.length || typeof f.高さ !== 'function') continue;
+      let xa = Infinity, xb = -Infinity, ya = Infinity, yb = -Infinity;
+      for (const R of RS) for (const q of R) { if (q.x < xa) xa = q.x; if (q.x > xb) xb = q.x; if (q.y < ya) ya = q.y; if (q.y > yb) yb = q.y; }
+      if (!Number.isFinite(xa)) continue;
+      // 中（偶奇）
+      const ra = Math.max(0, Math.ceil(ya / ch)), rb = Math.min(rows - 1, Math.floor(yb / ch));
+      for (let r = ra; r <= rb; r++) {
+        const y = r * ch, xs = [];
+        for (const R of RS) for (let k = 0, n = R.length; k < n; k++) { const p = R[k], q = R[(k + 1) % n];
+          if ((p.y <= y) !== (q.y <= y)) xs.push(p.x + (y - p.y) * (q.x - p.x) / (q.y - p.y)); }
+        if (xs.length < 2) continue;
+        xs.sort((a, b) => a - b);
+        for (let k = 0; k + 1 < xs.length; k += 2) {
+          const c0 = Math.max(0, Math.ceil(xs[k] / cw)), c1 = Math.min(cols - 1, Math.floor(xs[k + 1] / cw));
+          for (let c = c0; c <= c1; c++) 置く(r * cols + c, c * cw, y, 1, 0, f);
+        }
+      }
+      // 縁の外（辺を短く刻んで近くの升目だけ見る）。高さは**いちばん近い縁の点の高さ**（刻んだ両端の高さを直線で結ぶ）。
+      //   格子点の場所で中心線から引くと、高さの違う2本の道路に挟まれた所（二股の間の土地を囲む道路の縁など）で、
+      //   格子点ごとに近い中心線が入れ替わって高さが上下し、塗りの縁がギザギザになった（実測・犬飼の二股: 17m と 30m が交互）
+      for (const R of RS) for (let k = 0, n = R.length; k < n; k++) {
+        const p = R[k], q = R[(k + 1) % n], L = Math.hypot(q.x - p.x, q.y - p.y), m = Math.max(1, Math.ceil(L / (2 * cell)));
+        let zb0 = f.高さ(p.x, p.y);
+        for (let s = 0; s < m; s++) {
+          const ax = p.x + (q.x - p.x) * s / m, ay = p.y + (q.y - p.y) * s / m, bx = p.x + (q.x - p.x) * (s + 1) / m, by = p.y + (q.y - p.y) * (s + 1) / m;
+          const za = zb0, zb = f.高さ(bx, by); zb0 = zb;
+          if (!Number.isFinite(za) && !Number.isFinite(zb)) continue;
+          const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
+          const c0 = Math.max(0, Math.floor((Math.min(ax, bx) - 外r) / cw)), c1 = Math.min(cols - 1, Math.ceil((Math.max(ax, bx) + 外r) / cw));
+          const r0 = Math.max(0, Math.floor((Math.min(ay, by) - 外r) / ch)), r1 = Math.min(rows - 1, Math.ceil((Math.max(ay, by) + 外r) / ch));
+          for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+            const x = c * cw, y = r * ch;
+            const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / L2)) : 0;
+            const ex = x - (ax + vx * t), ey = y - (ay + vy * t), d = Math.sqrt(ex * ex + ey * ey);
+            if (d >= 外r) continue;
+            let w = d <= 内r ? 1 : 1 - (d - 内r) / (外r - 内r); w = w * w * (3 - 2 * w);
+            const zz = !Number.isFinite(za) ? zb : (!Number.isFinite(zb) ? za : za + (zb - za) * t);
+            置く(r * cols + c, x, y, w, d, f, zz);
+          }
+        }
+      }
+    }
+  }
   // 【橋・トンネルのほうが近い裾は触らない・2026-12-05】橋の手前で終わる道路の1つ前の辺も、端を丸く広げるので
   //   橋の横（谷の上）まで裾が届いていた（実測: 橋の端から 2マス先まで谷の地面を持ち上げた）。
   //   裾（道路の面の外）は、いちばん近い道路が橋・トンネルなら触らない。道路の面の上（重み1）は触る（橋の下をくぐる道路は合わせる）。
@@ -703,16 +769,19 @@ function terrainConformRoads(terrain, worldW, worldH, net, opt) {
   }
   let 変えた = 0, 最大 = 0, 最大の所 = null, 橋の裾 = 0; const 段 = [0, 0, 0]; const 新 = elevations.slice(); const 写した = new Uint8Array(rows);
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const i = r * cols + c; if (!(重[i] > 0)) continue;
-    if (距橋 && 重[i] < 1 - 1e-6 && 距橋[i] < 距[i]) { 橋の裾++; continue; }
+    const i = r * cols + c; if (!(重[i] > 0) && !(重c[i] > 0)) continue;
     const v = elevations[r] && elevations[r][c]; if (!Number.isFinite(v)) continue;
-    const nv = v + 重[i] * (高[i] - v); if (Math.abs(nv - v) < 1e-3) continue;
+    let nv = v;
+    if (重[i] > 0) { if (距橋 && 重[i] < 1 - 1e-6 && 距橋[i] < 距[i]) 橋の裾++; else nv = v + 重[i] * (高[i] - v); }
+    // 橋の面: 床より高い所だけ削る（橋の下の谷は盛らない）
+    if (重c[i] > 0 && nv > 高c[i]) nv = nv + 重c[i] * (高c[i] - nv);
+    if (Math.abs(nv - v) < 1e-3) continue;
     if (!写した[r]) { 新[r] = (elevations[r] && elevations[r].slice) ? elevations[r].slice() : Array.from(elevations[r] || []); 写した[r] = 1; }
     新[r][c] = nv; 変えた++; const dz = Math.abs(nv - v);
     if (dz > 2) 段[0]++; if (dz > 5) 段[1]++; if (dz > 10) 段[2]++;
     if (dz > 最大) { 最大 = dz; 最大の所 = { x: +(c * cw).toFixed(1), y: +(r * ch).toFixed(1), 元: +v.toFixed(2), 後: +nv.toFixed(2) }; }
   }
-  return Object.assign({}, terrain, { elevations: 新, 道路で均した: { 点: 変えた, 最大m: +最大.toFixed(2), 最大の所, 橋の裾で触らなかった: 橋の裾, '2m超': 段[0], '5m超': 段[1], '10m超': 段[2] } });
+  return Object.assign({}, terrain, { elevations: 新, 道路で均した: { 点: 変えた, 最大m: +最大.toFixed(2), 最大の所, 橋の裾で触らなかった: 橋の裾, 塗りの形: Array.isArray(o.面ら) && o.面ら.length > 0, 面で置いた: 面で, '2m超': 段[0], '5m超': 段[1], '10m超': 段[2] } });
 }
 function terrainPalette(id) {
   const n = Number(id);

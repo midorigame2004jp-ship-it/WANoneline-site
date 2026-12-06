@@ -1331,7 +1331,9 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
             const c = 画面へ(寄せ印.lat, 寄せ印.lng);
             const 角 = 寄せ印.corners ? 寄せ印.corners.map(q => 画面へ(q.lat, q.lng)) : null;
             return (<g data-gsi="focus-mark" key={'fm' + 寄せ印.seq}>
-              {角 && <polygon data-gsi="focus-box" points={角.map(q => q.x + ',' + q.y).join(' ')}
+              {/* 【建物の外形の点線の枠は出さない・2026-12-06 ユーザー指示「国土地理院のオレンジの点線いらない」】
+                  寄せた所の丸（下）は残す。旗 window.__GSI_FOCUS_BOX = true で従来（点線の枠を出す） */}
+              {角 && typeof window !== 'undefined' && window.__GSI_FOCUS_BOX === true && <polygon data-gsi="focus-box" points={角.map(q => q.x + ',' + q.y).join(' ')}
                 fill="rgba(239,68,68,0.10)" stroke="#ef4444" strokeWidth={2.5} strokeDasharray="7 4" />}
               <circle cx={c.x} cy={c.y} r={9} fill="none" stroke="#ef4444" strokeWidth={2.5}>
                 <animate attributeName="r" from="9" to="34" dur="1.1s" repeatCount="3" />
