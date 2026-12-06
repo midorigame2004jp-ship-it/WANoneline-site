@@ -1118,6 +1118,18 @@ const SETTING_DEFS = [
   //   0（陰影なし）だと地面が白い板のようになり、建物や道路が透けて見える原因になった（ユーザー実機）。
   { id: 'terrainShade', label: '陰影の強さ', 既定: 5, min: 0, max: 10, step: 1,
     note: '0＝陰影なし。上げるほど傾きの明暗がはっきりする（すぐ効く）' },
+  // 【山の向こうの建物・2026-12-06 ユーザー要望「陰影の強さ0の時に山が透けるようなエフェクトになっているが透ける透けないを選べないのか。
+  //   取込286は手前の山があるので透けない状況も見たいはずだが」】建物は地面とは別の層に描くので、山の向こうでも描かれていた（透けて見える）。
+  //   「山で隠す」は、3次元図の建物を描く層に地面の奥行きを先に書き、手前の地面に隠れる部分を描かない（solidsGL.js の solidsGLDepthBegin）。
+  //   GPU で描いているとき（ふつうのパソコン）に効く。
+  // 【建物だけでなく道路・水面・鉄道も・2026-12-06 ユーザー指摘「建物が透けて見えるからって建物だけ設定できるようにするなよ。
+  //   地面の盛り上がりがあるのに建物だけ透かさないようにして何の意味があるんだよほかの道路とかも透けるようにするなよ。
+  //   トンネルのように中身を通るものは透けないと何も見えないだろ」】地面に塗る物（道路・水面・鉄道）も同じ設定で山に隠す
+  //   （src/terrainGL.js の groundPaintGLDraw）。トンネルの破線は山の中を通るので透かしたまま。
+  //   地面に埋まった建屋は、地面の上に出た所だけ見える（ユーザー「地面の中と外をまたがるようにあるなら地面の外の範囲だけは見えるようにしろ」）。
+  { id: 'cabHillHide', label: '山に隠れる物（3次元図）', 既定: 0, min: 0, max: 1, step: 1,
+    選: [{ v: 0, label: '透かす（従来）' }, { v: 1, label: '山で隠す' }],
+    note: '「山で隠す」は、手前の地面（山・崖）に隠れる建物・道路・水面・鉄道と、建物の名前を描かない。トンネルの破線は地面の中を通るので透けて見える。地面に埋まった建屋は地面の上に出た所だけ見える。GPU で描いているときに効く（すぐ効く）' },
   // 等高線（2026-11-23 ユーザー要望）。色や陰影は相対的で絶対値が読めないが、
   //   等高線なら「線と線の間が 50cm」と数で分かる。0＝描かない。
   // 【開くたびに「描かない」から始める・2026-11-29 ユーザー指示「初めて地面を作るにした時に等高線が現れてしまう。こちらもデフォルトは等高線なしにしろ」】
@@ -1210,7 +1222,8 @@ const IMP_COLOR_KINDS = [
   { key: '無壁舎', label: '無壁舎（屋根だけの建物）' },
   { key: 'タンク', label: 'タンク' },
   { key: '崩れ',   label: '形が崩れたタンク（円と見なせない）' },
-  // 【その他・2026-12-02 ユーザー指示「その他（実データの建物）も設ける」】種類を持たない建物（高さ付きの実データ〔Zenodo〕など）。
+  // 【その他・2026-12-02 ユーザー指示「その他（実データの建物）も設ける」】種類を持たない建物（地理院の建物の種類に当たらない物）。
+  //   ★2026-12-06 ユーザー指示「Zenodo は役立たずだったので窓から何から全部消して」で Zenodo の取り込みは消した。
   //   従来は取り込みの通し番号で色を振っていた（BLD_COLORS）。既定はその中の1色
   { key: 'その他', label: 'その他（実データの建物など）' },
 ];
@@ -1535,6 +1548,8 @@ window.App = function App() {
   // 【道路・水面の塗りも WebGL（型抜き）で描く・2026-11-30】canvas は地面と別にする（合成を今までと同じ「地面の上に 0.7 で重ねる」にするため）
   const groundPaintGLCanvasRef = useRef(null);
   const groundPaintGLRef = useRef(null);
+  // 山で隠すときの塗りの被せ・地面（口ごと。塗る面・地面が変わったときだけ作る）・2026-12-06
+  const groundPaintHideRef = useRef({});
   const groundDrapeRef = useRef(null);      // 起伏に乗せた塗る面（道路・水面）の控え。地面・塗る面・細かさが変わったときだけ作り直す
   const groundDrapeFineRef = useRef(null);  // 同じ控えの「止まっているときの細かい地形」用（粗い方と行き来しても作り直さない・2026-11-30）
   const cabMovingNowRef = useRef(false);    // 3次元図をいま動かしているか（_useCabMoving が控える。止まっているときだけ細かい地形を描く）
@@ -1721,6 +1736,50 @@ window.App = function App() {
     if (!_図の形.ブロック.has(k)) return b;
     const e = ブロックの箱[k]; if (!e || !Number.isFinite(e.x0)) return b;
     return Object.assign({}, b, { pxMinX: e.x0, pxMaxX: e.x1, pxMinY: e.y0, pxMaxY: e.y1, zBottom: e.z0, zTop: e.z1, _立体の形: true });
+  };
+  // ════ 2Dの図の面の取っ手・2026-12-06 ════
+  //   ユーザー裁定「（立体から作った建屋は取っ手を出さない、は）ダメだろ。手段が何であろうとユーザーからしたら同じ図だろ」。
+  //   その棟の立体の面のうち、**この図の向きに垂直な面**（図では線に写る）に取っ手を出す。つまむと面の押し引きの口
+  //   （_面を押し引きする＝3次元図の押し引きと同じ）を呼ぶ。平面図＝側面（法線が水平）／断面図＝法線が x-z 面の中／側面図＝y-z 面の中。
+  //   使う棟: 断面・頂点を直に動かせない棟（押し出し）と、立体が記録の四角どおりでない棟。直に動かせる四角どおりの棟は従来の取っ手。
+  //   掃引の立体で記録を直せない面（回す・沿わせる・らせん）は出さない（押し引きの道が無い＝3次元図でも動かない）。
+  //   旗 window.__VIEW_FACE_HANDLES = false で出さない（従来）
+  const _面の取っ手を使うか = (blk, bid, bi) => !(typeof window !== 'undefined' && window.__VIEW_FACE_HANDLES === false) && !!blk
+    && (!(typeof canEditPointsDirectly === 'function' ? canEditPointsDirectly(blk) : !blk.sweep) || _図の形.ブロック.has(bid + '|' + bi));
+  const _面の取っ手 = (bid, bi, 向き, 太さ) => {
+    const bld = (buildings || []).find(b => b.id === bid);
+    const blk = bld && bld.blocks && bld.blocks[bi];
+    if (!_面の取っ手を使うか(blk, bid, bi)) return [];
+    const 直 = typeof canEditPointsDirectly === 'function' ? canEditPointsDirectly(blk) : !blk.sweep;
+    const _zk = _bldZPx(1);
+    const 写す = 向き === 'plan' ? (v => [v.x, v.y]) : 向き === 'elev' ? (v => [v.x, GL_Y - v.z * _zk]) : (v => [v.y, GL_Y - v.z * _zk]);
+    const 奥 = 向き === 'plan' ? 'nz' : 向き === 'elev' ? 'ny' : 'nx';
+    const out = [];
+    for (const sd of (solids || [])) {
+      if (!sd || sd.buildingId !== bid || (Number.isFinite(sd.blockIdx) ? sd.blockIdx : 0) !== bi) continue;
+      for (const f of (sd.faces || [])) {
+        const n = f.normal || {}; const L = Math.hypot(n.nx || 0, n.ny || 0, n.nz || 0); if (!(L > 1e-9)) continue;
+        if (Math.abs((n[奥] || 0) / L) > 0.02) continue;
+        const 記録で = _記録で押し引きする面か(blk, f);
+        if (!記録で && (!直 || typeof pushPullFace !== 'function')) continue;
+        // 図の上での外向き（単位）。断面図・側面図の縦は上が +z（図の y は下向き）
+        let dx = 向き === 'side' ? n.ny : n.nx, dy = 向き === 'plan' ? n.ny : -n.nz;
+        const dl = Math.hypot(dx, dy); if (!(dl > 1e-6)) continue; dx /= dl; dy /= dl;
+        const ps = (f.vertices || []).map(写す); if (ps.length < 2) continue;
+        const tx = -dy, ty = dx; let lo = Infinity, hi = -Infinity, c = 0;
+        for (const q of ps) { const t = q[0] * tx + q[1] * ty; if (t < lo) lo = t; if (t > hi) hi = t; c += q[0] * dx + q[1] * dy; }
+        c /= ps.length;
+        if (!(hi - lo > 0.5)) continue;
+        const x1 = tx * lo + dx * c, y1 = ty * lo + dy * c, x2 = tx * hi + dx * c, y2 = ty * hi + dy * c;
+        out.push(<line key={'fh' + 向き + f.id} data-bld-face-handle={f.id} x1={x1} y1={y1} x2={x2} y2={y2}
+          stroke="#3B82F6" strokeWidth={太さ} opacity={0.4}
+          style={{ cursor: Math.abs(dx) > Math.abs(dy) ? 'ew-resize' : 'ns-resize', pointerEvents: 'auto' }}
+          onMouseDown={ev => { ev.stopPropagation(); ev.preventDefault();
+            setBldAction({ type: 'faceMove', bid, bi, view: 向き, dir: [dx, dy], faceId: f.id,
+              startMouse: { x: ev.clientX, y: ev.clientY }, 元の立体: sd, 元の棟: blk, 最後: 0 }); }} />);
+      }
+    }
+    return out;
   };
   const 棟の大きさ = useMemo(() => {
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0)
@@ -1936,6 +1995,11 @@ window.App = function App() {
       const _印 = gsiTunnelRouteMarks(groundAreas, _bldZMpp());
       if (_印.length) 塗る物 = 塗る物.concat(_印);
     }
+    // 【鉄道の白い破線・2026-12-06】鉄道の帯の上に重ねる（地図の鉄道の記号）。描く列にだけ足す
+    if (typeof gsiRailDashMarks === 'function') {
+      const _白 = gsiRailDashMarks(塗る物, _bldZMpp());
+      if (_白.length) 塗る物 = 塗る物.concat(_白);
+    }
     if ((typeof window !== 'undefined' && window.__GROUND_KIND_FILTER === false) || typeof gsiGroundAreasForDisplay !== 'function') return 塗る物;
     return gsiGroundAreasForDisplay(塗る物, _地面の塗りを隠す);
   }, [groundAreas, _地面の塗りを隠す]);
@@ -2053,6 +2117,17 @@ window.App = function App() {
     clearTimeout(bldTimerRef.current);
   }, []);
 
+  // 【押している間は区切らない・2026-12-06】変化が 0.2秒止まったら1段にする作りなので、ドラッグ中に描き直しが重いと
+  //   1回のドラッグが2段以上に分かれていた（実測: 取っ手で 4m 伸ばして Ctrl+Z すると 2.4m 戻った所で止まる）。
+  //   左ボタンを押している間は時間で区切らず、離したとき（下の onUp）に1段にする。旗 window.__UNDO_DRAG_ONE_STEP = false で従来
+  const 押下中Ref = useRef(false);
+  useEffect(() => {
+    const 押 = (e) => { if (e.button === 0) 押下中Ref.current = true; };
+    const 離 = () => { 押下中Ref.current = false; };
+    window.addEventListener('mousedown', 押, true); window.addEventListener('mouseup', 離, true); window.addEventListener('blur', 離);
+    return () => { window.removeEventListener('mousedown', 押, true); window.removeEventListener('mouseup', 離, true); window.removeEventListener('blur', 離); };
+  }, []);
+  const _時間で区切る = () => { if (押下中Ref.current && !(typeof window !== 'undefined' && window.__UNDO_DRAG_ONE_STEP === false)) return; bldCommitSnap(); };
   useEffect(() => {
     const prev = bldPrevRef.current;
     bldPrevRef.current = { bld: buildings, bodies, areas: groundAreas, planes };
@@ -2075,10 +2150,10 @@ window.App = function App() {
       bldMouseUpRef.current = onUp;
       window.addEventListener('mouseup', onUp, { once: true });
       clearTimeout(bldTimerRef.current);
-      bldTimerRef.current = setTimeout(() => bldCommitSnap(), 200);
+      bldTimerRef.current = setTimeout(_時間で区切る, 200);
     } else {
       clearTimeout(bldTimerRef.current);
-      bldTimerRef.current = setTimeout(() => bldCommitSnap(), 200);
+      bldTimerRef.current = setTimeout(_時間で区切る, 200);
     }
     bldRedoRef.current = [];
   }, [buildings, bodies, groundAreas, planes, bldCommitSnap]);
@@ -2586,6 +2661,8 @@ window.App = function App() {
           // 【島（穴）・2026-11-28】道路の中の島・池の中の島は 穴 で運ぶ（描くときに抜く）
           const _穴 = Array.isArray(it.穴) ? it.穴.filter(Q => Array.isArray(Q) && Q.length >= 3) : [];
           新面.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別, layer: it.layer, ftCode: it.ftCode, 輪: it.輪, ...(_穴.length ? { 穴: _穴 } : {}), color: it.color || "#9CA3AF",
+            // 中に入る中心線の種類（縁の線から作った面・交差点の角）。道路の高さを引くとき、橋を含まない面は橋の辺を使わない（2026-12-06）
+            ...(it.含む橋 != null ? { 含む橋: !!it.含む橋, 含む通常: !!it.含む通常 } : {}), ...(Number.isFinite(it.橋の割合) ? { 橋の割合: it.橋の割合 } : {}),
             _src: Object.assign({ 由来: "gsi-bvmap", key: it.key, 種別: it.種別 }, it.srcAdd || {}) });
           continue;
         }
@@ -2602,7 +2679,7 @@ window.App = function App() {
         if (既.has(it.key)) { 重複++; continue; }
         既.add(it.key);
         新面.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別, layer: it.layer, ftCode: it.ftCode,
-          中心線: it.中心線, 幅m: it.幅m || 2, color: it.color || "#9CA3AF",
+          中心線: it.中心線, 幅m: it.幅m || 2, color: it.color || "#9CA3AF", ...(it.橋 ? { 橋: true } : {}),
           // 【左右の半幅（道路の縁の線から実測）・2026-11-27】中心線の各点ぶん。無ければ 幅m の一定幅
           ...(Array.isArray(it.幅左m) && Array.isArray(it.幅右m) ? { 幅左m: it.幅左m, 幅右m: it.幅右m } : {}),
           _src: Object.assign({ 由来: "gsi-bvmap", key: it.key, ftCode: it.ftCode, 種別: it.種別 }, it.srcAdd || {}) });
@@ -2626,7 +2703,7 @@ window.App = function App() {
       // 【自己交差した輪は足さない・2026-11-24 Codex監査の条件】
       //   面は穴を持てない（SPEC §3.7）。自己交差すると blockToSolid が符号付き面積で向きを決めるので
       //   壁の法線が一部内向きになり、上面の塗りも乱れる。検査の式は csgCore の csgPolyContour に
-      //   既にあるので二重に書かず、ここで呼ぶ（Zenodo の取り込みも同時に守れる）。
+      //   既にあるので二重に書かず、ここで呼ぶ。
       if (typeof csgPolyContour === 'function') {
         // ★ csgPolyContour は **[x, y] の配列**を受ける（{x,y} を渡すと必ず null ＝全部捨てる）
         const _c = csgPolyContour(pts.map(q => [q.x, q.y]));
@@ -2728,7 +2805,7 @@ window.App = function App() {
       }
       const 点 = (shape && typeof blockShapePoints === "function") ? blockShapePoints(shape) : pts;
       c++;
-      // 【実データの高さがあれば使う・2026-11-23】Zenodo の建物データは Height（m）を持つ。
+      // 【高さがあれば使う・2026-11-23】取り込み元が高さ（m）を渡せばそれを使う。
       //   国土地理院のベクトルタイルには高さが無いので、そちらは仮の値のまま。
       //   どちらから来たかは _src.由来 に残す（取り込み元ごとに分岐を増やさない）。
       const 高 = (typeof it.height === "number" && it.height > 0) ? it.height : NEW_BLD_H_M;
@@ -2743,7 +2820,7 @@ window.App = function App() {
       const 高底 = _GL.乗せた ? _GL.z : 0;
       const blk = {
         points: 点, zBottom: 高底, zTop: 高底 + 高,
-        _src: { 由来: it.由来 || (it.ftCode != null ? "gsi-bvmap" : "zenodo"), key: it.key,
+        _src: { 由来: it.由来 || (it.ftCode != null ? "gsi-bvmap" : "取込"), key: it.key,
                 // 乗せた標高（m）と高さ。後から地面を作り直したとき「手で直していないか」を見分ける
                 GL: _GL.乗せた ? 高底 : null, 高さm: 高,
                 ftCode: it.ftCode, 種別: it.種別, 高さ未確定: !(typeof it.height === "number" && it.height > 0),
@@ -2767,7 +2844,7 @@ window.App = function App() {
       // 【色は取り込み元（レイヤの表）が決める・2026-11-24】
       //   ここに `if (種別 === "道路")` を書かない。gsiTiles.js の GSI_IMPORT_LAYERS が it.color を渡す。
       // 【種類ごとに選んだ色で取り込む・2026-12-02】選んでいなければ既定＝従来と同じ色（IMP_COLOR_DEFAULT）。
-      //   地理院の建物でないもの（Zenodo の実データ等）は従来どおり（取り込み元の色・通し番号の色）
+      //   地理院の建物の種類でないものは「その他」の色
       const _色の種類 = impColorKindOf(it.種別, _いびつ);
       const _選んだ色 = (_色の種類 && !(typeof window !== 'undefined' && window.__IMPORT_COLOR_PICK === false))
         ? (impColorsRef.current || IMP_COLOR_DEFAULT)[_色の種類] : null;
@@ -4768,8 +4845,49 @@ window.App = function App() {
       }) };
     }));
   };
+  // ════ 面の押し引きの口は1つ・2026-12-06 ════
+  //   ユーザー裁定「手段が何であろうとユーザーからしたら同じ図だろ」。3次元図の矢印・設定窓・平面図／断面図／側面図の取っ手が
+  //   **同じこれ**を呼ぶ（入口ごとに形の変え方を書かない）。押し始めた立体と棟から、距離 d（m・外向きが正）だけ押し引きした形にする。
+  //   - 押し出しの棟（twistBlockPushPull が扱える面）… 記録（断面・押し出しの長さ・置く位置）を直す。立体は記録から作り直される
+  //     （従来は立体の面を押す pushPullFace が掃引の立体を扱わず、3次元図の押し引きも効いていなかった）
+  //   - それ以外 … 従来どおり立体の面を押して、建屋の記録へ書き戻す
+  //   旗 window.__PP_TWIST_RECORD = false で従来（押し出しの棟も立体の面を押す＝効かない）
+  const _記録で押し引きする面か = (棟, 面) => !(typeof window !== 'undefined' && window.__PP_TWIST_RECORD === false)
+    && typeof canPushPullBlockFace === 'function' && typeof twistBlockPushPull === 'function' && canPushPullBlockFace(棟, 面);
+  const _棟を置き換える = (bid, bi, 新棟) => setBuildings(prev => prev.map(b => (b.id !== bid || !b.blocks || b.blocks[bi] === 新棟) ? b
+    : Object.assign({}, b, { blocks: b.blocks.map((blk, i) => i === bi ? 新棟 : blk) })));
+  const _面を押し引きする = (元, 元の棟, faceId, d) => {
+    if (!元) return;
+    const bi = Number.isFinite(元.blockIdx) ? 元.blockIdx : 0;
+    const 面 = (元.faces || []).find(f => f.id === faceId);
+    if (元の棟 && 面 && _記録で押し引きする面か(元の棟, 面)) {
+      const 新棟 = Math.abs(d) < 1e-9 ? 元の棟 : (twistBlockPushPull(元の棟, 面, d) || 元の棟);
+      _棟を置き換える(元.buildingId, bi, 新棟);
+      // 立体もその場で作り直す（プレス/プルの窓・矢印のドラッグの間は自動の作り直し SOLID_SYNC が止まるため。
+      //   作り方は自動の作り直しと同じ blockSolidsOf＝記録から作る1つの道）。
+      //   止まっていないとき（2Dの図の取っ手）は自動に任せる（ここで先に書くと、取り消しの控えに変えた後の立体が入る）
+      const 止まっている = !!ppDragRef.current || !!(ppSessRef.current && ppSessRef.current.種 === 'bld');
+      const bld0 = 止まっている ? (buildingsRef.current || []).find(b => b.id === 元.buildingId) : null;
+      if (bld0 && bld0.blocks && typeof blockSolidsOf === 'function') {
+        const bld1 = Object.assign({}, bld0, { blocks: bld0.blocks.map((x, i) => i === bi ? 新棟 : x) });
+        const 新ら = blockSolidsOf(bld1, 新棟, bi) || [];
+        const 同じ棟 = (x) => x && x.buildingId === 元.buildingId && (Number.isFinite(x.blockIdx) ? x.blockIdx : 0) === bi;
+        const 出 = []; let 入れた = false;
+        for (const x of (solidsRef.current || [])) { if (同じ棟(x)) { if (!入れた) { 出.push(...新ら); 入れた = true; } } else 出.push(x); }
+        if (!入れた) 出.push(...新ら);
+        if (新ら.length) setSolidsDirect(出);
+      }
+      return;
+    }
+    const 新 = (Math.abs(d) < 1e-9 || typeof pushPullFace !== 'function') ? 元 : pushPullFace(元, faceId, d);
+    setSolidsDirect(solidsRef.current.map(x => x.id === 元.id ? 新 : x));
+    if (新 === 元) { if (元の棟) _棟を置き換える(元.buildingId, bi, 元の棟); return; }
+    _押し引きを建屋へ書き戻す(元, 新);
+  };
   // 建屋の面：押し始めた形から距離 d だけ押し引きした形にする（d=0 は押し始めた形そのもの＝キャンセルもこれ）
   const _プレスプルの形を当てる = (s, d) => {
+    const _面0 = ((s.元の立体 && s.元の立体.faces) || []).find(f => f.id === s.faceId);
+    if (s.元の棟 && _面0 && _記録で押し引きする面か(s.元の棟, _面0)) { _面を押し引きする(s.元の立体, s.元の棟, s.faceId, d); return; }
     const 元 = s.元の立体;
     const 新 = (Math.abs(d) < 1e-9 || typeof pushPullFace !== 'function') ? 元 : pushPullFace(元, s.faceId, d);
     setSolidsDirect(solidsRef.current.map(x => x.id === s.solidId ? 新 : x));
@@ -8358,6 +8476,9 @@ window.App = function App() {
     // 保存・読み直し（作った形が記録に運ばれるかを検査から見る）
     // 1棟の色を変える（建屋エディタで色を変えたのと同じ入口）／元に戻す。取り込んだ建物の色の検査が使う・2026-12-02
     window.__setBuildingColorForCheck = (bid, color) => onUpdateBuilding(bid, { color });
+    // 検査用（製品は読まない）: 建屋の高さ（下端・上端 m）を変える。地面にまたがる建屋の見え方（山で隠す）を測るのに使う・2026-12-06
+    window.__setBuildingZForCheck = (bid, zBottom, zTop) => setBuildings(prev => prev.map(b => b.id === bid
+      ? Object.assign({}, b, { blocks: (b.blocks || []).map(bl => Object.assign({}, bl, { zBottom, zTop })) }) : b));
     window.__bldUndoForCheck = () => bldUndo();
     window.__exportBuildingsForCheck = () =>
       bcExportBuildings(buildingsRef.current || [], bodiesRef.current || [], planesRef.current || [], 隠すRef.current);
@@ -9763,7 +9884,8 @@ window.App = function App() {
     const mpp = _mppの今;
     const A = groundAreas || [];
     const _線 = (a, pts) => ({ pts, 半幅: Math.max(0.5, (a.幅m || 4) / 2) / mpp, 橋: !!a.橋, トンネル: !!a.トンネル });
-    let 線 = A.filter(a => a && Array.isArray(a.芯線) && a.芯線.length >= 2).map(a => _線(a, a.芯線));
+    // 鉄道の芯線（layer 'railway'・2026-12-06）は入れない（鉄道は別の網＝railNet。踏切や立体交差で道路と高さを混ぜない）
+    let 線 = A.filter(a => a && Array.isArray(a.芯線) && a.芯線.length >= 2 && a.layer !== 'railway').map(a => _線(a, a.芯線));
     let 代わり = false;
     if (!線.length) {
       線 = A.filter(a => a && a.layer === 'road' && Array.isArray(a.中心線) && a.中心線.length >= 2
@@ -9779,12 +9901,33 @@ window.App = function App() {
       橋: 線.filter(l => l.橋).length, トンネル: 線.filter(l => l.トンネル).length, ms: net.ms, 勾配の上限: _G, 代わり, まとめ: net.まとめ };
     return net;
   }, [terrain, groundAreas, _道路の高さ, _mppの今]);
+  // 【鉄道の網・2026-12-06 ユーザー指示「鉄道もやれ」】鉄道の芯線（取り込みで控えた layer 'railway'）を道路と同じ作り（roadSurfaceBuild）で網にし、
+  //   鉄道の塗りの高さを決める（橋は両端を直線で結んで谷の上を渡り、トンネルは入口どうしを結んだ高さで破線を描く）。
+  //   道路の網とは分ける（踏切で同じ点になっても高さを混ぜない・道路の塗りが鉄道の橋の高さを拾わない）。地面は合わせない（道路だけ）。
+  //   旗 window.__RAIL_PROFILE = false で作らない（鉄道の塗りは地面をなぞる）
+  const railNet = useMemo(() => {
+    if (!terrain || !_道路の高さ || typeof roadSurfaceBuild !== 'function') return null;
+    if (typeof window !== 'undefined' && window.__RAIL_PROFILE === false) return null;
+    const mpp = _mppの今;
+    const 線 = (groundAreas || []).filter(a => a && a.layer === 'railway' && Array.isArray(a.芯線) && a.芯線.length >= 2)
+      .map(a => ({ pts: a.芯線, 半幅: Math.max(0.5, (a.幅m || 3) / 2) / mpp, 橋: !!a.橋, トンネル: !!a.トンネル }));
+    if (!線.length) return null;
+    // 鉄道の勾配は道路より緩い（上限 window.__RAIL_GRADE_MAX・既定 0.05＝5%）
+    const _G = (typeof window !== 'undefined' && Number.isFinite(window.__RAIL_GRADE_MAX) && window.__RAIL_GRADE_MAX > 0) ? window.__RAIL_GRADE_MAX : 0.05;
+    let net = null;
+    try { net = roadSurfaceBuild(線, terrain, TW, TH, { mpp, 勾配: _G }); } catch (e) { console.warn('[鉄道の高さ] 作れなかった', e); return null; }
+    if (typeof window !== 'undefined' && net) window.__railNetInfo = { 線: 線.length, 点: net.点の数, 辺: net.辺.length, 橋: 線.filter(l => l.橋).length, トンネル: 線.filter(l => l.トンネル).length, ms: net.ms, 勾配の上限: _G };
+    return net;
+  }, [terrain, groundAreas, _道路の高さ, _mppの今]);
+  if (typeof window !== 'undefined') window.__railZAt = (x, y, 余白m, 種の条件) => {
+    if (!railNet) return null; return railNet.引く(x, y, (余白m == null ? 1 : 余白m) / (railNet.mpp || 0.1), 種の条件);
+  };
   // 道路の網（観測・製品は読まない）: いちばん近い道路の高さ（m・海抜）と種類（0 通常・1 橋・2 トンネル）
   if (typeof window !== 'undefined') window.__terrainBaseForCheck = () => (terrainDraw ? terrainDraw.baseElev || 0 : 0);
   // 元の地面（道路に合わせる前）の標高（m・海抜）。観測用・製品は読まない
   if (typeof window !== 'undefined') window.__terrainRawZAt = (x, y) => (terrain && typeof terrainRawZ === 'function' ? terrainRawZ(terrain, TW, TH, x, y) : null);
-  if (typeof window !== 'undefined') window.__roadZAt = (x, y, 余白m) => {
-    if (!roadNet) return null; const r = roadNet.引く(x, y, (余白m == null ? 1 : 余白m) / (roadNet.mpp || 0.1)); return r;
+  if (typeof window !== 'undefined') window.__roadZAt = (x, y, 余白m, 種の条件) => {
+    if (!roadNet) return null; const r = roadNet.引く(x, y, (余白m == null ? 1 : 余白m) / (roadNet.mpp || 0.1), 種の条件); return r;
   };
   const terrainDraw = useMemo(() => {
     const d = _makeTerrainDraw(terrain, uiSettings);
@@ -9934,10 +10077,8 @@ window.App = function App() {
       // 立体エディタ（CSGボディ）。建物エディタと同じく既定は最小化
       bodyEditor: { x: Math.round(W * 0.2), y: y0 + Math.round(H * 0.15), w: 420, h: Math.min(620, Math.round(H * 0.7)), z: 21, minimized: true },
       // 国土地理院の窓（2026-11-22）。既定は最小化＝建物・立体エディタと同じ
-      // Zenodo の建物データ（高さ付き）・2026-11-23。
       // 【窓を足したら必ずここにも足す】winState に無い id を FloatWin へ渡すと
       //   「Cannot read properties of undefined (reading 'hidden')」で**画面全体が落ちる**。
-      zenodo: { x: Math.round(W * 0.30), y: y0 + Math.round(H * 0.18), w: Math.min(560, Math.round(W * 0.4)), h: Math.min(340, Math.round(H * 0.4)), z: 23, minimized: true },
       gsi: { x: Math.round(W * 0.25), y: y0 + Math.round(H * 0.12), w: Math.min(720, Math.round(W * 0.5)), h: Math.min(560, Math.round(H * 0.7)), z: 22, minimized: true },
     };
   });
@@ -10461,6 +10602,17 @@ window.App = function App() {
   useEffect(() => {
     if (!bldAction) return;
     const onMove = (e) => {
+      // 2Dの図の面の取っ手（_面の取っ手）。図の上の外向きへ動かした量（m・0.1m 刻み）だけ、面の押し引きの口で押し引きする
+      if (bldAction.type === 'faceMove') {
+        const zoom = bldAction.view === 'elev' ? elevZoom : bldAction.view === 'side' ? sideZoom : planZoom;
+        const ux = (e.clientX - bldAction.startMouse.x) / zoom, uy = (e.clientY - bldAction.startMouse.y) / zoom;
+        const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+        const dM = +(Math.round((ux * bldAction.dir[0] + uy * bldAction.dir[1]) * mpp / 0.1) * 0.1).toFixed(4);
+        if (dM === bldAction.最後) return;
+        bldAction.最後 = dM;
+        _面を押し引きする(bldAction.元の立体, bldAction.元の棟, bldAction.faceId, dM);
+        return;
+      }
       if (bldAction.type === 'resize') {
         const zoom = bldAction.view === 'elev' ? elevZoom : bldAction.view === 'side' ? sideZoom : planZoom;
         let delta;
@@ -11099,6 +11251,12 @@ window.App = function App() {
   useEffect(() => {
     if (!ppDrag) return;
     let _lastNewSolid = null; // onMove内の最新solidをクロージャで保持（stateより確実）
+    // 押し始めの棟（押し出しの棟は記録を直す・面の押し引きの口 _面を押し引きする と同じ判定）
+    const _棟0 = (() => { const st = ppDrag.startSolid; if (!st) return null;
+      const b = (buildingsRef.current || []).find(x => x.id === st.buildingId);
+      return (b && b.blocks && b.blocks[Number.isFinite(st.blockIdx) ? st.blockIdx : 0]) || null; })();
+    const _面0 = ppDrag.startSolid && (ppDrag.startSolid.faces || []).find(f => f.id === ppDrag.faceId);
+    const _記録で = !!(_棟0 && _面0 && _記録で押し引きする面か(_棟0, _面0));
     const onMove = (e) => {
       // 縦横同じ倍率で図の座標へ直す（別々の倍率だと横だけ効きが変わる）
       const _a = _cabClientToView(e.clientX, e.clientY);
@@ -11117,6 +11275,7 @@ window.App = function App() {
       //   距離を書く口へ渡すだけ。0.1m 刻み（押し出しの矢印と同じ）。確定は OK のとき
       if (ppDrag.窓) { プレスプルの距離を書く(+(Math.round((ppDrag.d0 + _depthM) / 0.1) * 0.1).toFixed(4)); return; }
       if (ppDrag.csg) { _lastNewSolid = _depthM; setCsgPush({ ...ppDrag.csg, depthM: _depthM }); return; }
+      if (_記録で) { _面を押し引きする(ppDrag.startSolid, _棟0, ppDrag.faceId, Math.round(_depthM / 0.1) * 0.1); return; }
       const _newSolid = pushPullFace(ppDrag.startSolid, ppDrag.faceId, _depthM);
       // 診断: window.__PP_TRACE = true のときだけ、押し出しの内訳を出す
       if (typeof window !== 'undefined' && window.__PP_TRACE) {
@@ -12130,9 +12289,9 @@ window.App = function App() {
       //   旗 window.__GROUND_DRAPE_CACHE = false で従来（毎コマ作り直す）
       const _旗 = (k) => (typeof window !== 'undefined' && window[k] === false);
       const _鍵 = [_div, terrainExag, _terrainMToPx(), _mpp, _形で切る ? JSON.stringify(_形で切る) : '',
-        _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY')].join('|');
+        _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY'), _旗('__ROAD_PAINT_SKIP_TUNNEL'), _旗('__ROAD_PAINT_CUT_PORTAL'), _旗('__ROAD_PAINT_BRIDGE_KIND')].join('|');
       let 乗 = _乗の箱.current;
-      if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreasShown || 乗.鍵 !== _鍵 || 乗.n !== roadNet) {
+      if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreasShown || 乗.鍵 !== _鍵 || 乗.n !== roadNet || 乗.rn !== railNet) {
         const _乗t0 = performance.now();
         const _刻む閉 = (R) => (typeof terrainResample === 'function') ? terrainResample(R.concat([R[0]]), terrainDraw, TW, TH, _div).slice(0, -1) : R;
         const _高さ = (R) => R.map(q => ({ x: q.x, y: q.y, z: (typeof terrainZAt === 'function') ? terrainZAt(terrainDraw, TW, TH, q.x, q.y, terrainExag, _terrainMToPx(), _div) : 0 }));
@@ -12146,11 +12305,77 @@ window.App = function App() {
         // 余白 8m: 縁の線の面の頂点は、交差点の角などで中心線から 半幅＋2〜10m 離れる（実測）
         const _道路の余白 = roadNet ? 8 / (roadNet.mpp || 0.1) : 0;
         let _道路で乗せた = 0, _道路の外 = 0;
-        const _道路のz = roadNet ? (x, y) => { const r = roadNet.引く(x, y, _道路の余白);
+        // 【地上の道路はトンネルの高さを拾わない・2026-12-06 ユーザー指摘「上にある道路を上からつぶすような描写になっている。
+        //   どうろはトンネルの影響を受けてはならない」】いちばん近い辺を種で絞らずに引いていたので、トンネルの真上や入口の近くを
+        //   通る地上の道路の点が、トンネルの区間（種 2・山の中の高さ）から高さを取って地面の下へ沈んでいた。
+        //   地上の道路の塗りにトンネルの区間は無い（トンネルは塗らず破線で描く＝__GSI_ROAD_TUNNEL_SKIP）ので、種 2 は候補から外す。
+        //   旗 window.__ROAD_PAINT_SKIP_TUNNEL === false で従来（種で絞らない）
+        const _トンネル以外 = !(typeof window !== 'undefined' && window.__ROAD_PAINT_SKIP_TUNNEL === false) ? ((k) => k !== 2) : undefined;
+        //   あわせて、トンネルの入口で終わる手前の道路の辺は、入口より先（トンネルの上を通る道路の点）には使わない（端の先を切る）。
+        //   切らないと、入口のすぐ脇を通る道路の点が入口の高さ（山の下）を拾って小さくとがっていた（実測・犬飼の2本のトンネル）。
+        //   旗 window.__ROAD_PAINT_CUT_PORTAL === false で切らない
+        const _入口の先を切る = !!_トンネル以外 && !(typeof window !== 'undefined' && window.__ROAD_PAINT_CUT_PORTAL === false);
+        let _トンネルを避けた = 0, _道路の差 = { 差: -1 }, _入口の先 = 0, _入口の差 = { 差: -1 }, _橋の下 = 0, _橋の差 = { 差: -1 }, _橋の下の内訳 = {}, _今の面 = null; const _道路の観測 = typeof window !== 'undefined' && window.__ROAD_DRAPE_TRACE === true;
+        // 【面ごとに使う辺の種類・2026-12-06 ユーザー指摘「赤い丸のところも改善しろ」（橋の近くで道路の塗りが橋の高さへ持ち上がって縦の段差）】
+        //   いちばん近い辺を種類を見ずに引いていたので、橋の下を通る道路・橋のたもとの道路の縁の点が、すぐ上の橋（種 1）の高さを拾っていた
+        //   （実測・犬飼: 107点・最大 26m。道路の縁の線 64・道路の帯 15・縁の線から作った面 28）。
+        //   塗りの面が自分の種類を知っていれば、その種類の辺だけから引ける: 帯は自分の線の種類（橋の印）、縁の線から作った面・交差点の角は
+        //   中に入る／集まる中心線の種類（gsiTiles.js の _gsi線の種）。橋を含まない面は通常の辺だけ・橋だけの面は橋の辺だけ・両方なら従来どおり。
+        //   絞った種類の辺が余白の中に無いときは従来どおり（橋もトンネル以外も候補）に戻す。
+        //   旗 window.__ROAD_PAINT_BRIDGE_KIND === false で従来（どの面も橋の辺を候補にする）
+        const _橋で絞る = !!_トンネル以外 && !(typeof window !== 'undefined' && window.__ROAD_PAINT_BRIDGE_KIND === false);
+        const _面の辺の種 = (a) => {
+          if (!_橋で絞る) return 'any';
+          if (a.ftCode != null) return a.橋 ? 'bridge' : 'normal';
+          if (a.含む橋 === true && a.含む通常 !== true) return 'bridge';
+          if (a.含む通常 === true && a.含む橋 !== true) return 'normal';
+          // 両方を含む面（橋とその先の道路が1つの面／橋の下を別の道路がくぐる）は、面の中に入る長さの多い方。
+          //   主でない種類へ続く端の先（橋のたもと）では、その種類の辺が見つからず従来どおり近い辺に戻る（_道路のz作る）
+          if (a.含む橋 === true && a.含む通常 === true && Number.isFinite(a.橋の割合)) return a.橋の割合 >= 0.5 ? 'bridge' : 'normal';
+          return 'any';
+        };
+        const _条件 = { any: _トンネル以外, normal: (k) => k === 0, bridge: (k) => k === 1 };
+        let _橋の下_後 = 0, _橋の差_後 = { 差: -1 };
+        // 網＝道路の網（roadNet）か鉄道の網（railNet・2026-12-06）。数える＝観測（道路の輪の高さのときだけ）
+        const _道路のz作る = (種, 余白, 数える, 網 = roadNet) => (x, y) => {
+          let r = 網.引く(x, y, 余白, _条件[種], _入口の先を切る);
+          if (!r && 種 !== 'any') r = 網.引く(x, y, 余白, _トンネル以外, _入口の先を切る);
+          if (!数える) return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y);
           if (r) _道路で乗せた++; else _道路の外++;
-          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
-        const _乗せる閉道 = _道路のz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _道路のz, _許容) : _乗せる閉;
-        const _道路の層 = (a) => !!_道路のz && (a.layer === 'road' || a.layer === 'roadedge') && !a.地面に乗せる;
+          // 観測（製品は読まない）: 絞らなかったらトンネルの高さを拾っていた点の数。2回引くので旗のときだけ
+          if (_道路の観測) { const r0 = roadNet.引く(x, y, _道路の余白), r1 = roadNet.引く(x, y, _道路の余白, (k) => k !== 2, true);
+            const r2 = roadNet.引く(x, y, _道路の余白, (k) => k !== 2, false);
+            if (r1 !== r2 && (!r1 || !r2 || Math.abs(r1.z - r2.z) > 0.05)) { _入口の先 = (_入口の先 || 0) + 1;
+              const zz1 = r1 ? r1.z : (_zAt(x, y) / ((terrainExag || 1) * (_terrainMToPx() || 1)) + (terrainDraw.baseElev || 0)), 差2 = Math.abs(zz1 - (r2 ? r2.z : zz1));
+              if (!(差2 <= _入口の差.差)) _入口の差 = { 差: +差2.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), 入口: r2 ? +r2.z.toFixed(1) : null, 直した後: +zz1.toFixed(1) }; }
+            const rn = roadNet.引く(x, y, _道路の余白, (k) => k === 0, true);
+            // 直す前（種類を見ずに引く）: 橋でない面の点が橋の高さを拾い、近くの通常の道路と 3m 超違う点
+            if (r0 && r0.種 === 1 && 種 !== 'bridge') {
+              if (rn && Math.abs(rn.z - r0.z) > 3) { _橋の下 = (_橋の下 || 0) + 1; const 差3 = Math.abs(rn.z - r0.z);
+                const _種別 = !_今の面 ? '不明' : ((_今の面.layer || '') + '|' + (_今の面.ftCode == null ? '面・角' : (_今の面.橋 ? '橋の帯' : '通常の帯')) + '|' + 種);
+                const _内 = _橋の下の内訳[_種別] || (_橋の下の内訳[_種別] = { 点: 0, 最大: 0, x: 0, y: 0 }); _内.点++;
+                if (差3 > _内.最大) { _内.最大 = +差3.toFixed(1); _内.x = +x.toFixed(1); _内.y = +y.toFixed(1); }
+                if (!(差3 <= _橋の差.差)) _橋の差 = { 差: +差3.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), 橋: +r0.z.toFixed(1), 通常: +rn.z.toFixed(1) }; } }
+            // 直した後（面の種類で絞った結果）: 橋でない面の点が、それでも橋の高さを拾っている点
+            if (r && r.種 === 1 && 種 !== 'bridge' && rn && Math.abs(rn.z - r.z) > 3) { _橋の下_後++; const 差4 = Math.abs(rn.z - r.z);
+              if (!(差4 <= _橋の差_後.差)) _橋の差_後 = { 差: +差4.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), 種, 面: _今の面 ? ((_今の面.layer || '') + '|' + (_今の面.種別 || '')) : null }; }
+            if (r0 && r0.種 === 2) { _トンネルを避けた++; const z1 = r1 ? r1.z : NaN, 差 = Math.abs(z1 - r0.z);
+              if (!(差 <= _道路の差.差)) _道路の差 = { 差: +差.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), トンネル: +r0.z.toFixed(1), 地上: r1 ? +r1.z.toFixed(1) : null }; } }
+          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); };
+        // 塗りの輪に使う高さ（種類ごと）と、山で隠すときの被せ（面の下の升目）の高さ。被せは中心線から少し遠く（余白＋15m）まで道路の高さを使う。
+        //   升目の頂点は面の縁より外にも出るので、余白で地面の高さに切り替わると、盛り土の道路の縁の升目が地面へ下がり、
+        //   画面で面の向こう側の縁が被せからはみ出して塗れない（実測: 道路の向こう側の縁に白い欠けが点々と出た）
+        const _道路のzら = roadNet ? { any: _道路のz作る('any', _道路の余白, true), normal: _道路のz作る('normal', _道路の余白, true), bridge: _道路のz作る('bridge', _道路の余白, true) } : null;
+        const _被せの余白 = roadNet ? _道路の余白 + 15 / (roadNet.mpp || 0.1) : 0;
+        const _道路のz被せら = roadNet ? { any: _道路のz作る('any', _被せの余白), normal: _道路のz作る('normal', _被せの余白), bridge: _道路のz作る('bridge', _被せの余白) } : null;
+        const _乗せる閉道ら = _道路のzら ? Object.fromEntries(Object.keys(_道路のzら).map(k => [k, (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _道路のzら[k], _許容)])) : null;
+        // 【鉄道の塗り・2026-12-06】鉄道の帯・白い破線は鉄道の網の高さ（種類の絞り方は道路と同じ＝橋の帯は橋の辺・ほかは通常の辺）
+        const _鉄道の余白 = railNet ? 8 / (railNet.mpp || 0.1) : 0;
+        const _鉄道のzら = railNet ? { any: _道路のz作る('any', _鉄道の余白, false, railNet), normal: _道路のz作る('normal', _鉄道の余白, false, railNet), bridge: _道路のz作る('bridge', _鉄道の余白, false, railNet) } : null;
+        const _鉄道のz被せら = railNet ? { any: _道路のz作る('any', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), normal: _道路のz作る('normal', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), bridge: _道路のz作る('bridge', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet) } : null;
+        const _乗せる閉鉄道ら = _鉄道のzら ? Object.fromEntries(Object.keys(_鉄道のzら).map(k => [k, (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _鉄道のzら[k], _許容)])) : null;
+        const _鉄道の層 = (a) => !!_鉄道のzら && a.layer === 'railway' && !a.地面に乗せる;
+        const _道路の層 = (a) => !!_道路のzら && (a.layer === 'road' || a.layer === 'roadedge') && !a.地面に乗せる;
         // 【トンネルの破線はトンネルの中の高さ・2026-12-05 ユーザー指摘】道路の網のトンネルの区間（種 2）だけから高さを引く
         //   （上を通る別の道路の高さを拾わないように種で絞る）。塗りは地面に隠されない層なので山越しに透けて見える。
         //   旗 window.__TUNNEL_MARK_AT_DEPTH === false で従来（地面の上に乗せる）
@@ -12158,6 +12383,11 @@ window.App = function App() {
         const _トンネルのz = _トンネルの深さ ? (x, y) => { const r = roadNet.引く(x, y, _道路の余白, (k) => k === 2);
           return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
         const _乗せる閉トンネル = _トンネルのz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _トンネルのz, _許容) : _乗せる閉;
+        // 鉄道のトンネルの破線は鉄道の網のトンネルの区間の高さ（2026-12-06）
+        const _鉄道トンネルの深さ = !!railNet && !(typeof window !== 'undefined' && window.__TUNNEL_MARK_AT_DEPTH === false);
+        const _鉄道トンネルのz = _鉄道トンネルの深さ ? (x, y) => { const r = railNet.引く(x, y, _鉄道の余白, (k) => k === 2);
+          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
+        const _乗せる閉鉄道トンネル = _鉄道トンネルのz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _鉄道トンネルのz, _許容) : _乗せる閉;
         const 面ら = [];
         for (const a of groundAreasShown) {
           if (!a) continue;
@@ -12174,7 +12404,11 @@ window.App = function App() {
           let 輪;
           // 輪3 … 起伏に乗せた輪（x, y, 高さ）
           let 輪3 = null;
-          const _乗 = (a.トンネルの高さ && _トンネルの深さ) ? _乗せる閉トンネル : (_道路の層(a) ? _乗せる閉道 : _乗せる閉);
+          const _鉄 = a.layer === 'railway';
+          const _種 = (_道路の層(a) || _鉄道の層(a)) ? _面の辺の種(a) : null;
+          const _透前 = !!a.トンネルの高さ && (_鉄 ? _鉄道トンネルの深さ : _トンネルの深さ);
+          const _乗 = _透前 ? (_鉄 ? _乗せる閉鉄道トンネル : _乗せる閉トンネル) : (_種 ? (_鉄 ? _乗せる閉鉄道ら[_種] : _乗せる閉道ら[_種]) : _乗せる閉);
+          _今の面 = a;
           if (_輪あり) 輪3 = _乗(a.輪);
           else if (_後で刻む) { const _帯 = gsiBandRing(a.中心線, (a.幅m || 2) / _px, _左, _右); 輪3 = (_帯 && _帯.length >= 3) ? _乗(_帯) : null; }
           else {
@@ -12189,12 +12423,16 @@ window.App = function App() {
           const 輪ら = [輪3];
           let 穴 = 0;
           if (_穴を抜く) for (const Q of a.穴) { if (!Array.isArray(Q) || Q.length < 3) continue; 穴++; 輪ら.push(_乗(Q)); }
-          面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く });
+          // 透かす … トンネルの破線（山の中を通る＝山で隠すにしても透けて見える）。zf … 面の高さの引き方（山で隠すときの被せに使う）
+          const _透 = _透前;
+          面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く, 透かす: _透,
+            zf: _透 ? (_鉄 ? _鉄道トンネルのz : _トンネルのz) : (_種 ? (_鉄 ? _鉄道のz被せら[_種] : _道路のz被せら[_種]) : _zAt) });
         }
-        乗 = { t: terrainDraw, g: groundAreasShown, n: roadNet, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
+        乗 = { t: terrainDraw, g: groundAreasShown, n: roadNet, rn: railNet, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
           点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0), ms: +(performance.now() - _乗t0).toFixed(0) };
         _乗の箱.current = 乗;
-        if (typeof window !== 'undefined') window.__roadDrapeInfo = { 道路の高さで乗せた点: _道路で乗せた, 網の外の点: _道路の外, 網: !!roadNet };   // 観測（製品は読まない）
+        if (typeof window !== 'undefined') window.__roadDrapeInfo = { 道路の高さで乗せた点: _道路で乗せた, 網の外の点: _道路の外, 網: !!roadNet, トンネルの区間に当たった点: _道路の観測 ? _トンネルを避けた : null, いちばん違う点: _道路の観測 ? _道路の差 : null, 入口の先を切った点: _道路の観測 ? _入口の先 : null, 入口でいちばん違う点: _道路の観測 ? _入口の差 : null, 橋に近く通常の道路と3m超違う点: _道路の観測 ? _橋の下 : null, 橋でいちばん違う点: _道路の観測 ? _橋の差 : null, 橋の内訳: _道路の観測 ? _橋の下の内訳 : null,
+          直した後も橋の高さを拾った点: _道路の観測 ? _橋の下_後 : null, 直した後でいちばん違う点: _道路の観測 ? _橋の差_後 : null, 面の種類で絞る: _橋で絞る, 種で絞った: !!_トンネル以外, 入口の先を切る: !!_入口の先を切る };   // 観測（製品は読まない）
       }
       // ══ GPU の型抜きで塗る・2026-11-30 ユーザー報告「うーん、重い」══
       //   canvas 2D は毎コマ全部の点を写して塗り直す（広い範囲で約5万5千点・1コマ約50ms＝回転が重い一番の原因）。
@@ -12222,6 +12460,27 @@ window.App = function App() {
               S.作った時間ms = +(performance.now() - _t0).toFixed(0);
               S.三角形 = B.三角形;
             }
+            // 【山で隠す・2026-12-06 ユーザー指摘「地面の盛り上がりがあるのに建物だけ透かさないようにして何の意味があるんだよ。
+            //   ほかの道路とかも透けるようにするなよ。トンネルのように中身を通るものは透けないと何も見えないだろ」】
+            //   設定「山の向こう（3次元図）」が山で隠すのとき、塗りも手前の地面（山・崖）に隠れる所を描かない（トンネルの破線は透かしたまま）。
+            //   被せ（面の下の地面の升目）と地面（奥行きだけ・面の下は下げた物）は src/terrain.js の terrainPaintHideBuild。描き方は terrainGL.js。
+            //   旗 window.__GROUND_PAINT_HILL_HIDE === false で塗りは従来どおり透かす（陽性対照・建物は山で隠したまま）
+            let _隠す = null, _隠す観測 = null;
+            if (uiSettingValue(uiSettings, 'cabHillHide') === 1 && !_旗('__CAB_HILL_HIDE') && !_旗('__GROUND_PAINT_HILL_HIDE') && PG.奥行きあり
+              && terrainMesh && Array.isArray(terrainMesh.quads) && typeof terrainPaintHideBuild === 'function' && typeof groundPaintGLUploadHide === 'function') {
+              const _壁h = (terrainWalls && _skirtGLOn() && !_旗('__CAB_HILL_WALLS')) ? terrainWalls.壁 : null;
+              const _鍵h = [_版, 乗.作った, terrainMesh.quads.length, terrainMesh.z範囲 ? terrainMesh.z範囲.join(',') : '', _壁h ? terrainWalls.版 : '-', _div, _terrainDiv()].join('|');
+              let Hc = groundPaintHideRef.current[口];
+              if (!Hc || Hc.鍵 !== _鍵h || Hc.t !== terrainDraw || Hc.m !== terrainMesh) {
+                Hc = { 鍵: _鍵h, t: terrainDraw, m: terrainMesh, H: terrainPaintHideBuild(乗.面ら, S.束, terrainDraw, TW, TH, _div, terrainMesh.quads, _壁h, _terrainDiv()) };
+                groundPaintHideRef.current[口] = Hc;
+                if (typeof window !== 'undefined') window.__paintHideBuilds = (window.__paintHideBuilds || 0) + 1;   // 観測（作り直した回数）
+              }
+              if (groundPaintGLUploadHide(PG, 口, Hc.H, _鍵h)) {
+                _隠す = { 下げ: 0.3 * (terrainExag || 1) * (_terrainMToPx() || 1), H: Hc.H };
+                _隠す観測 = { 升目: Hc.H.升目, 被せの三角形: Hc.H.被せ.length / 9, 地面の三角形: Hc.H.地面.length / 9, 下げた点: Hc.H.下げた点, 作った時間ms: Hc.H.ms };
+              }
+            }
             const _c5p = _camNow();
             const _Pp = makeProjector(_c5p[0], _c5p[1], _c5p[2], _c5p[3], _c5p[4]);
             let zN = Infinity, zF = -Infinity;
@@ -12230,14 +12489,25 @@ window.App = function App() {
               for (const X of [箱[0], 箱[3]]) for (const Y of [箱[1], 箱[4]]) for (const Z of [箱[2], 箱[5]]) {
                 const d = _Pp(X, Y, Z * _塗りの高さ倍).depth; if (d < zN) zN = d; if (d > zF) zF = d; }
             }
+            // 山で隠すときは地面（範囲の四隅 × 地面の高さの範囲）も奥行きの範囲に入れる（地面と塗りを同じ奥行きで比べる）
+            if (_隠す) for (const X of [0, TW]) for (const Y of [0, TH]) for (const Z of [_隠す.H.zmin, _隠す.H.zmax]) {
+              const d = _Pp(X, Y, Z * _塗りの高さ倍).depth; if (d < zN) zN = d; if (d > zF) zF = d; }
             if (!Number.isFinite(zN)) { zN = -1; zF = 1; }
             const _padp = Math.max(1, (zF - zN) * 0.1);
             const _Mp = makeProjMatrix(_c5p[0], _c5p[1], _c5p[2], _c5p[3], _c5p[4],
               { cw: b.cw, ch: b.ch, zNear: zN - _padp, zFar: zF + _padp, zMul: _塗りの高さ倍 });
             groundPaintGLDraw(PG, 口, _Mp, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
               { 縁: !_旗('__GROUND_AREA_SEAM_STROKE'),   // 継ぎ目隠しの縁取りは canvas 2D と同じ旗
-                切りなし: typeof window !== 'undefined' && window.__GROUND_PAINT_GL_NO_CLIP === true });   // 検査の陽性対照だけが立てる
-            if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length } : null; };
+                切りなし: typeof window !== 'undefined' && window.__GROUND_PAINT_GL_NO_CLIP === true,   // 検査の陽性対照だけが立てる
+                隠す: _隠す });
+            // 観測（製品は読まない）: 塗りの面の輪の点（間引いて n 個まで）。検査が「山に隠れる点」を調べるのに使う
+            if (typeof window !== 'undefined') window.__groundPaintPtsForCheck = (n) => { const out = []; const F = 乗.面ら; let 全 = 0;
+              for (const f of F) 全 += f.輪ら[0] ? f.輪ら[0].length : 0;
+              const 飛 = Math.max(1, Math.floor(全 / Math.max(1, n || 2000)));
+              let k = 0; F.forEach((f, fi) => { const R = f.輪ら[0]; if (!R) return; for (const q of R) { if ((k++ % 飛) === 0) out.push({ x: q.x, y: q.y, z: q.z, 面: fi, 色: f.色, 透かす: !!f.透かす }); } });
+              return out; };
+            if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length,
+              透かす束: T2.束.filter(k => k.透かす).length, 山で隠した: !!PG.隠した, 隠す: _隠す観測 } : null; };
             _塗りGL描いた = true;
             for (const f of 乗.面ら) 穴数 += f.穴;
             塗数 = 乗.面ら.length;
@@ -12300,7 +12570,7 @@ window.App = function App() {
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
     }
-  }, [terrainMesh, terrainDraw, groundAreasShown, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls, roadNet]);
+  }, [terrainMesh, terrainDraw, groundAreasShown, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls, roadNet, railNet]);
 
   // ── 描き直しの予約（配電盤 canvas の _usePanelCanvasEffect と同じ形）──
   // 【カメラの購読箱の中で呼ぶ・2026-11-23 ユーザー報告「3次元図でスクロールしてもサイズが変わらない」】
@@ -17842,6 +18112,7 @@ window.App = function App() {
       if (q.x < e.x0 || q.x > e.x1 || q.y < e.y0 || q.y > e.y1) continue;
       if (_面が入力を受けるか(e.it.solid) === 'none') continue;
       if (!_ptInPoly(e.p, q.x, q.y)) continue;
+      if (_cabHillActive() && _cabHillHidesHit(e.it, q)) continue;   // 山で隠すとき、山に隠れた面は当たらない（見えない物を押せない）
       return { key: e.it.solid.id + '|' + e.it.face.id, cam: L.camKey };
     }
     return null;
@@ -17876,6 +18147,67 @@ window.App = function App() {
   };
   // 隠れの判定をしてよいか（面の列が新しい／すぐ作る従来の旗）。まだなら作る予約だけして false
   const _cabOccReady = () => { if (!_cabPickLazyOn() || _cabPickListFresh()) return true; _cabOccLater(); return false; };
+  // 【山で隠す・2026-12-06】点 (x, y, 高さ グリッドpx) が手前の地面（山）に隠れるか。点からカメラへ向かう向きに地面の高さをたどる
+  //   （平行投影なのでカメラへの向きはどこでも同じ）。名前の出し分けと当たり判定が呼ぶ（建物の面は GPU の奥行きで隠す）。
+  //   地面は視線に沿って 2m ぶん奥へずらして比べる＝点から 2m より手前の地面だけを見る（GPU の _cabHillOcc の uBias と同じずらし方。
+  //   縦に 2m 下げて比べると、低い角度では GPU とずれた＝屋根の点が 1m 隠れていても見えると判定した・2026-12-06 検査 cab_hill_hide で発覚）
+  const _cabHillHidesPt = (x, y, zpx) => {
+    if (!terrainDraw || typeof terrainZAt !== 'function') return false;
+    const c5 = _camNow(), m1 = _terrainMToPx() || 1, div = _terrainDiv();
+    const cA = Math.cos(c5[0]), sA = Math.sin(c5[0]), cE = Math.cos(c5[1]), sE = Math.sin(c5[1]);
+    const dx = -cE * sA, dy = cE * cA, dz = sE;
+    const H = _cabHillMesh(), zmax = H ? H.zmax : Infinity;
+    const 寄せ = ((typeof window !== 'undefined' && Number.isFinite(window.__CAB_HILL_BIAS_M)) ? window.__CAB_HILL_BIAS_M : 2) * m1;
+    // 刻みは地面の1マスの半分（尾根を飛び越さない）。範囲の端を出る所でも、端のすぐ内側を必ず調べる（端で切れた山の尾根）
+    const 歩 = Math.max(1, Math.min(TW, TH) / Math.max(40, div) / 2);
+    const 端 = (v, d, lo, hi) => d > 1e-9 ? (hi - v) / d : (d < -1e-9 ? (lo - v) / d : Infinity);
+    const t端 = Math.max(0, Math.min(端(x, dx, 0, TW), 端(y, dy, 0, TH)) - 0.5);
+    if (寄せ >= t端) return false;
+    for (let t = 寄せ, 最後 = false; ; t += 歩) {
+      if (t >= t端) { t = t端; 最後 = true; }
+      const px = x + dx * t, py = y + dy * t, pz = zpx + dz * t;
+      if (pz > zmax) return false;
+      const zg = terrainZAt(terrainDraw, TW, TH, px, py, terrainExag, m1, div);
+      if (Number.isFinite(zg) && zg > pz) { if (typeof window !== 'undefined' && window.__CAB_HILL_TRACE) window.__cabHillLastHit = { 始: [x, y, zpx], t, 点: [px, py, pz], 地面: zg, 寄せ, 歩, 向き: [dx, dy, dz] }; return true; }
+      if (最後) return false;
+    }
+  };
+  // 画面の点（3次元図の座標 q）に写っている、面の上の点（グリッド・高さ グリッドpx）。投影は平行なので1次の式を解く
+  const _cabFacePointAt = (it, q) => {
+    const V = it && it.face && it.face.vertices; if (!V || V.length < 3) return null;
+    const _zk = _bldZPx(1);
+    const P = (x, y, z) => proj(x, y, z);
+    const o = P(0, 0, 0), ex = P(1, 0, 0), ey = P(0, 1, 0), ez = P(0, 0, 1);
+    const a = [[ex.x - o.x, ey.x - o.x, ez.x - o.x], [ex.y - o.y, ey.y - o.y, ez.y - o.y]];
+    const v0 = { x: V[0].x, y: V[0].y, z: (V[0].z || 0) * _zk }, v1 = { x: V[1].x, y: V[1].y, z: (V[1].z || 0) * _zk }, v2 = { x: V[2].x, y: V[2].y, z: (V[2].z || 0) * _zk };
+    const ux = v1.x - v0.x, uy = v1.y - v0.y, uz = v1.z - v0.z, wx = v2.x - v0.x, wy = v2.y - v0.y, wz = v2.z - v0.z;
+    const n = [uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx];
+    const M = [a[0], a[1], n], b = [q.x - o.x, q.y - o.y, n[0] * v0.x + n[1] * v0.y + n[2] * v0.z];
+    const det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det(M); if (!(Math.abs(D) > 1e-12)) return null;
+    const col = (k) => M.map((r, i) => r.map((v, j) => j === k ? b[i] : v));
+    return { x: det(col(0)) / D, y: det(col(1)) / D, z: det(col(2)) / D };
+  };
+  const _cabHillHidesHit = (it, q) => { const p = _cabFacePointAt(it, q); return !!p && _cabHillHidesPt(p.x, p.y, p.z); };
+  // 観測（製品は読まない）: 点（グリッド・高さ グリッドpx）が手前の地面に隠れるか（検査が塗りの点を調べるのに使う）
+  if (typeof window !== 'undefined') window.__cabHillHidesPtForCheck = (x, y, zpx) => _cabHillHidesPt(x, y, zpx);
+  // 観測（製品は読まない）: 建物の名前の付け根が山に隠れるか（検査が「山に隠れる建物」を探すのに使う）
+  if (typeof window !== 'undefined') window.__cabHillHiddenBldsForCheck = (詳しく) => {
+    const out = []; for (const g of _cabBldNameGeo()) {
+      if (typeof window !== 'undefined') window.__cabHillLastHit = null;
+      const h = _cabHillHidesPt(g.cx, g.cy, _bldZPx(g.zTop));
+      if (詳しく) out.push({ bid: g.bid, label: g.label, cx: g.cx, cy: g.cy, zTop: _bldZPx(g.zTop), x0: g.x0, x1: g.x1, y0: g.y0, y1: g.y1, 隠れ: h,
+        ...((typeof window !== 'undefined' && window.__CAB_HILL_TRACE) ? { 当たり: window.__cabHillLastHit, 足元の地面: terrainZAt(terrainDraw, TW, TH, g.cx, g.cy, terrainExag, _terrainMToPx() || 1, _terrainDiv()),
+          細かく: (() => { const c5 = _camNow(), cA = Math.cos(c5[0]), sA = Math.sin(c5[0]), cE = Math.cos(c5[1]), sE = Math.sin(c5[1]); let 最 = -Infinity, 最t = 0, z0 = _bldZPx(g.zTop);
+            for (let t = 1; t < 20000; t += 2) { const px = g.cx - cE * sA * t, py = g.cy + cE * cA * t; if (px < 0 || py < 0 || px > TW || py > TH) break;
+              const zg = terrainZAt(terrainDraw, TW, TH, px, py, terrainExag, _terrainMToPx() || 1, _terrainDiv()); const e = zg - (z0 + sE * t); if (e > 最) { 最 = e; 最t = t; } }
+            return { 地面が線より高い最大: +最.toFixed(1), t: 最t }; })() } : {}) });
+      else if (h) out.push(g.bid); }
+    return out; };
+  // 建物の面が実際に山で隠れて描かれているか（GPU の奥行きで描いた最後のコマ）。名前・当たり判定はこれが true のときだけ山で隠す
+  //   （GPU が使えず canvas 2D で描いている間は建物の面が透けたままなので、名前・当たりだけ隠すと食い違う）
+  const cabHillActiveRef = useRef(false);
+  const _cabHillActive = () => cabHillActiveRef.current && _cabHillHideOn();
   const _cabFrontBldAt = (x, y) => {
     const L = _cabPickList(); if (!L || !L.当) return undefined;
     const S = 32;
@@ -17888,6 +18220,7 @@ window.App = function App() {
       const e = L.当[a[n]];
       if (x < e.x0 || x > e.x1 || y < e.y0 || y > e.y1) continue;
       if (!_ptInPoly(e.p, x, y)) continue;
+      if (_cabHillActive() && _cabHillHidesHit(e.it, { x, y })) continue;   // 山に隠れた面は手前の物に数えない
       const sd = e.it.solid; return (sd && (sd.buildingId || sd.id)) || null;
     }
     return null;
@@ -18191,9 +18524,81 @@ window.App = function App() {
     return { 順, m, 段 };
   };
   // 描く（平面があるとき）。平面の頂点はカメラ（破線の細かさは画面の長さで決まる）・形・光り方が変わったときだけ作り直す（小さい）
-  const _cabGLPlanesDraw = (G, mat, cw, ch, dpr, sc, c5, 平面ら) => {
+  // 【山で隠す・2026-12-06】設定「山に隠れる物」（cabHillHide）が 1 か。旗 window.__CAB_HILL_HIDE === false で使わない（陽性対照）
+  const _cabHillHideOn = () => uiSettingValue(uiSettings, 'cabHillHide') === 1 && !!terrainMesh && Array.isArray(terrainMesh.quads)
+    && !(typeof window !== 'undefined' && window.__CAB_HILL_HIDE === false);
+  // 地面の三角形（奥行きだけに使う）。地面の網目（terrainMesh・止まっているときの細かい網目ではない）が変わったときだけ作る
+  //   【建物の真下の地面は建物の足元まで下げる】建物は半透明なので、奥の面（足元の線）が手前の面越しに見える。
+  //   斜面の建物は足元＝真下の地面のいちばん低い所なので、真下のほかの所の地面が足元より高く、奥の足元の線を隠していた（実測・犬飼）。
+  //   奥行きに使う地面だけ、建物の底の形の中の点を足元の高さまで下げる（描く地面は変えない・下げるのは 6m まで）。旗 window.__CAB_HILL_DIG = false で下げない
+  const cabHillMeshRef = useRef(null);
+  const _cabHillMesh = () => {
+    const M0 = cabHillMeshRef.current;
+    const _掘る = !(typeof window !== 'undefined' && window.__CAB_HILL_DIG === false);
+    // 崖（地形の側面）を描いているときは崖も隠す側に入れる（範囲の端の崖の向こうの建物も隠れる・ユーザーの画像の「取込286」はこの形）
+    //   旗 window.__CAB_HILL_WALLS === false で崖を入れない
+    const _壁 = (terrainWalls && typeof _skirtGLOn === 'function' && _skirtGLOn() && !(typeof window !== 'undefined' && window.__CAB_HILL_WALLS === false)) ? terrainWalls.壁 : null;
+    if (M0 && M0.mesh === terrainMesh && M0.壁 === _壁 && M0.立体 === (_掘る ? solidsShown : null)) return M0;
+    const t0 = performance.now();
+    const Q = _壁 ? terrainMesh.quads.concat(_壁) : terrainMesh.quads, pos = new Float32Array(Q.length * 18);
+    let k = 0, zmin = Infinity, zmax = -Infinity;
+    for (const q of Q) {
+      const P = [[q.x0, q.y0, q.z0], [q.x1, q.y1, q.z1], [q.x2, q.y2, q.z2], [q.x0, q.y0, q.z0], [q.x2, q.y2, q.z2], [q.x3, q.y3, q.z3]];
+      for (const v of P) { pos[k++] = v[0]; pos[k++] = v[1]; pos[k++] = v[2]; if (v[2] < zmin) zmin = v[2]; if (v[2] > zmax) zmax = v[2]; }
+    }
+    let 下げた = 0;
+    if (_掘る && Array.isArray(solidsShown) && solidsShown.length) {
+      // 点を升目に入れておき、建物ごとに外接矩形の升目だけ見る
+      const S = 64, 升 = new Map();
+      for (let i = 0; i < pos.length; i += 3) { const key = Math.floor(pos[i] / S) + ',' + Math.floor(pos[i + 1] / S); let a = 升.get(key); if (!a) 升.set(key, a = []); a.push(i); }
+      const _zk = _bldZPx(1);
+      // 下げるのは斜面の分まで（6m）。地面より深く埋まった建物（地面の下に置いた建屋）の上の地面は下げない＝埋まったまま隠れる
+      const 掘る上限 = 6 * (_terrainMToPx() || 1);
+      for (const sd of solidsShown) {
+        if (!sd || !Array.isArray(sd.faces)) continue;
+        const 底 = sd.faces.find(f => f && f.type === 'bottom' && Array.isArray(f.vertices) && f.vertices.length >= 3);
+        if (!底) continue;
+        const V = 底.vertices; let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zb = Infinity;
+        for (const v of V) { if (v.x < x0) x0 = v.x; if (v.x > x1) x1 = v.x; if (v.y < y0) y0 = v.y; if (v.y > y1) y1 = v.y; const z = (v.z || 0) * _zk; if (z < zb) zb = z; }
+        if (!Number.isFinite(zb)) continue;
+        for (let gx = Math.floor(x0 / S); gx <= Math.floor(x1 / S); gx++) for (let gy = Math.floor(y0 / S); gy <= Math.floor(y1 / S); gy++) {
+          const a = 升.get(gx + ',' + gy); if (!a) continue;
+          for (const i of a) { const x = pos[i], y = pos[i + 1];
+            if (x < x0 || x > x1 || y < y0 || y > y1 || pos[i + 2] <= zb || pos[i + 2] - zb > 掘る上限) continue;
+            if (_ptInPoly(V, x, y)) { pos[i + 2] = zb; 下げた++; } }
+        }
+      }
+    }
+    const M = { mesh: terrainMesh, 壁: _壁, 立体: _掘る ? solidsShown : null, pos, zmin: Number.isFinite(zmin) ? zmin : 0, zmax: Number.isFinite(zmax) ? zmax : 0, 版: ((M0 && M0.版) || 0) + 1,
+      下げた, ms: +(performance.now() - t0).toFixed(0) };
+    cabHillMeshRef.current = M;
+    return M;
+  };
+  // 描く関数に渡す { matT, matB, bias, 版 }（使わないときは null）
+  //   奥行きの範囲は、図面の四隅 × 地面の高さの範囲（上に建物の分 400m）から決め、地面と建物の行列で同じにする（そろえないと奥行きを比べられない）。
+  //   地面は 2m ぶん奥へずらす（地面に乗せた建物の足元が地面と同じ奥行きになって欠けないように）
+  const _cabHillOcc = (G, c5, cw, ch, _zk) => {
+    if (!_cabHillHideOn() || typeof solidsGLUploadOccluder !== 'function') return null;
+    const H = _cabHillMesh();
+    if (!solidsGLUploadOccluder(G, H.pos, H.版)) return null;
+    const m1 = _terrainMToPx() || 1;
+    const az = c5[0], el = c5[1], cA = Math.cos(az), sA = Math.sin(az), cE = Math.cos(el), sE = Math.sin(el), hw = TW / 2, hh = TH / 2;
+    const z0 = H.zmin - 50 * m1, z1 = H.zmax + 400 * m1;
+    let dN = Infinity, dF = -Infinity;
+    for (const x of [0, TW]) for (const y of [0, TH]) for (const z of [z0, z1]) {
+      const d = cE * sA * x - cE * cA * y - sE * z - cE * (hw * sA - hh * cA);
+      if (d < dN) dN = d; if (d > dF) dF = d; }
+    const pad = Math.max(10, (dF - dN) * 0.05); dN -= pad; dF += pad;
+    const matT = makeProjMatrix(c5[0], c5[1], c5[2], c5[3], c5[4], { cw, ch, zNear: dN, zFar: dF, zMul: (_mpp || 1) });
+    const matB = makeProjMatrix(c5[0], c5[1], c5[2], c5[3], c5[4], { cw, ch, zNear: dN, zFar: dF, zMul: _zk * (_mpp || 1) });
+    const 寄せm = (typeof window !== 'undefined' && Number.isFinite(window.__CAB_HILL_BIAS_M)) ? window.__CAB_HILL_BIAS_M : 2;
+    const bias = 2 * (寄せm * m1) / ((dF - dN) || 1);
+    if (typeof window !== 'undefined') window.__cabHillInfo = { 三角: H.pos.length / 9, 版: H.版, 下げた点: H.下げた, 作った時間ms: H.ms, 奥行き: [+dN.toFixed(0), +dF.toFixed(0)], 寄せm, 奥行きあり: !!G.奥行きあり };   // 観測（製品は読まない）
+    return { matT, matB, bias, 版: H.版 };
+  };
+  const _cabGLPlanesDraw = (G, mat, cw, ch, dpr, sc, c5, 平面ら, occ) => {
     const S = cabPlanesGLRef.current;
-    if (!S || !S.段 || !S.段.length) return solidsGLDraw(G, mat, cw, ch, dpr, sc);
+    if (!S || !S.段 || !S.段.length) return solidsGLDraw(G, mat, cw, ch, dpr, sc, occ);
     if (!S.gpu || S.gpu.gl !== G.gl) { S.gpu = cpgCreate(G); S.形鍵 = null; }
     const 形鍵 = [c5.join(','), sc, _cabPlanesDrawKey(平面ら), S.版].join('|');
     if (S.形鍵 !== 形鍵) {
@@ -18228,12 +18633,16 @@ window.App = function App() {
         return { fill: { pts: d.vs.map(置), col: fc }, lines };
       });
       const Bp = cpgBuild(pieces);
-      if (!Bp || !cpgUpload(S.gpu, Bp)) return solidsGLDraw(G, mat, cw, ch, dpr, sc);
+      if (!Bp || !cpgUpload(S.gpu, Bp)) return solidsGLDraw(G, mat, cw, ch, dpr, sc, occ);
       S.形鍵 = 形鍵;
     }
-    return cpgDraw(G, S.gpu, S.段.map(d => d.at), mat, cw, ch, dpr, sc);
+    return cpgDraw(G, S.gpu, S.段.map(d => d.at), mat, cw, ch, dpr, sc, occ);
   };
   const _drawSolidsGL = (動いている) => {
+    const _山前 = cabHillActiveRef.current;
+    cabHillActiveRef.current = false;
+    // 山で隠しているかが変わったら、名前の層を描き直す（名前の層は描いた後に山の隠れを知る）
+    const _山の知らせ = () => { if (cabHillActiveRef.current !== _山前) Promise.resolve().then(() => cabOccStore.set({ v: cabOccStore.get().v + 1 })); };
     const cv = solidsGLCanvasRef.current, cab = cabRef.current;
     if (!cv || !cab) return false;
     // 段の色を平均で決める旗（陽性対照）のときは、色がカメラで変わるので canvas 2D に任せる
@@ -18443,21 +18852,28 @@ window.App = function App() {
     const _M = makeProjMatrix(c5[0], c5[1], c5[2], c5[3], c5[4], { cw, ch, zMul: _zk * (_mpp || 1) });
     const sc = Math.min(cw / CAB_W, ch / CAB_H);
     const dpr = window.devicePixelRatio || 1;
+    // 【山で隠す・2026-12-06】設定「山に隠れる物」が「山で隠す」なら、地面の三角形（奥行きだけ）を送り、
+    //   地面と建物の行列を同じ奥行きの範囲で作って渡す（solidsGL.js の solidsGLDepthBegin）
+    const _occ = _cabHillOcc(G, c5, cw, ch, _zk);
+    cabHillActiveRef.current = !!(_occ && G.奥行きあり);
+    _山の知らせ();
     // 【何も変わっていなければ描き直さない・2026-11-30 ユーザー指示「もっと高速化できるなら高速化しろ」】
     //   窓を押す・動かすたびに App が作り直され、そのたびに3次元図の建物（約2万面）を同じカメラ・同じ形のまま描き直していた
     //   （窓を1回押すと2〜4回。検査環境では1回押すだけで主スレッド約0.5秒・利用者の GPU でも毎回 全部の面を塗り直す）。
     //   カメラ・形の版・並び・画面の大きさが前に描いたときと同じなら描かない（WebGL は描かなければ前の絵がそのまま出ている）。
     //   旗 window.__CAB_GL_SKIP_SAME = false で従来（毎回描く）
-    const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ, 線なし ? 1 : 0, D.並べた時 || 0, _平順鍵 ? _cabPlanesDrawKey(_平面ら) : ''].join('|');
+    const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ, 線なし ? 1 : 0, D.並べた時 || 0, _平順鍵 ? _cabPlanesDrawKey(_平面ら) : '',
+      _occ ? 'occ' + _occ.版 : ''].join('|');
     if (!並べた && cv._描いた && G.最後の鍵 === _鍵 && !(typeof window !== 'undefined' && window.__CAB_GL_SKIP_SAME === false)) {
       if (typeof window !== 'undefined') window.__cabGLSkipped = (window.__cabGLSkipped || 0) + 1;
       return true;
     }
     // 自己診断の切り分け用（製品は立てない）: 建物を GPU で描く仕事そのものを止める
-    const 三角 = (typeof window !== 'undefined' && window.__PROBE_SKIP_SOLIDS_GL === true) ? 0
+    //   止めるときは前の絵を消す（消さないと前のコマの絵が残り、「建物を描かない絵」にならない・2026-12-06 検査 cab_hill_hide で発覚）
+    const 三角 = (typeof window !== 'undefined' && window.__PROBE_SKIP_SOLIDS_GL === true) ? (solidsGLClear(G), 0)
       : (_平順鍵 && cabPlanesGLRef.current && cabPlanesGLRef.current.順鍵 === _平順鍵)
-        ? _cabGLPlanesDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, c5, _平面ら)
-        : solidsGLDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc);
+        ? _cabGLPlanesDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, c5, _平面ら, _occ)
+        : solidsGLDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, _occ);
     // 並べ直しの仕事が残っていれば、カメラが止まっていても次のコマで続ける（ボタンを押したまま手を止めた間も進む）
     if (G.並べ仕事 && !G.並べ予約 && typeof requestAnimationFrame === 'function') {
       G.並べ予約 = requestAnimationFrame(() => { G.並べ予約 = 0;
@@ -20215,7 +20631,7 @@ window.App = function App() {
         }}
         style={{ cursor: "pointer", pointerEvents: "auto" }}>
         {/* 一体化した塗り（stroke無し → 内部壁が消える） */}
-        <path data-bld-rect="1" d={_形P ? _形P.d : pathD} {...(_形P ? { 'data-bld-from-solid': 'plan' } : {})} fill={blocks[0].color} opacity={isSel ? 0.35 : 0.18} fillRule="nonzero" stroke="none" />
+        <path data-bld-rect="1" data-bld-fill={bid} d={_形P ? _形P.d : pathD} {...(_形P ? { 'data-bld-from-solid': 'plan' } : {})} fill={blocks[0].color} opacity={isSel ? 0.35 : 0.18} fillRule="nonzero" stroke="none" />
         {/* 立体から作った外周線（四角どおりでない建屋） */}
         {_形P && _形P.edges.length > 0 && <path data-bld-outline={bid} fill="none"
           d={_segsToPathD(_形P.edges.map(e => ({ x1: e[0], y1: e[1], x2: e[2], y2: e[3] })))}
@@ -20297,6 +20713,10 @@ window.App = function App() {
         })}
         {/* 平面図: 辺ハンドル（中央掴み=辺全体移動、端掴み=部分押し出し）+ 頂点ハンドル */}
         {isSel && blocks.map((b, bi) => {
+          // 押し出しの棟・立体が四角どおりでない棟は、立体の面の取っ手（_面の取っ手＝3次元図の押し引きと同じ口・2026-12-06）
+          { const _bi = b.blockIdx != null ? b.blockIdx : bi;
+            const _生 = ((buildings.find(x => x.id === bid) || {}).blocks || [])[_bi];
+            if (_面の取っ手を使うか(_生, bid, _bi)) return <g key={`fh${bi}`}>{_面の取っ手(bid, _bi, 'plan', 6)}</g>; }
           // 円柱は頂点・辺のハンドルを出さない（近似の48角形をいじらせない）
           if (b.shape) return null;
           // 【2026-10-06】掃引・回転体の points は『断面の点列』。直に動かすと断面が壊れ、
@@ -20835,17 +21255,6 @@ window.App = function App() {
             onBuildings={importMapBuildings}
             onRemoveBuildings={removeMapBuildings}
           />
-        </FloatWin>
-      )}
-
-      {/* Zenodo の建物データ（高さ付き）・2026-11-23。読み取りは server.js の /zenodo/buildings。
-          国土地理院のベクトルタイルには高さが無いので、高さが要るときはこちらを使う。
-          取り込みの入口は importMapBuildings 1つ（地理院と共用＝足す所を増やさない）。 */}
-      {(typeof window === 'undefined' || window.__ZENODO_WINDOW !== false) && (
-        <FloatWin id="zenodo" title="Zenodo（建物・高さ付き）"
-          winState={winState} setWinState={setWinState} bringFront={bringFront}
-          overflow="hidden">
-          <ZenodoPanel onBuildings={importMapBuildings} onRemoveBuildings={removeMapBuildings} />
         </FloatWin>
       )}
 
@@ -22247,7 +22656,7 @@ window.App = function App() {
                   return { x1: _e.x0, y1: GL_Y - zT, x2: _e.x1, y2: GL_Y - zBot, zBot, zT, b }; }).filter(Boolean));
                 // 一体化 path (fill-rule nonzero)
                 const pathD = _形V ? _形V.d : rects.map(r => `M${r.x1},${r.y1}L${r.x2},${r.y1}L${r.x2},${r.y2}L${r.x1},${r.y2}Z`).join(" ");
-                ls.push(<path key={`ebf${bid}`} data-bld-rect="1" d={pathD} {...(_形V ? { 'data-bld-from-solid': 'elev' } : {})} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
+                ls.push(<path key={`ebf${bid}`} data-bld-rect="1" data-bld-fill={bid} d={pathD} {...(_形V ? { 'data-bld-from-solid': 'elev' } : {})} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
                   opacity={_見えない ? 0 : (isSel ? 0.35 : 0.18)} fillRule="nonzero" stroke="none"
                   style={{ pointerEvents: "auto", cursor: "pointer" }}
                   onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('elev'); } }}
@@ -22323,10 +22732,15 @@ window.App = function App() {
                     inside: (x, y) => x > _x0 && x < _x1 && y > _yT && y < _yB }));
                 }
                 // エッジハンドル（選択時）
-                // 立体から作った建屋はつまみを出さない（つまみは記録の四角を動かすので、立体と食い違った所に出る）
-                if (isSel && !_形V) {
+                // 押し出しの棟・立体が四角どおりでない棟は、立体の面の取っ手（_面の取っ手＝3次元図の押し引きと同じ口・2026-12-06）。
+                //   直に動かせる四角どおりの棟は従来の取っ手（記録の四角を動かす）
+                if (isSel) {
                   rects.forEach((r, ri) => {
                     const b = r.b;
+                    const _bi = b.blockIdx != null ? b.blockIdx : 0;
+                    const _生 = ((buildings.find(x => x.id === bid) || {}).blocks || [])[_bi];
+                    if (_面の取っ手を使うか(_生, bid, _bi)) { ls.push(..._面の取っ手(bid, _bi, 'elev', 6/_ez)); return; }
+                    // ここに来るのは直に動かせる四角どおりの棟（同じ建屋に立体から作る棟があっても、この棟の四角は立体の箱と同じ）
                     ls.push(<line key={`eht${bid}${ri}`} x1={r.x1} y1={r.y1} x2={r.x2} y2={r.y1}
                       stroke="#3B82F6" strokeWidth={6/_ez} opacity={0.4} style={{cursor:"ns-resize",pointerEvents:"auto"}}
                       onMouseDown={ev=>{ev.stopPropagation();ev.preventDefault();setBldAction({type:'resize',bid,bi:b.blockIdx,field:'zTop',startMouse:ev.clientY,origVal:r.zT,view:'elev'});}} />);
@@ -22746,7 +23160,7 @@ window.App = function App() {
                   if (!_e || !Number.isFinite(_e.x0)) return null; const zBot = _bldZPx(_e.z0), zT = _bldZPx(_e.z1);
                   return { x1: _e.y0, y1: GL_Y - zT, x2: _e.y1, y2: GL_Y - zBot, zBot, zT, b }; }).filter(Boolean));
                 const pathD = _形V ? _形V.d : rects.map(r => `M${r.x1},${r.y1}L${r.x2},${r.y1}L${r.x2},${r.y2}L${r.x1},${r.y2}Z`).join(" ");
-                ls.push(<path key={`sbf${bid}`} data-bld-rect="1" d={pathD} {...(_形V ? { 'data-bld-from-solid': 'side' } : {})} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
+                ls.push(<path key={`sbf${bid}`} data-bld-rect="1" data-bld-fill={bid} d={pathD} {...(_形V ? { 'data-bld-from-solid': 'side' } : {})} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
                   opacity={_見えない ? 0 : (isSel ? 0.35 : 0.18)} fillRule="nonzero" stroke="none"
                   style={{ pointerEvents: "auto", cursor: "pointer" }}
                   onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('side'); } }}
@@ -22818,10 +23232,16 @@ window.App = function App() {
                     ],
                     inside: (x, y) => x > _x0 && x < _x1 && y > _yT && y < _yB }));
                 }
-                // 立体から作った建屋はつまみを出さない（つまみは記録の四角を動かすので、立体と食い違った所に出る）
-                if (isSel && !_形V) {
+                // エッジハンドル（選択時）
+                // 押し出しの棟・立体が四角どおりでない棟は、立体の面の取っ手（_面の取っ手＝3次元図の押し引きと同じ口・2026-12-06）。
+                //   直に動かせる四角どおりの棟は従来の取っ手（記録の四角を動かす）
+                if (isSel) {
                   rects.forEach((r, ri) => {
                     const b = r.b;
+                    const _bi = b.blockIdx != null ? b.blockIdx : 0;
+                    const _生 = ((buildings.find(x => x.id === bid) || {}).blocks || [])[_bi];
+                    if (_面の取っ手を使うか(_生, bid, _bi)) { ls.push(..._面の取っ手(bid, _bi, 'side', 6/_sz)); return; }
+                    // ここに来るのは直に動かせる四角どおりの棟（同じ建屋に立体から作る棟があっても、この棟の四角は立体の箱と同じ）
                     ls.push(<line key={`sht${bid}${ri}`} x1={r.x1} y1={r.y1} x2={r.x2} y2={r.y1}
                       stroke="#3B82F6" strokeWidth={6/_sz} opacity={0.4} style={{cursor:"ns-resize",pointerEvents:"auto"}}
                       onMouseDown={ev=>{ev.stopPropagation();ev.preventDefault();setBldAction({type:'resize',bid,bi:b.blockIdx,field:'zTop',startMouse:ev.clientY,origVal:r.zT,view:'side'});}} />);
@@ -25754,8 +26174,13 @@ window.App = function App() {
                 }
                 // 隠れているか（止まっている間だけ。動かしている間は面の列を作らない＝重くしない）
                 // 旗 window.__BLD_NAME_OCCLUDE = false で隠れの判定をしない（陽性対照）
+                // 山で隠すとき（設定「山に隠れる物」）は、名前の付け根（屋根の真ん中）が手前の山に隠れた名前も出さない
+                const _山 = _cabHillActive(), _山の付け根 = new Map();
+                if (_山) for (const g of _cabBldNameGeo()) _山の付け根.set(g.bid, g);
                 const _隠れ = (typeof window !== 'undefined' && (window.__cabMoving || window.__BLD_NAME_OCCLUDE === false)) || !_cabOccReady() ? null
-                  : (it) => { const b = _cabFrontBldAt(it.q.x, it.q.y); return b != null && b !== it.id; };
+                  : (it) => { const b = _cabFrontBldAt(it.q.x, it.q.y); if (b != null && b !== it.id) return true;
+                      if (_山) { const g = _山の付け根.get(it.id); if (g && _cabHillHidesPt(g.cx, g.cy, _bldZPx(g.zTop))) return true; }
+                      return false; };
                 const _st = {};
                 const _出 = pdcBldNamePick(_候, { mode: _mode, hoverId: _hovBldIdNow, selectedId: selectedBld, fontPx: _lm.fs, padPx: 3 / _csc, hidden: _隠れ, stats: _st });
                 if (typeof window !== 'undefined') window.__cabBldNameStats = Object.assign(_st, { 画面に入った: _候.length, 例: _候.slice(0, 3).map(it => ({ id: it.id, size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1) })) });

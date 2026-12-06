@@ -551,10 +551,22 @@ function glColorToId(c) { return c ? ((c[0] << 16) | (c[1] << 8) | c[2]) : 0; }
 //   下の7ビットが 0 でない」＝ (0x80 < 型) を1回の比較で見る。
 // 【重なり順】地面の上に、奥行きを見ずに重ねる（いまの canvas 2D の層と同じ）。
 //   半透明は canvas 要素の CSS opacity（地面と同じ 0.7）＝合成の仕方も今までと同じ。
+// 【山で隠す・2026-12-06 ユーザー指摘「建物だけ設定できるようにするなよ。…ほかの道路とかも透けるようにするなよ。
+//   トンネルのように中身を通るものは透けないと何も見えないだろ」】設定「山の向こう（3次元図）」が山で隠すのとき:
+//   ① 地面の三角形を**奥行きだけ**先に書く（groundPaintGLUploadHide で送った「地面」）
+//   ② 型は今までどおり扇で数える（奥行きを見ない＝塗る範囲は今までと同じ）
+//   ③ 塗る（被せ）を、箱でなく**面の下の地面の升目（被せの三角形）**で描き、奥行きを比べる。升目の頂点の高さは面と同じ高さの引き方
+//      （道路は道路の高さ・その他は地面）なので、升目の奥行き＝面のその所の奥行き。手前の山に隠れる所は奥行きで落ちる。
+//      扇の三角形は面の端から端へ渡る弦なので奥行きに使えない（山の中を通る）＝被せを別に持つ理由。
+//   ④ 被せで塗れなかった所の型は箱で 0 に戻す（次の束に残さない）
+//   トンネルの破線（透かす: true の面）は山の中を通るので、これまでどおり奥行きを見ずに塗る＝山越しに見える。
+//   地面は、面の下では面の高さより上に出ないよう**先に下げてある**（App 側）。面が地面に埋もれて自分の地面に隠れることは無い。
 const GPGL_VS = [
   'attribute vec3 aPos;',
   'uniform mat4 uMVP;',
-  'void main() { gl_Position = uMVP * vec4(aPos, 1.0); }',
+  // uDown … 山で隠すときの地面（奥行きだけ書く三角形）を下へずらす量（グリッドpx）。塗りは 0
+  'uniform float uDown;',
+  'void main() { gl_Position = uMVP * vec4(aPos.x, aPos.y, aPos.z - uDown, 1.0); }',
 ].join('\n');
 const GPGL_FS = [
   'precision mediump float;',
@@ -569,7 +581,9 @@ function groundPaintGLCreate(canvas) {
   try {
     // 縁の滑らかさは canvas 2D と同じにするため既定で入れる（window.__GROUND_PAINT_GL_AA = false で切る）
     const _aa = !(typeof window !== 'undefined' && window.__GROUND_PAINT_GL_AA === false);
-    const o = { alpha: true, antialias: _aa, depth: false, stencil: true, premultipliedAlpha: true };
+    // 奥行きの入れ物は山で隠すときに使う（window.__GROUND_PAINT_GL_DEPTH = false で持たない＝山で隠せない）
+    const _dp = !(typeof window !== 'undefined' && window.__GROUND_PAINT_GL_DEPTH === false);
+    const o = { alpha: true, antialias: _aa, depth: _dp, stencil: true, premultipliedAlpha: true };
     gl = canvas.getContext('webgl', o) || canvas.getContext('experimental-webgl', o);
   } catch (e) { return null; }
   if (!gl) return null;
@@ -592,6 +606,8 @@ function groundPaintGLCreate(canvas) {
     aPos: gl.getAttribLocation(prog, 'aPos'),
     uMVP: gl.getUniformLocation(prog, 'uMVP'),
     uCol: gl.getUniformLocation(prog, 'uCol'),
+    uDown: gl.getUniformLocation(prog, 'uDown'),
+    奥行きあり: !!at.depth,
     // 粗い地形用と細かい地形用の2つ（止める・動かすで行き来しても送り直さない）
     口: {},
   };
@@ -663,9 +679,10 @@ function groundPaintGLBuild(面ら, 切り) {
   let 読めない色 = 0, 三角形 = 0;
   let i = 0;
   while (i < 面ら.length) {
-    const 色文字 = 面ら[i].色;
+    const 色文字 = 面ら[i].色, 透 = !!面ら[i].透かす;
     let j = i;
-    while (j < 面ら.length && 面ら[j].色 === 色文字) j++;
+    // 同じ色でも、透かす面（トンネルの破線）とそうでない面は別の束（山で隠すとき塗り方が違う）
+    while (j < 面ら.length && 面ら[j].色 === 色文字 && !!面ら[j].透かす === 透) j++;
     const 色 = _gpglColor(色文字);
     if (!色) { 読めない色 += j - i; i = j; continue; }
     const s0 = w / 3;
@@ -691,7 +708,7 @@ function groundPaintGLBuild(面ら, 切り) {
         for (let q = 0; q < n; q++) { const a = R[q], b = R[(q + 1) % n]; 置(a.x, a.y, a.z); 置(b.x, b.y, b.z); }
       }
       const lN = w / 3 - l0;
-      束.push({ 色, s0, sN, c0, cN, l0, lN, 面: j - i });
+      束.push({ 色, s0, sN, c0, cN, l0, lN, 面: j - i, 面0: i, 面N: j, 透かす: 透 });
       for (let q = 0; q < 3; q++) { if (B[q] < 全箱[q]) 全箱[q] = B[q]; if (B[q + 3] > 全箱[q + 3]) 全箱[q + 3] = B[q + 3]; }
     }
     i = j;
@@ -712,6 +729,28 @@ function groundPaintGLUpload(G, 口, built, 版) {
   return true;
 }
 
+// 山で隠すための「被せ」と「地面」を送る（口ごと。版が同じなら送らない）
+//   H … { 被せ: Float32Array（三角形ごとに3頂点の x,y,高さ＝面と同じグリッド空間）, 範囲: [[始め, 頂点数], …]（S.束 と同じ順・同じ数）,
+//         地面: Float32Array（三角形・奥行きだけに使う） }
+function groundPaintGLUploadHide(G, 口, H, 版) {
+  if (!G || !G.gl || !H) return false;
+  const gl = G.gl;
+  const S = G.口[口];
+  if (!S) return false;
+  if (版 != null && S.隠す版 === 版) return true;
+  if (!S.被せbuf) S.被せbuf = gl.createBuffer();
+  if (!S.地面buf) S.地面buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, S.被せbuf);
+  gl.bufferData(gl.ARRAY_BUFFER, H.被せ || new Float32Array(0), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, S.地面buf);
+  gl.bufferData(gl.ARRAY_BUFFER, H.地面 || new Float32Array(0), gl.STATIC_DRAW);
+  S.被せ範囲 = H.範囲 || [];
+  S.地面頂点 = H.地面 ? Math.floor(H.地面.length / 3) : 0;
+  S.被せ頂点 = H.被せ ? Math.floor(H.被せ.length / 3) : 0;
+  S.隠す版 = 版;
+  return true;
+}
+
 // 描く。mat は列優先の16要素（makeProjMatrix が返す物・地面と同じ行列）。戻りは描いた束の数（0＝描いていない）
 // opts.縁 … true なら面の縁を同じ色の 1px の線でなぞる（canvas 2D の継ぎ目隠しと同じ役目。
 //   細い道路が画素より細くても最低 1px で見える。なぞらないと細い道が途切れて薄く見える）
@@ -729,17 +768,37 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   gl.clearColor(0, 0, 0, 0);
   gl.clearStencil(0);
   gl.stencilMask(0xFF);
-  gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+  // 山で隠す（opts.隠す＝{ 下げ: 地面を下げる量（グリッドpx） }）。被せと地面を送ってあり、奥行きの入れ物があるときだけ
+  const 隠す = !!(opts && opts.隠す && G.奥行きあり && S.被せbuf && S.地面buf && S.地面頂点 > 0 && Array.isArray(S.被せ範囲) && S.被せ範囲.length === S.束.length);
+  G.隠した = 隠す;
+  if (隠す) { gl.clearDepth(1); gl.depthMask(true); gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); }
+  else gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
   if (!S.束.length) return 0;
   gl.disable(gl.DEPTH_TEST);
   gl.disable(gl.CULL_FACE);
   gl.disable(gl.BLEND);
-  gl.enable(gl.STENCIL_TEST);
   gl.useProgram(G.prog);
   gl.uniformMatrix4fv(G.uMVP, false, mat);
-  gl.bindBuffer(gl.ARRAY_BUFFER, S.buf);
+  if (G.uDown) gl.uniform1f(G.uDown, 0);
   gl.enableVertexAttribArray(G.aPos);
-  gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
+  const 入れ物 = (buf) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0); };
+  if (隠す) {
+    // ① 地面の奥行きだけ書く（色・型は書かない）。少し下げる（奥行きの精度の分）
+    gl.colorMask(false, false, false, false);
+    gl.disable(gl.STENCIL_TEST);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(true);
+    if (G.uDown) gl.uniform1f(G.uDown, +(opts.隠す.下げ) || 0);
+    入れ物(S.地面buf);
+    gl.drawArrays(gl.TRIANGLES, 0, S.地面頂点);
+    if (G.uDown) gl.uniform1f(G.uDown, 0);
+    gl.depthMask(false);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+  }
+  gl.enable(gl.STENCIL_TEST);
+  入れ物(S.buf);
   gl.frontFace(gl.CCW);
   // opts.切りなし … 検査の陽性対照（範囲の形で切らない）。製品は立てない
   const 切り = (opts && opts.切りなし) ? null : S.切り;
@@ -751,8 +810,11 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
     gl.stencilOp(gl.KEEP, gl.KEEP, gl.INVERT);
     gl.drawArrays(gl.TRIANGLES, 切り.s0, 切り.sN);
   }
-  for (const k of S.束) {
-    // ① 型を数える（下の7ビット。表向き +1・裏向き -1）
+  for (let bi = 0; bi < S.束.length; bi++) {
+    const k = S.束[bi];
+    // 山で隠すときは、透かす束（トンネルの破線）でなければ被せで塗る
+    const 被 = 隠す && !k.透かす ? S.被せ範囲[bi] : null;
+    // ① 型を数える（下の7ビット。表向き +1・裏向き -1）。奥行きは見ない
     gl.colorMask(false, false, false, false);
     gl.stencilMask(0x7F);
     gl.stencilFunc(gl.ALWAYS, 0, 0xFF);
@@ -763,18 +825,37 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
     gl.colorMask(true, true, true, true);
     if (切り) gl.stencilFunc(gl.LESS, 0x80, 0xFF);
     else gl.stencilFunc(gl.NOTEQUAL, 0, 0x7F);
-    gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
     gl.uniform4f(G.uCol, k.色[0], k.色[1], k.色[2], 1);
-    gl.drawArrays(gl.TRIANGLES, k.c0, k.cN);
-    // ③ 縁の線（範囲の形の中だけ＝上のビットだけを見る。型は書き換えない）
+    if (被 && 被[1] > 0) {
+      // 被せ（面の下の升目）で塗る。奥行きで落ちた所は塗らない。塗った所の型は 0 に戻す（升目が重なっても1回だけ塗る）
+      gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
+      gl.enable(gl.DEPTH_TEST);
+      入れ物(S.被せbuf);
+      gl.drawArrays(gl.TRIANGLES, 被[0], 被[1]);
+      gl.disable(gl.DEPTH_TEST);
+      入れ物(S.buf);
+      // 残った型（山に隠れた所・被せの外）を箱で 0 に戻す（色は書かない）
+      gl.colorMask(false, false, false, false);
+      gl.stencilFunc(gl.ALWAYS, 0, 0xFF);
+      gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
+      gl.drawArrays(gl.TRIANGLES, k.c0, k.cN);
+      gl.colorMask(true, true, true, true);
+    } else {
+      gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
+      gl.drawArrays(gl.TRIANGLES, k.c0, k.cN);
+    }
+    // ③ 縁の線（範囲の形の中だけ＝上のビットだけを見る。型は書き換えない）。山で隠すときは奥行きも比べる（透かす束は比べない）
     if (_縁 && k.lN > 0) {
       if (切り) { gl.stencilFunc(gl.EQUAL, 0x80, 0x80); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP); }
       else gl.disable(gl.STENCIL_TEST);
+      if (被) gl.enable(gl.DEPTH_TEST);
       gl.drawArrays(gl.LINES, k.l0, k.lN);
+      if (被) gl.disable(gl.DEPTH_TEST);
       if (!切り) gl.enable(gl.STENCIL_TEST);
     }
   }
   gl.disable(gl.STENCIL_TEST);
+  gl.disable(gl.DEPTH_TEST);
   gl.stencilMask(0xFF);
   return S.束.length;
 }

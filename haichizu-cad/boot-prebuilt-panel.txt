@@ -1,4 +1,4 @@
-725523-2xrmbn
+730548-1dpgcev
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;const INIT_BUILDINGS=[];// ===== src/snapGate.js =====
 // ================================================================
 // 吸い付きの一時解除ゲート（唯一の実装）
@@ -538,7 +538,33 @@ if(!_resizableProfile(pf))return null;if(pf.tM!=null&&!(Number.isFinite(+pf.tM)&
 //   正準の下端へ入れると、軸が横向きの棟では横へずれる／引き抜きでは何も起きない。
 const pl0=p.place||blk._place||null;let 下端=base,place=pl0;if(pl0){const 差=base-(blk._baseM||0);place=Math.abs(差)>1e-12?Object.assign({},pl0,{oz:(pl0.oz||0)+差/_mwMpp()}):pl0;下端=blk._twist?base:0;// 回す（置く）は正準0で作られている
 }const 新=行.作る(blk,pf,Object.assign({},p,{place}),下端);if(!新)return null;const 結果=Object.assign({},blk,新);if(pl0)結果._baseM=base;// 欄に出す値は打った値
-return 結果;}// この棟の points を**直に**動かしてよいか ・2026-10-06 Codex監査済み
+return 結果;}// ════════════════════════════════════════════════════════════════
+// 押し出し（引き抜き）の棟の面を押し引きする＝記録を直す・2026-12-06
+// ════════════════════════════════════════════════════════════════
+// 【ユーザー裁定 2026-12-06】「手段が何であろうとユーザーからしたら同じ図だろ」。
+//   3次元図・平面図・断面図・側面図のどこで面をつまんでも、同じ形の変わり方にする。
+// 【なぜ要るか】押し出しの棟は形を「断面（points）・押し出しの長さ（_riseM と sweep）・置く位置（_place）」で持つ。
+//   断面図の取っ手が上端（zTop）を書いても立体は sweep の長さで作られるので変わらず、
+//   図どうしが食い違った（実測: 記録 3→7.2m・立体 3m のまま）。立体の面を押す pushPullFace は
+//   掃引の立体を対象にしない（3次元図の押し引きも効いていなかった）。
+// 【やり方】面の種類で決める（掃引の立体の面は type と _edgeIdx を持つ・sweepToSolid）。
+//   top    … 経路の終わりの蓋。外へ d → 長さ +d
+//   bottom … 経路の始まりの蓋。外へ d → 始まりを経路の逆向きへ d 動かし、長さ +d
+//   wall   … 断面の辺 _edgeIdx（向きを揃えた輪郭の番号）。外へ d → その辺を平行に d 動かし、両隣の辺の直線との交点を新しい角にする
+//   作り直しは作るときと同じ makeTwistBlock を通す（作図・寸法の打ち直しと同じ道）。
+//   置く位置（_place）は、動かさない部分が世界で1pxも動かないように原点を写し直す（_applyPlace で写す＝同じ式を2つ書かない）。
+// 戻り値: 新しい記録（blk の写しに上書き）／できない形は null（呼ぶ側は何もしない＝fail-closed）
+//   ひねり・先細りのある棟の側面は平らでないので null（蓋は動かせる）
+function twistBlockPushPull(blk,face,dM){if(!blk||!blk._twist||!blk._at||!blk._profile||!face)return null;const d=+dM;if(!Number.isFinite(d))return null;if(Math.abs(d)<1e-9)return blk;const mpp=_mwMpp();const rise=+blk._riseM;if(!(Number.isFinite(rise)&&Math.abs(rise)>1e-9))return null;const sg=rise>=0?1:-1;const pl=blk._place||null;const base=Number.isFinite(+blk._baseM)?+blk._baseM:0;// 正準の点 (x, y グリッド・z メートル) が世界のどこへ行くか（置き方が無ければそのまま）
+const 世界へ=(x,y,zM)=>{if(!pl)return{x,y,z:zM};const sd=_applyPlace({faces:[{vertices:[{x,y,z:zM}]}]},pl);return sd.faces[0].vertices[0];};let 新rise=rise,新at={x:blk._at.x,y:blk._at.y},新profile=blk._profile,新place=pl,新base=base;const 最小=0.1;// 長さはこれより短くしない（潰れた形を作らない）
+if(face.type==='top'||face.type==='bottom'){新rise=rise+sg*d;if(!(Math.abs(新rise)>=最小)||Math.sign(新rise)!==sg)return null;if(face.type==='bottom'){const s=-sg*d;// 始まりの動き（正準の z・メートル）
+if(pl){const o=世界へ(blk._at.x,blk._at.y,s);新place=Object.assign({},pl,{ox:o.x,oy:o.y,oz:o.z/mpp});}else 新base=base+s;}}else if(face.type==='wall'){if((+blk._turnDeg||0)!==0||blk._r1!=null&&Math.abs(+blk._r1-1)>1e-9)return null;const pts=(blk.points||[]).filter(p=>p&&p.x!=null&&p.y!=null);const n=pts.length;if(n<3)return null;let area=0;for(let i=0;i<n;i++){const j=(i+1)%n;area+=pts[i].x*pts[j].y-pts[j].x*pts[i].y;}const 反=area<0,np=反?[...pts].reverse():pts.map(p=>({x:p.x,y:p.y}));const i=face._edgeIdx;if(!(Number.isInteger(i)&&i>=0&&i<n))return null;const j=(i+1)%n,h=(i-1+n)%n,k=(j+1)%n;const ex=np[j].x-np[i].x,ey=np[j].y-np[i].y,el=Math.hypot(ex,ey);if(!(el>1e-9))return null;const nx=ey/el,ny=-ex/el,dd=d/mpp;// 外向き（向きを揃えた輪郭）・グリッド
+const A={x:np[i].x+nx*dd,y:np[i].y+ny*dd},B={x:np[j].x+nx*dd,y:np[j].y+ny*dd};// 直線 P1-P2 と直線 Q1-Q2 の交点（平行なら null）
+const 交点=(P1,P2,Q1,Q2)=>{const r={x:P2.x-P1.x,y:P2.y-P1.y},q={x:Q2.x-Q1.x,y:Q2.y-Q1.y};const den=r.x*q.y-r.y*q.x;if(Math.abs(den)<1e-9)return null;const t=((Q1.x-P1.x)*q.y-(Q1.y-P1.y)*q.x)/den;return{x:P1.x+r.x*t,y:P1.y+r.y*t};};const 新i=交点(np[h],np[i],A,B)||A,新j=交点(np[j],np[k],A,B)||B;const out=np.map(p=>({x:p.x,y:p.y}));out[i]=新i;out[j]=新j;// 潰れた・裏返った輪郭は作らない（面積の符号が変わる・ほぼ0）
+let a2=0;for(let t=0;t<n;t++){const u=(t+1)%n;a2+=out[t].x*out[u].y-out[u].x*out[t].y;}if(!(a2>1e-6))return null;const 新pts=反?out.reverse():out;// 作り直しは断面の重心（頂点の平均）を at に置く（_profileAround）。重心を新しい at にして、
+//   描いた輪郭（raw）として持つ（決まった形の寸法の欄はこの時点で外れる）
+let cx=0,cy=0;新pts.forEach(p=>{cx+=p.x;cy+=p.y;});cx/=n;cy/=n;新at={x:cx,y:cy};新profile={kind:'raw',pts:新pts.map(p=>({x:p.x-cx,y:p.y-cy}))};if(pl){const o=世界へ(cx,cy,0);新place=Object.assign({},pl,{ox:o.x,oy:o.y,oz:o.z/mpp});}}else return null;if(typeof makeTwistBlock!=='function')return null;const 新=makeTwistBlock(新profile,新at,{riseM:新rise,twistDeg:blk._turnDeg,r1:blk._r1,baseM:新base,place:新place});if(!新)return null;return Object.assign({},blk,新);}// この棟の面を、記録を直して押し引きできるか（取っ手を出すか・3次元図の押し引きをこちらへ回すかが同じこれを読む）
+function canPushPullBlockFace(blk,face){if(!blk||!blk._twist||!blk._at||!blk._profile||!face)return false;if(face.type==='top'||face.type==='bottom')return true;if(face.type==='wall')return(+blk._turnDeg||0)===0&&!(blk._r1!=null&&Math.abs(+blk._r1-1)>1e-9);return false;}// この棟の points を**直に**動かしてよいか ・2026-10-06 Codex監査済み
 // 【なぜ要るか】掃引・回転体の points は「断面の点列」であって建屋の輪郭ではない。
 //   辺の長さや頂点を直に動かすと**断面が壊れ**、回したとき別物になる。
 //   実測（ユーザー報告）: 幅0.6m の矩形を回したのに**外形 9.19 × 12.26m のリング**になった

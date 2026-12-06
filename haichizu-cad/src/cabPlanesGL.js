@@ -91,7 +91,7 @@ function cpgUpload(P, B) {
 // 描く。建物の番号の列（G.bufIdx の先頭 G.番号 個）を、平面の位置 at（建物の番号の何個目の後か）で区切り、間に平面の片を挟む。
 //   ats[k] … k 番目の平面の片を描く位置（小さい順）。mat・cw・ch・dpr・sc は solidsGLDraw と同じ
 //   戻り: 描いた三角形の番号の数（建物＋平面）
-function cpgDraw(G, P, ats, mat, cw, ch, dpr, sc) {
+function cpgDraw(G, P, ats, mat, cw, ch, dpr, sc, occ) {
   if (!G || !G.gl) return 0;
   const gl = G.gl, cv = gl.canvas;
   const w = Math.max(1, Math.round(cw * (dpr || 1)));
@@ -101,12 +101,13 @@ function cpgDraw(G, P, ats, mat, cw, ch, dpr, sc) {
   gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.disable(gl.DEPTH_TEST);
   gl.disable(gl.CULL_FACE);
+  // 山で隠す（地面の奥行きを先に書く）は建物と同じ入口（solidsGL.js の solidsGLDepthBegin）。平面も同じく山で隠れる
+  if (typeof solidsGLDepthBegin === 'function') solidsGLDepthBegin(G, occ); else gl.disable(gl.DEPTH_TEST);
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.useProgram(G.prog);
-  gl.uniformMatrix4fv(G.uMVP, false, mat);
+  gl.uniformMatrix4fv(G.uMVP, false, (G.隠す && occ && occ.matB) ? occ.matB : mat);
   gl.uniform2f(G.uHalfView, w / 2, h / 2);
   gl.uniform1f(G.uPxPerCab, (sc || 1) * (dpr || 1));
   const at = (buf, loc, size, type, norm) => {

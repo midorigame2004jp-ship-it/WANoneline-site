@@ -222,6 +222,133 @@ function terrainDrapeRing(pts, terrain, worldW, worldH, maxDiv, zAt, tol) {
   }
   return 出;
 }
+// ══ 山で隠すときの塗りの「被せ」と「地面」・2026-12-06 ══
+// 【なぜ】道路・水面の塗りは型抜き（扇で数える）で描くので、扇の三角形は面の端から端へ渡る弦＝奥行きが面と合わない（山の中を通る）。
+//   山で隠すには、面の奥行きを持つ別の三角形（被せ）で塗り、手前の地面（山）の奥行きと比べる（src/terrainGL.js の groundPaintGLDraw）。
+// 【被せ】面が通る地面の升目（塗りの辺を刻んだのと同じ細かさ＝地面の格子）。升目の頂点の高さは面と同じ引き方（zf）＝道路は道路の高さ。
+//   面の輪の辺が通る升目と、輪の中の升目（行の真ん中の線で数える・nonzero）を選ぶ＝面を必ず覆う（塗る範囲は型が決める）。
+// 【地面】3次元図の地面の面（範囲の形で切った物）と崖。面の下の地面は、被せの高さより上に出ないよう**頂点ごとに下げる**
+//   （塗りは細かい地面の高さ・道路の高さに乗るので、粗い地面の面の下に潜ることがある＝自分の地面に隠れる。
+//    頂点ごとに下げるので面と面の間に隙間はできない。下げるのは塗りのある升目にかかる所だけ＝山の手前の面はそのまま）。
+// 葉の関数（window・DOM を読まない）。
+//   面ら … [{ 輪ら: [[{x,y,z}...]...], 透かす, zf(x, y) → 高さ（グリッドpx） }]（透かす面・zf の無い面は被せを作らない）
+//   束 … groundPaintGLBuild の束（面0・面N・透かす）。戻りの 範囲 は束と同じ順・同じ数
+//   terrain, TW, TH, div … 塗りを乗せた地面と細かさ（terrainResample と同じ間隔の升目にする）
+//   quads … 地面の面（{x0..x3, y0..y3, z0..z3}）、壁 … 崖の面（下げない）、divC … quads の網目の細かさ
+function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, divC) {
+  const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const 空 = { 被せ: new Float32Array(0), 範囲: (束 || []).map(() => [0, 0]), 地面: new Float32Array(0), 升目: 0, 下げた点: 0, zmin: 0, zmax: 0, ms: 0 };
+  if (!terrain || !terrain.cols || !terrain.rows || !Array.isArray(quads)) return 空;
+  const STEP = terrainStep(terrain, div);
+  const cw = TW / (terrain.cols - 1) * STEP, ch = TH / (terrain.rows - 1) * STEP;
+  if (!(cw > 0) || !(ch > 0)) return 空;
+  const NXc = Math.ceil(TW / cw) + 1, NYc = Math.ceil(TH / ch) + 1;   // 升目の数（端の欠けた升目も含む）
+  const 半刻 = 0.5 * Math.min(cw, ch);
+  // zf ごとの頂点の高さの控え
+  const zfの番 = new Map(), 高さ控え = [];
+  const 番of = (zf) => { let k = zfの番.get(zf); if (k == null) { k = 高さ控え.length; zfの番.set(zf, k); 高さ控え.push(new Map()); } return k; };
+  const 点z = (zi, zf, ix, iy) => {
+    const M = 高さ控え[zi], key = iy * (NXc + 1) + ix;
+    let z = M.get(key);
+    if (z === undefined) { z = zf(Math.min(TW, ix * cw), Math.min(TH, iy * ch)); if (!Number.isFinite(z)) z = 0; M.set(key, z); }
+    return z;
+  };
+  const 升の最低 = new Map();   // 升目 → 被せの頂点のいちばん低い高さ（地面を下げるのに使う）
+  const 被せ = [];
+  const 範囲 = [];
+  let 升目 = 0;
+  for (const k of (束 || [])) {
+    const 始め = 被せ.length / 3;
+    if (k.透かす) { 範囲.push([始め, 0]); continue; }
+    const 済 = new Set();   // 束の中で同じ升目・同じ高さの引き方を2回作らない
+    for (let fi = k.面0; fi < k.面N; fi++) {
+      const f = 面ら[fi];
+      if (!f || f.透かす || typeof f.zf !== 'function' || !Array.isArray(f.輪ら) || !f.輪ら[0] || f.輪ら[0].length < 3) continue;
+      const zi = 番of(f.zf);
+      const R = f.輪ら[0], n = R.length;
+      const 印 = new Set();
+      const 付 = (ix, iy) => { if (ix >= 0 && iy >= 0 && ix < NXc && iy < NYc) 印.add(iy * NXc + ix); };
+      // ① 辺が通る升目（升目の半分の間隔で辺の上を見る）
+      const 行の辺 = new Map();
+      let yLo = Infinity, yHi = -Infinity;
+      for (let i = 0; i < n; i++) {
+        const a = R[i], b = R[(i + 1) % n];
+        const L = Math.hypot(b.x - a.x, b.y - a.y), m = Math.max(1, Math.ceil(L / 半刻));
+        for (let q = 0; q <= m; q++) { const x = a.x + (b.x - a.x) * q / m, y = a.y + (b.y - a.y) * q / m; 付(Math.floor(x / cw), Math.floor(y / ch)); }
+        if (a.y === b.y) continue;
+        const lo = Math.min(a.y, b.y), hi = Math.max(a.y, b.y);
+        if (lo < yLo) yLo = lo; if (hi > yHi) yHi = hi;
+        // この辺が行の真ん中の線（(r+0.5)*ch）をまたぐ行
+        const r0 = Math.ceil(lo / ch - 0.5), r1 = Math.ceil(hi / ch - 0.5) - 1;
+        for (let r = r0; r <= r1; r++) { let A = 行の辺.get(r); if (!A) 行の辺.set(r, A = []); A.push(i); }
+      }
+      // ② 輪の中の升目（行の真ん中の線で辺との交点を数える・nonzero）
+      for (const [r, A] of 行の辺) {
+        const yc = (r + 0.5) * ch, 交 = [];
+        for (const i of A) {
+          const a = R[i], b = R[(i + 1) % n];
+          if ((a.y <= yc && b.y > yc) || (b.y <= yc && a.y > yc)) 交.push({ x: a.x + (yc - a.y) * (b.x - a.x) / (b.y - a.y), d: b.y > a.y ? 1 : -1 });
+        }
+        if (交.length < 2) continue;
+        交.sort((p, q) => p.x - q.x);
+        let w = 0;
+        for (let j = 0; j + 1 < 交.length; j++) {
+          w += 交[j].d;
+          if (w !== 0) { const c0 = Math.floor(交[j].x / cw), c1 = Math.floor(交[j + 1].x / cw); for (let c = c0; c <= c1; c++) 付(c, r); }
+        }
+      }
+      // ③ 升目を三角形にする（升目の頂点の高さは面と同じ引き方）
+      for (const key of 印) {
+        const dk = zi * NXc * NYc + key;
+        if (済.has(dk)) continue;
+        済.add(dk);
+        const ix = key % NXc, iy = (key - ix) / NXc;
+        const x0 = Math.min(TW, ix * cw), x1 = Math.min(TW, (ix + 1) * cw), y0 = Math.min(TH, iy * ch), y1 = Math.min(TH, (iy + 1) * ch);
+        if (!(x1 > x0) || !(y1 > y0)) continue;
+        const z00 = 点z(zi, f.zf, ix, iy), z10 = 点z(zi, f.zf, ix + 1, iy), z11 = 点z(zi, f.zf, ix + 1, iy + 1), z01 = 点z(zi, f.zf, ix, iy + 1);
+        被せ.push(x0, y0, z00, x1, y0, z10, x1, y1, z11, x0, y0, z00, x1, y1, z11, x0, y1, z01);
+        const 低 = Math.min(z00, z10, z11, z01), 前 = 升の最低.get(key);
+        if (前 === undefined || 低 < 前) 升の最低.set(key, 低);
+        升目++;
+      }
+    }
+    範囲.push([始め, 被せ.length / 3 - 始め]);
+  }
+  // 地面（奥行きだけに使う三角形）。塗りのある升目にかかる地面の面の頂点を、その升目の被せのいちばん低い高さまで下げる
+  const STEPc = terrainStep(terrain, divC || div);
+  const cwc = TW / (terrain.cols - 1) * STEPc, chc = TH / (terrain.rows - 1) * STEPc;
+  const 粗の最低 = new Map(), NXg = Math.ceil(TW / cwc) + 2;
+  for (const [key, z] of 升の最低) {
+    const ix = key % NXc, iy = (key - ix) / NXc;
+    const a0 = Math.floor(ix * cw / cwc), a1 = Math.floor(Math.min(TW, (ix + 1) * cw) / cwc);
+    const b0 = Math.floor(iy * ch / chc), b1 = Math.floor(Math.min(TH, (iy + 1) * ch) / chc);
+    for (let a = a0; a <= a1; a++) for (let b = b0; b <= b1; b++) { const g = b * NXg + a, 前 = 粗の最低.get(g); if (前 === undefined || z < 前) 粗の最低.set(g, z); }
+  }
+  const 点鍵 = (x, y) => Math.round(x * 8) * 4194304 + Math.round(y * 8);
+  const 下げ先 = new Map();
+  for (const q of quads) {
+    const cx = (Math.min(q.x0, q.x1, q.x2, q.x3) + Math.max(q.x0, q.x1, q.x2, q.x3)) / 2, cy = (Math.min(q.y0, q.y1, q.y2, q.y3) + Math.max(q.y0, q.y1, q.y2, q.y3)) / 2;
+    const m = 粗の最低.get(Math.floor(cy / chc) * NXg + Math.floor(cx / cwc));
+    if (m === undefined) continue;
+    for (const [x, y] of [[q.x0, q.y0], [q.x1, q.y1], [q.x2, q.y2], [q.x3, q.y3]]) { const kk = 点鍵(x, y), 前 = 下げ先.get(kk); if (前 === undefined || m < 前) 下げ先.set(kk, m); }
+  }
+  const Q = 壁 && 壁.length ? quads.concat(壁) : quads;
+  const 地面 = new Float32Array(Q.length * 18);
+  let w = 0, 下げた点 = 0, zmin = Infinity, zmax = -Infinity;
+  for (let qi = 0; qi < Q.length; qi++) {
+    const q = Q[qi], 崖 = qi >= quads.length;
+    const P = [[q.x0, q.y0, q.z0], [q.x1, q.y1, q.z1], [q.x2, q.y2, q.z2], [q.x0, q.y0, q.z0], [q.x2, q.y2, q.z2], [q.x3, q.y3, q.z3]];
+    for (const v of P) {
+      let z = v[2];
+      if (!崖) { const d = 下げ先.get(点鍵(v[0], v[1])); if (d !== undefined && d < z) { z = d; 下げた点++; } }
+      地面[w++] = v[0]; 地面[w++] = v[1]; 地面[w++] = z;
+      if (z < zmin) zmin = z; if (z > zmax) zmax = z;
+    }
+  }
+  for (let i = 2; i < 被せ.length; i += 3) { const z = 被せ[i]; if (z < zmin) zmin = z; if (z > zmax) zmax = z; }
+  return { 被せ: new Float32Array(被せ), 範囲, 地面, 升目, 下げた点: Math.round(下げた点 / 1), zmin: Number.isFinite(zmin) ? zmin : 0, zmax: Number.isFinite(zmax) ? zmax : 0,
+    ms: +(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)).toFixed(0) };
+}
 // ══ 道路の高さ（縦断）を道路として決める・2026-12-04 ユーザー指摘「こんなに道路が急こう配なわけないがどうにかならないの」══
 // 【実測（大分・犬飼のあたり 33.0723,131.6373）】道路の帯は地面の高さをそのままなぞっていたので、
 //   ① 橋（中心線 27x3）は橋の下の谷（川）まで約15m潜ってまた上がる
@@ -479,8 +606,11 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
   // 端が橋・トンネルにつながる点か（地面を合わせるとき、その端より先へは広げない＝橋の下の谷を埋めない）
   const 橋の端 = new Uint8Array(M);
   for (let e = 0; e < A.length; e++) if (種[e] !== 0) { 橋の端[A[e]] = 1; 橋の端[B[e]] = 1; }
+  // 点ごとに、つながる辺の種類（ビット: 1<<種）。引く で「除いた種類の辺へ続く端より先」を切るのに使う
+  const 端の種 = new Uint8Array(M);
+  for (let e = 0; e < A.length; e++) { 端の種[A[e]] |= (1 << 種[e]); 端の種[B[e]] |= (1 << 種[e]); }
   for (let e = 0; e < A.length; e++) 辺.push({ ax: PX[A[e]], ay: PY[A[e]], bx: PX[B[e]], by: PY[B[e]], za: Z[A[e]], zb: Z[B[e]], hw: 幅[e], 種: 種[e],
-    ea: !!橋の端[A[e]], eb: !!橋の端[B[e]] });
+    ea: !!橋の端[A[e]], eb: !!橋の端[B[e]], ka: 端の種[A[e]], kb: 端の種[B[e]] });
   const 升目 = Math.max(20 / mpp, 1e-6), 表 = new Map(), 余白 = (o.余白m || 8) / mpp;
   辺.forEach((g, i) => {
     const r = g.hw + 余白;
@@ -489,12 +619,23 @@ function roadSurfaceBuild(lines, terrain, worldW, worldH, opt) {
     for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) { const k = 鍵(cx, cy); let a = 表.get(k); if (!a) 表.set(k, a = []); a.push(i); }
   });
   // 引く: いちばん近い辺（中心線から 半幅＋余白px 以内）の高さ。無ければ null
-  const 引く = (x, y, 余白px, 種の条件) => {
+  //   種の条件 … 辺の種類（0 通常・1 橋・2 トンネル）で絞る（省くと全部）
+  //   端の先を切る … 種の条件で除いた種類の辺へ続く端より先（0.5m を超えて先）の点には、その辺を使わない。
+  //     トンネルを除いて引いても、トンネルの入口で終わる手前の道路の辺が、入口より先（トンネルの上）の点に入口の高さを渡していた
+  //     （地面を道路に合わせる terrainConformRoads の「橋・トンネルの端より先は触らない」と同じ考え）
+  const 先の許し = 0.5 / mpp;
+  const 引く = (x, y, 余白px, 種の条件, 端の先を切る) => {
     const a = 表.get(鍵(Math.floor(x / 升目), Math.floor(y / 升目))); if (!a) return null;
     let 最 = null, 最d = Infinity;
+    let 除く種 = 0;
+    if (端の先を切る && 種の条件 != null) for (let k = 0; k < 3; k++) if (!種の条件(k)) 除く種 |= (1 << k);
     for (const i of a) {
       const g = 辺[i]; if (種の条件 != null && !種の条件(g.種)) continue;
       const vx = g.bx - g.ax, vy = g.by - g.ay, L2 = vx * vx + vy * vy;
+      if (除く種 && L2 > 0) {
+        const L = Math.sqrt(L2), s = ((x - g.ax) * vx + (y - g.ay) * vy) / L;
+        if ((s < -先の許し && (g.ka & 除く種)) || (s > L + 先の許し && (g.kb & 除く種))) continue;
+      }
       const t = L2 > 0 ? Math.max(0, Math.min(1, ((x - g.ax) * vx + (y - g.ay) * vy) / L2)) : 0;
       const ex = x - (g.ax + vx * t), ey = y - (g.ay + vy * t), d2 = ex * ex + ey * ey, lim = g.hw + 余白px;
       if (d2 <= lim * lim && d2 < 最d) { 最d = d2; 最 = { z: g.za + (g.zb - g.za) * t, d: Math.sqrt(d2), hw: g.hw, 種: g.種 }; }

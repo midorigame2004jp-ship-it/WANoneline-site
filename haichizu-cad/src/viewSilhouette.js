@@ -18,7 +18,9 @@
 //   - vsIsPlainPrism(立体ら, 記録) … 立体が記録の四角（底面×下端〜上端）どおりか。どおりなら図面は今まで通り記録から描く
 //       （取り込んだ建物が数千件あっても重くしない・見た目も1つも変えない）。
 //
-// 【制限】隠れた側の外形の線（凹んだ形の奥にある折れ目）も線として出る（隠れ線は消していない）。今までの四角でも奥のブロックの線は出ていた。
+// 【線は外周だけ・2026-12-06 ユーザー裁定「3次元図で建物を作るにした時と同じ表示にしろ」】普通の建屋は図面で「塗り＋外周線」だけを描く。
+//   立体から作る外形も同じにする＝外形の線のうち、**片側だけが建屋の内側**になる部分だけを残す（隠れた側の折れ目・内側の線は引かない）。
+//   旗 window.__VIEW_SOLID_OUTLINE_ONLY = false で従来（外形の線を全部引く＝奥の折れ目も出る）。
 //   ボディ（立体エディタの CSG）はこれを使わない（manifold の project() で正しい輪郭を作る・App.jsx の _renderCsgBodies2D）。
 // 【座標】立体の頂点は x, y がグリッド・z がメートル（blockToSolid と同じ）。写し方（proj）は (x, y, zM) → [u, v] を返す関数。
 // 【葉モジュール】ここから他のファイルを呼ばない。
@@ -107,7 +109,65 @@ function vsSilhouette(solids, proj) {
     if (!引く) { const s0 = S[0]; for (let i = 1; i < S.length; i++) if (S[i] !== s0) { 引く = true; break; } }
     if (引く && !写した辺.has(kk)) { 写した辺.add(kk); edges.push([e.pa[0], e.pa[1], e.pb[0], e.pb[1]]); }
   }
-  return { d, edges, box: { x0: bx0, y0: by0, x1: bx1, y1: by1 } };
+  const 外周 = (typeof window !== 'undefined' && window.__VIEW_SOLID_OUTLINE_ONLY === false) ? edges
+    : vsOuterOnly(edges, 写した.filter(q => Math.abs(q.A) > 小).map(q => q.P), { x0: bx0, y0: by0, x1: bx1, y1: by1 });
+  return { d, edges: 外周, box: { x0: bx0, y0: by0, x1: bx1, y1: by1 } };
+}
+
+// 外形の線から外周だけを残す（片側だけが塗りの内側になる部分）。
+//   線は互いの交点・他の線の端で切り、切れ端ごとに中点の両脇（少しだけ外へ）が塗りの内か外かを見る。
+//   塗りの内か＝写した面（つぶれていない多角形）のどれかの中か。戻り: [[u1,v1,u2,v2]]
+function vsOuterOnly(edges, polys, box) {
+  if (!edges.length || !polys.length) return edges;
+  const 大 = Math.hypot((box.x1 - box.x0) || 1, (box.y1 - box.y0) || 1);
+  const eps = Math.max(1e-3, 大 * 1e-4);
+  const 箱ら = polys.map(P => { let a = Infinity, b = Infinity, c = -Infinity, e = -Infinity;
+    for (const p of P) { if (p[0] < a) a = p[0]; if (p[0] > c) c = p[0]; if (p[1] < b) b = p[1]; if (p[1] > e) e = p[1]; } return [a, b, c, e]; });
+  const 中か = (x, y) => {
+    for (let k = 0; k < polys.length; k++) {
+      const bb = 箱ら[k]; if (x < bb[0] || x > bb[2] || y < bb[1] || y > bb[3]) continue;
+      const P = polys[k]; let 内 = false;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+        const xi = P[i][0], yi = P[i][1], xj = P[j][0], yj = P[j][1];
+        if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) 内 = !内;
+      }
+      if (内) return true;
+    }
+    return false;
+  };
+  const 出 = [], 済 = new Set();
+  for (let i = 0; i < edges.length; i++) {
+    const [ax, ay, bx, by] = edges[i];
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy; if (!(L2 > 1e-12)) continue;
+    const ts = [0, 1];
+    for (let j = 0; j < edges.length; j++) {
+      if (j === i) continue;
+      const [cx, cy, ex, ey] = edges[j];
+      const fx = ex - cx, fy = ey - cy, den = dx * fy - dy * fx;
+      if (Math.abs(den) > 1e-12) {
+        const t = ((cx - ax) * fy - (cy - ay) * fx) / den, u = ((cx - ax) * dy - (cy - ay) * dx) / den;
+        if (t > 1e-9 && t < 1 - 1e-9 && u > -1e-9 && u < 1 + 1e-9) ts.push(t);
+      } else {
+        // 平行：同じ直線に乗る相手の端で切る
+        for (const [px, py] of [[cx, cy], [ex, ey]]) {
+          const cr = (px - ax) * dy - (py - ay) * dx; if (Math.abs(cr) > eps * Math.sqrt(L2)) continue;
+          const t = ((px - ax) * dx + (py - ay) * dy) / L2; if (t > 1e-9 && t < 1 - 1e-9) ts.push(t);
+        }
+      }
+    }
+    ts.sort((p, q) => p - q);
+    const L = Math.sqrt(L2), nx = -dy / L, ny = dx / L;
+    for (let k = 0; k + 1 < ts.length; k++) {
+      const t0 = ts[k], t1 = ts[k + 1]; if (t1 - t0 < 1e-9) continue;
+      const mx = ax + dx * (t0 + t1) / 2, my = ay + dy * (t0 + t1) / 2;
+      if (中か(mx + nx * eps, my + ny * eps) === 中か(mx - nx * eps, my - ny * eps)) continue;
+      const x1 = ax + dx * t0, y1 = ay + dy * t0, x2 = ax + dx * t1, y2 = ay + dy * t1;
+      const k1 = x1.toFixed(2) + ',' + y1.toFixed(2), k2 = x2.toFixed(2) + ',' + y2.toFixed(2);
+      const kk = k1 < k2 ? k1 + '|' + k2 : k2 + '|' + k1; if (済.has(kk)) continue; 済.add(kk);
+      出.push([x1, y1, x2, y2]);
+    }
+  }
+  return 出;
 }
 
 // その高さ（メートル）で切った形（水平断面）。戻り: { d: 塗りの path（輪にできた分）, edges: [[x1,y1,x2,y2]], box } ／ 切り口が無ければ null

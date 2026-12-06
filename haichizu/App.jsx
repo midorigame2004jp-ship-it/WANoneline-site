@@ -1222,7 +1222,8 @@ const IMP_COLOR_KINDS = [
   { key: '無壁舎', label: '無壁舎（屋根だけの建物）' },
   { key: 'タンク', label: 'タンク' },
   { key: '崩れ',   label: '形が崩れたタンク（円と見なせない）' },
-  // 【その他・2026-12-02 ユーザー指示「その他（実データの建物）も設ける」】種類を持たない建物（高さ付きの実データ〔Zenodo〕など）。
+  // 【その他・2026-12-02 ユーザー指示「その他（実データの建物）も設ける」】種類を持たない建物（地理院の建物の種類に当たらない物）。
+  //   ★2026-12-06 ユーザー指示「Zenodo は役立たずだったので窓から何から全部消して」で Zenodo の取り込みは消した。
   //   従来は取り込みの通し番号で色を振っていた（BLD_COLORS）。既定はその中の1色
   { key: 'その他', label: 'その他（実データの建物など）' },
 ];
@@ -1736,6 +1737,50 @@ window.App = function App() {
     const e = ブロックの箱[k]; if (!e || !Number.isFinite(e.x0)) return b;
     return Object.assign({}, b, { pxMinX: e.x0, pxMaxX: e.x1, pxMinY: e.y0, pxMaxY: e.y1, zBottom: e.z0, zTop: e.z1, _立体の形: true });
   };
+  // ════ 2Dの図の面の取っ手・2026-12-06 ════
+  //   ユーザー裁定「（立体から作った建屋は取っ手を出さない、は）ダメだろ。手段が何であろうとユーザーからしたら同じ図だろ」。
+  //   その棟の立体の面のうち、**この図の向きに垂直な面**（図では線に写る）に取っ手を出す。つまむと面の押し引きの口
+  //   （_面を押し引きする＝3次元図の押し引きと同じ）を呼ぶ。平面図＝側面（法線が水平）／断面図＝法線が x-z 面の中／側面図＝y-z 面の中。
+  //   使う棟: 断面・頂点を直に動かせない棟（押し出し）と、立体が記録の四角どおりでない棟。直に動かせる四角どおりの棟は従来の取っ手。
+  //   掃引の立体で記録を直せない面（回す・沿わせる・らせん）は出さない（押し引きの道が無い＝3次元図でも動かない）。
+  //   旗 window.__VIEW_FACE_HANDLES = false で出さない（従来）
+  const _面の取っ手を使うか = (blk, bid, bi) => !(typeof window !== 'undefined' && window.__VIEW_FACE_HANDLES === false) && !!blk
+    && (!(typeof canEditPointsDirectly === 'function' ? canEditPointsDirectly(blk) : !blk.sweep) || _図の形.ブロック.has(bid + '|' + bi));
+  const _面の取っ手 = (bid, bi, 向き, 太さ) => {
+    const bld = (buildings || []).find(b => b.id === bid);
+    const blk = bld && bld.blocks && bld.blocks[bi];
+    if (!_面の取っ手を使うか(blk, bid, bi)) return [];
+    const 直 = typeof canEditPointsDirectly === 'function' ? canEditPointsDirectly(blk) : !blk.sweep;
+    const _zk = _bldZPx(1);
+    const 写す = 向き === 'plan' ? (v => [v.x, v.y]) : 向き === 'elev' ? (v => [v.x, GL_Y - v.z * _zk]) : (v => [v.y, GL_Y - v.z * _zk]);
+    const 奥 = 向き === 'plan' ? 'nz' : 向き === 'elev' ? 'ny' : 'nx';
+    const out = [];
+    for (const sd of (solids || [])) {
+      if (!sd || sd.buildingId !== bid || (Number.isFinite(sd.blockIdx) ? sd.blockIdx : 0) !== bi) continue;
+      for (const f of (sd.faces || [])) {
+        const n = f.normal || {}; const L = Math.hypot(n.nx || 0, n.ny || 0, n.nz || 0); if (!(L > 1e-9)) continue;
+        if (Math.abs((n[奥] || 0) / L) > 0.02) continue;
+        const 記録で = _記録で押し引きする面か(blk, f);
+        if (!記録で && (!直 || typeof pushPullFace !== 'function')) continue;
+        // 図の上での外向き（単位）。断面図・側面図の縦は上が +z（図の y は下向き）
+        let dx = 向き === 'side' ? n.ny : n.nx, dy = 向き === 'plan' ? n.ny : -n.nz;
+        const dl = Math.hypot(dx, dy); if (!(dl > 1e-6)) continue; dx /= dl; dy /= dl;
+        const ps = (f.vertices || []).map(写す); if (ps.length < 2) continue;
+        const tx = -dy, ty = dx; let lo = Infinity, hi = -Infinity, c = 0;
+        for (const q of ps) { const t = q[0] * tx + q[1] * ty; if (t < lo) lo = t; if (t > hi) hi = t; c += q[0] * dx + q[1] * dy; }
+        c /= ps.length;
+        if (!(hi - lo > 0.5)) continue;
+        const x1 = tx * lo + dx * c, y1 = ty * lo + dy * c, x2 = tx * hi + dx * c, y2 = ty * hi + dy * c;
+        out.push(<line key={'fh' + 向き + f.id} data-bld-face-handle={f.id} x1={x1} y1={y1} x2={x2} y2={y2}
+          stroke="#3B82F6" strokeWidth={太さ} opacity={0.4}
+          style={{ cursor: Math.abs(dx) > Math.abs(dy) ? 'ew-resize' : 'ns-resize', pointerEvents: 'auto' }}
+          onMouseDown={ev => { ev.stopPropagation(); ev.preventDefault();
+            setBldAction({ type: 'faceMove', bid, bi, view: 向き, dir: [dx, dy], faceId: f.id,
+              startMouse: { x: ev.clientX, y: ev.clientY }, 元の立体: sd, 元の棟: blk, 最後: 0 }); }} />);
+      }
+    }
+    return out;
+  };
   const 棟の大きさ = useMemo(() => {
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0)
       ? METERS_PER_PX : 0.1;
@@ -2072,6 +2117,17 @@ window.App = function App() {
     clearTimeout(bldTimerRef.current);
   }, []);
 
+  // 【押している間は区切らない・2026-12-06】変化が 0.2秒止まったら1段にする作りなので、ドラッグ中に描き直しが重いと
+  //   1回のドラッグが2段以上に分かれていた（実測: 取っ手で 4m 伸ばして Ctrl+Z すると 2.4m 戻った所で止まる）。
+  //   左ボタンを押している間は時間で区切らず、離したとき（下の onUp）に1段にする。旗 window.__UNDO_DRAG_ONE_STEP = false で従来
+  const 押下中Ref = useRef(false);
+  useEffect(() => {
+    const 押 = (e) => { if (e.button === 0) 押下中Ref.current = true; };
+    const 離 = () => { 押下中Ref.current = false; };
+    window.addEventListener('mousedown', 押, true); window.addEventListener('mouseup', 離, true); window.addEventListener('blur', 離);
+    return () => { window.removeEventListener('mousedown', 押, true); window.removeEventListener('mouseup', 離, true); window.removeEventListener('blur', 離); };
+  }, []);
+  const _時間で区切る = () => { if (押下中Ref.current && !(typeof window !== 'undefined' && window.__UNDO_DRAG_ONE_STEP === false)) return; bldCommitSnap(); };
   useEffect(() => {
     const prev = bldPrevRef.current;
     bldPrevRef.current = { bld: buildings, bodies, areas: groundAreas, planes };
@@ -2094,10 +2150,10 @@ window.App = function App() {
       bldMouseUpRef.current = onUp;
       window.addEventListener('mouseup', onUp, { once: true });
       clearTimeout(bldTimerRef.current);
-      bldTimerRef.current = setTimeout(() => bldCommitSnap(), 200);
+      bldTimerRef.current = setTimeout(_時間で区切る, 200);
     } else {
       clearTimeout(bldTimerRef.current);
-      bldTimerRef.current = setTimeout(() => bldCommitSnap(), 200);
+      bldTimerRef.current = setTimeout(_時間で区切る, 200);
     }
     bldRedoRef.current = [];
   }, [buildings, bodies, groundAreas, planes, bldCommitSnap]);
@@ -2647,7 +2703,7 @@ window.App = function App() {
       // 【自己交差した輪は足さない・2026-11-24 Codex監査の条件】
       //   面は穴を持てない（SPEC §3.7）。自己交差すると blockToSolid が符号付き面積で向きを決めるので
       //   壁の法線が一部内向きになり、上面の塗りも乱れる。検査の式は csgCore の csgPolyContour に
-      //   既にあるので二重に書かず、ここで呼ぶ（Zenodo の取り込みも同時に守れる）。
+      //   既にあるので二重に書かず、ここで呼ぶ。
       if (typeof csgPolyContour === 'function') {
         // ★ csgPolyContour は **[x, y] の配列**を受ける（{x,y} を渡すと必ず null ＝全部捨てる）
         const _c = csgPolyContour(pts.map(q => [q.x, q.y]));
@@ -2749,7 +2805,7 @@ window.App = function App() {
       }
       const 点 = (shape && typeof blockShapePoints === "function") ? blockShapePoints(shape) : pts;
       c++;
-      // 【実データの高さがあれば使う・2026-11-23】Zenodo の建物データは Height（m）を持つ。
+      // 【高さがあれば使う・2026-11-23】取り込み元が高さ（m）を渡せばそれを使う。
       //   国土地理院のベクトルタイルには高さが無いので、そちらは仮の値のまま。
       //   どちらから来たかは _src.由来 に残す（取り込み元ごとに分岐を増やさない）。
       const 高 = (typeof it.height === "number" && it.height > 0) ? it.height : NEW_BLD_H_M;
@@ -2764,7 +2820,7 @@ window.App = function App() {
       const 高底 = _GL.乗せた ? _GL.z : 0;
       const blk = {
         points: 点, zBottom: 高底, zTop: 高底 + 高,
-        _src: { 由来: it.由来 || (it.ftCode != null ? "gsi-bvmap" : "zenodo"), key: it.key,
+        _src: { 由来: it.由来 || (it.ftCode != null ? "gsi-bvmap" : "取込"), key: it.key,
                 // 乗せた標高（m）と高さ。後から地面を作り直したとき「手で直していないか」を見分ける
                 GL: _GL.乗せた ? 高底 : null, 高さm: 高,
                 ftCode: it.ftCode, 種別: it.種別, 高さ未確定: !(typeof it.height === "number" && it.height > 0),
@@ -2788,7 +2844,7 @@ window.App = function App() {
       // 【色は取り込み元（レイヤの表）が決める・2026-11-24】
       //   ここに `if (種別 === "道路")` を書かない。gsiTiles.js の GSI_IMPORT_LAYERS が it.color を渡す。
       // 【種類ごとに選んだ色で取り込む・2026-12-02】選んでいなければ既定＝従来と同じ色（IMP_COLOR_DEFAULT）。
-      //   地理院の建物でないもの（Zenodo の実データ等）は従来どおり（取り込み元の色・通し番号の色）
+      //   地理院の建物の種類でないものは「その他」の色
       const _色の種類 = impColorKindOf(it.種別, _いびつ);
       const _選んだ色 = (_色の種類 && !(typeof window !== 'undefined' && window.__IMPORT_COLOR_PICK === false))
         ? (impColorsRef.current || IMP_COLOR_DEFAULT)[_色の種類] : null;
@@ -4789,8 +4845,49 @@ window.App = function App() {
       }) };
     }));
   };
+  // ════ 面の押し引きの口は1つ・2026-12-06 ════
+  //   ユーザー裁定「手段が何であろうとユーザーからしたら同じ図だろ」。3次元図の矢印・設定窓・平面図／断面図／側面図の取っ手が
+  //   **同じこれ**を呼ぶ（入口ごとに形の変え方を書かない）。押し始めた立体と棟から、距離 d（m・外向きが正）だけ押し引きした形にする。
+  //   - 押し出しの棟（twistBlockPushPull が扱える面）… 記録（断面・押し出しの長さ・置く位置）を直す。立体は記録から作り直される
+  //     （従来は立体の面を押す pushPullFace が掃引の立体を扱わず、3次元図の押し引きも効いていなかった）
+  //   - それ以外 … 従来どおり立体の面を押して、建屋の記録へ書き戻す
+  //   旗 window.__PP_TWIST_RECORD = false で従来（押し出しの棟も立体の面を押す＝効かない）
+  const _記録で押し引きする面か = (棟, 面) => !(typeof window !== 'undefined' && window.__PP_TWIST_RECORD === false)
+    && typeof canPushPullBlockFace === 'function' && typeof twistBlockPushPull === 'function' && canPushPullBlockFace(棟, 面);
+  const _棟を置き換える = (bid, bi, 新棟) => setBuildings(prev => prev.map(b => (b.id !== bid || !b.blocks || b.blocks[bi] === 新棟) ? b
+    : Object.assign({}, b, { blocks: b.blocks.map((blk, i) => i === bi ? 新棟 : blk) })));
+  const _面を押し引きする = (元, 元の棟, faceId, d) => {
+    if (!元) return;
+    const bi = Number.isFinite(元.blockIdx) ? 元.blockIdx : 0;
+    const 面 = (元.faces || []).find(f => f.id === faceId);
+    if (元の棟 && 面 && _記録で押し引きする面か(元の棟, 面)) {
+      const 新棟 = Math.abs(d) < 1e-9 ? 元の棟 : (twistBlockPushPull(元の棟, 面, d) || 元の棟);
+      _棟を置き換える(元.buildingId, bi, 新棟);
+      // 立体もその場で作り直す（プレス/プルの窓・矢印のドラッグの間は自動の作り直し SOLID_SYNC が止まるため。
+      //   作り方は自動の作り直しと同じ blockSolidsOf＝記録から作る1つの道）。
+      //   止まっていないとき（2Dの図の取っ手）は自動に任せる（ここで先に書くと、取り消しの控えに変えた後の立体が入る）
+      const 止まっている = !!ppDragRef.current || !!(ppSessRef.current && ppSessRef.current.種 === 'bld');
+      const bld0 = 止まっている ? (buildingsRef.current || []).find(b => b.id === 元.buildingId) : null;
+      if (bld0 && bld0.blocks && typeof blockSolidsOf === 'function') {
+        const bld1 = Object.assign({}, bld0, { blocks: bld0.blocks.map((x, i) => i === bi ? 新棟 : x) });
+        const 新ら = blockSolidsOf(bld1, 新棟, bi) || [];
+        const 同じ棟 = (x) => x && x.buildingId === 元.buildingId && (Number.isFinite(x.blockIdx) ? x.blockIdx : 0) === bi;
+        const 出 = []; let 入れた = false;
+        for (const x of (solidsRef.current || [])) { if (同じ棟(x)) { if (!入れた) { 出.push(...新ら); 入れた = true; } } else 出.push(x); }
+        if (!入れた) 出.push(...新ら);
+        if (新ら.length) setSolidsDirect(出);
+      }
+      return;
+    }
+    const 新 = (Math.abs(d) < 1e-9 || typeof pushPullFace !== 'function') ? 元 : pushPullFace(元, faceId, d);
+    setSolidsDirect(solidsRef.current.map(x => x.id === 元.id ? 新 : x));
+    if (新 === 元) { if (元の棟) _棟を置き換える(元.buildingId, bi, 元の棟); return; }
+    _押し引きを建屋へ書き戻す(元, 新);
+  };
   // 建屋の面：押し始めた形から距離 d だけ押し引きした形にする（d=0 は押し始めた形そのもの＝キャンセルもこれ）
   const _プレスプルの形を当てる = (s, d) => {
+    const _面0 = ((s.元の立体 && s.元の立体.faces) || []).find(f => f.id === s.faceId);
+    if (s.元の棟 && _面0 && _記録で押し引きする面か(s.元の棟, _面0)) { _面を押し引きする(s.元の立体, s.元の棟, s.faceId, d); return; }
     const 元 = s.元の立体;
     const 新 = (Math.abs(d) < 1e-9 || typeof pushPullFace !== 'function') ? 元 : pushPullFace(元, s.faceId, d);
     setSolidsDirect(solidsRef.current.map(x => x.id === s.solidId ? 新 : x));
@@ -9980,10 +10077,8 @@ window.App = function App() {
       // 立体エディタ（CSGボディ）。建物エディタと同じく既定は最小化
       bodyEditor: { x: Math.round(W * 0.2), y: y0 + Math.round(H * 0.15), w: 420, h: Math.min(620, Math.round(H * 0.7)), z: 21, minimized: true },
       // 国土地理院の窓（2026-11-22）。既定は最小化＝建物・立体エディタと同じ
-      // Zenodo の建物データ（高さ付き）・2026-11-23。
       // 【窓を足したら必ずここにも足す】winState に無い id を FloatWin へ渡すと
       //   「Cannot read properties of undefined (reading 'hidden')」で**画面全体が落ちる**。
-      zenodo: { x: Math.round(W * 0.30), y: y0 + Math.round(H * 0.18), w: Math.min(560, Math.round(W * 0.4)), h: Math.min(340, Math.round(H * 0.4)), z: 23, minimized: true },
       gsi: { x: Math.round(W * 0.25), y: y0 + Math.round(H * 0.12), w: Math.min(720, Math.round(W * 0.5)), h: Math.min(560, Math.round(H * 0.7)), z: 22, minimized: true },
     };
   });
@@ -10507,6 +10602,17 @@ window.App = function App() {
   useEffect(() => {
     if (!bldAction) return;
     const onMove = (e) => {
+      // 2Dの図の面の取っ手（_面の取っ手）。図の上の外向きへ動かした量（m・0.1m 刻み）だけ、面の押し引きの口で押し引きする
+      if (bldAction.type === 'faceMove') {
+        const zoom = bldAction.view === 'elev' ? elevZoom : bldAction.view === 'side' ? sideZoom : planZoom;
+        const ux = (e.clientX - bldAction.startMouse.x) / zoom, uy = (e.clientY - bldAction.startMouse.y) / zoom;
+        const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+        const dM = +(Math.round((ux * bldAction.dir[0] + uy * bldAction.dir[1]) * mpp / 0.1) * 0.1).toFixed(4);
+        if (dM === bldAction.最後) return;
+        bldAction.最後 = dM;
+        _面を押し引きする(bldAction.元の立体, bldAction.元の棟, bldAction.faceId, dM);
+        return;
+      }
       if (bldAction.type === 'resize') {
         const zoom = bldAction.view === 'elev' ? elevZoom : bldAction.view === 'side' ? sideZoom : planZoom;
         let delta;
@@ -11145,6 +11251,12 @@ window.App = function App() {
   useEffect(() => {
     if (!ppDrag) return;
     let _lastNewSolid = null; // onMove内の最新solidをクロージャで保持（stateより確実）
+    // 押し始めの棟（押し出しの棟は記録を直す・面の押し引きの口 _面を押し引きする と同じ判定）
+    const _棟0 = (() => { const st = ppDrag.startSolid; if (!st) return null;
+      const b = (buildingsRef.current || []).find(x => x.id === st.buildingId);
+      return (b && b.blocks && b.blocks[Number.isFinite(st.blockIdx) ? st.blockIdx : 0]) || null; })();
+    const _面0 = ppDrag.startSolid && (ppDrag.startSolid.faces || []).find(f => f.id === ppDrag.faceId);
+    const _記録で = !!(_棟0 && _面0 && _記録で押し引きする面か(_棟0, _面0));
     const onMove = (e) => {
       // 縦横同じ倍率で図の座標へ直す（別々の倍率だと横だけ効きが変わる）
       const _a = _cabClientToView(e.clientX, e.clientY);
@@ -11163,6 +11275,7 @@ window.App = function App() {
       //   距離を書く口へ渡すだけ。0.1m 刻み（押し出しの矢印と同じ）。確定は OK のとき
       if (ppDrag.窓) { プレスプルの距離を書く(+(Math.round((ppDrag.d0 + _depthM) / 0.1) * 0.1).toFixed(4)); return; }
       if (ppDrag.csg) { _lastNewSolid = _depthM; setCsgPush({ ...ppDrag.csg, depthM: _depthM }); return; }
+      if (_記録で) { _面を押し引きする(ppDrag.startSolid, _棟0, ppDrag.faceId, Math.round(_depthM / 0.1) * 0.1); return; }
       const _newSolid = pushPullFace(ppDrag.startSolid, ppDrag.faceId, _depthM);
       // 診断: window.__PP_TRACE = true のときだけ、押し出しの内訳を出す
       if (typeof window !== 'undefined' && window.__PP_TRACE) {
@@ -20518,7 +20631,7 @@ window.App = function App() {
         }}
         style={{ cursor: "pointer", pointerEvents: "auto" }}>
         {/* 一体化した塗り（stroke無し → 内部壁が消える） */}
-        <path data-bld-rect="1" d={_形P ? _形P.d : pathD} {...(_形P ? { 'data-bld-from-solid': 'plan' } : {})} fill={blocks[0].color} opacity={isSel ? 0.35 : 0.18} fillRule="nonzero" stroke="none" />
+        <path data-bld-rect="1" data-bld-fill={bid} d={_形P ? _形P.d : pathD} {...(_形P ? { 'data-bld-from-solid': 'plan' } : {})} fill={blocks[0].color} opacity={isSel ? 0.35 : 0.18} fillRule="nonzero" stroke="none" />
         {/* 立体から作った外周線（四角どおりでない建屋） */}
         {_形P && _形P.edges.length > 0 && <path data-bld-outline={bid} fill="none"
           d={_segsToPathD(_形P.edges.map(e => ({ x1: e[0], y1: e[1], x2: e[2], y2: e[3] })))}
@@ -20600,6 +20713,10 @@ window.App = function App() {
         })}
         {/* 平面図: 辺ハンドル（中央掴み=辺全体移動、端掴み=部分押し出し）+ 頂点ハンドル */}
         {isSel && blocks.map((b, bi) => {
+          // 押し出しの棟・立体が四角どおりでない棟は、立体の面の取っ手（_面の取っ手＝3次元図の押し引きと同じ口・2026-12-06）
+          { const _bi = b.blockIdx != null ? b.blockIdx : bi;
+            const _生 = ((buildings.find(x => x.id === bid) || {}).blocks || [])[_bi];
+            if (_面の取っ手を使うか(_生, bid, _bi)) return <g key={`fh${bi}`}>{_面の取っ手(bid, _bi, 'plan', 6)}</g>; }
           // 円柱は頂点・辺のハンドルを出さない（近似の48角形をいじらせない）
           if (b.shape) return null;
           // 【2026-10-06】掃引・回転体の points は『断面の点列』。直に動かすと断面が壊れ、
@@ -21138,17 +21255,6 @@ window.App = function App() {
             onBuildings={importMapBuildings}
             onRemoveBuildings={removeMapBuildings}
           />
-        </FloatWin>
-      )}
-
-      {/* Zenodo の建物データ（高さ付き）・2026-11-23。読み取りは server.js の /zenodo/buildings。
-          国土地理院のベクトルタイルには高さが無いので、高さが要るときはこちらを使う。
-          取り込みの入口は importMapBuildings 1つ（地理院と共用＝足す所を増やさない）。 */}
-      {(typeof window === 'undefined' || window.__ZENODO_WINDOW !== false) && (
-        <FloatWin id="zenodo" title="Zenodo（建物・高さ付き）"
-          winState={winState} setWinState={setWinState} bringFront={bringFront}
-          overflow="hidden">
-          <ZenodoPanel onBuildings={importMapBuildings} onRemoveBuildings={removeMapBuildings} />
         </FloatWin>
       )}
 
@@ -22550,7 +22656,7 @@ window.App = function App() {
                   return { x1: _e.x0, y1: GL_Y - zT, x2: _e.x1, y2: GL_Y - zBot, zBot, zT, b }; }).filter(Boolean));
                 // 一体化 path (fill-rule nonzero)
                 const pathD = _形V ? _形V.d : rects.map(r => `M${r.x1},${r.y1}L${r.x2},${r.y1}L${r.x2},${r.y2}L${r.x1},${r.y2}Z`).join(" ");
-                ls.push(<path key={`ebf${bid}`} data-bld-rect="1" d={pathD} {...(_形V ? { 'data-bld-from-solid': 'elev' } : {})} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
+                ls.push(<path key={`ebf${bid}`} data-bld-rect="1" data-bld-fill={bid} d={pathD} {...(_形V ? { 'data-bld-from-solid': 'elev' } : {})} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
                   opacity={_見えない ? 0 : (isSel ? 0.35 : 0.18)} fillRule="nonzero" stroke="none"
                   style={{ pointerEvents: "auto", cursor: "pointer" }}
                   onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('elev'); } }}
@@ -22626,10 +22732,15 @@ window.App = function App() {
                     inside: (x, y) => x > _x0 && x < _x1 && y > _yT && y < _yB }));
                 }
                 // エッジハンドル（選択時）
-                // 立体から作った建屋はつまみを出さない（つまみは記録の四角を動かすので、立体と食い違った所に出る）
-                if (isSel && !_形V) {
+                // 押し出しの棟・立体が四角どおりでない棟は、立体の面の取っ手（_面の取っ手＝3次元図の押し引きと同じ口・2026-12-06）。
+                //   直に動かせる四角どおりの棟は従来の取っ手（記録の四角を動かす）
+                if (isSel) {
                   rects.forEach((r, ri) => {
                     const b = r.b;
+                    const _bi = b.blockIdx != null ? b.blockIdx : 0;
+                    const _生 = ((buildings.find(x => x.id === bid) || {}).blocks || [])[_bi];
+                    if (_面の取っ手を使うか(_生, bid, _bi)) { ls.push(..._面の取っ手(bid, _bi, 'elev', 6/_ez)); return; }
+                    // ここに来るのは直に動かせる四角どおりの棟（同じ建屋に立体から作る棟があっても、この棟の四角は立体の箱と同じ）
                     ls.push(<line key={`eht${bid}${ri}`} x1={r.x1} y1={r.y1} x2={r.x2} y2={r.y1}
                       stroke="#3B82F6" strokeWidth={6/_ez} opacity={0.4} style={{cursor:"ns-resize",pointerEvents:"auto"}}
                       onMouseDown={ev=>{ev.stopPropagation();ev.preventDefault();setBldAction({type:'resize',bid,bi:b.blockIdx,field:'zTop',startMouse:ev.clientY,origVal:r.zT,view:'elev'});}} />);
@@ -23049,7 +23160,7 @@ window.App = function App() {
                   if (!_e || !Number.isFinite(_e.x0)) return null; const zBot = _bldZPx(_e.z0), zT = _bldZPx(_e.z1);
                   return { x1: _e.y0, y1: GL_Y - zT, x2: _e.y1, y2: GL_Y - zBot, zBot, zT, b }; }).filter(Boolean));
                 const pathD = _形V ? _形V.d : rects.map(r => `M${r.x1},${r.y1}L${r.x2},${r.y1}L${r.x2},${r.y2}L${r.x1},${r.y2}Z`).join(" ");
-                ls.push(<path key={`sbf${bid}`} data-bld-rect="1" d={pathD} {...(_形V ? { 'data-bld-from-solid': 'side' } : {})} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
+                ls.push(<path key={`sbf${bid}`} data-bld-rect="1" data-bld-fill={bid} d={pathD} {...(_形V ? { 'data-bld-from-solid': 'side' } : {})} fill={blocks[0].color} {...(_見えない ? { 'data-bld-proxy': bid } : {})}
                   opacity={_見えない ? 0 : (isSel ? 0.35 : 0.18)} fillRule="nonzero" stroke="none"
                   style={{ pointerEvents: "auto", cursor: "pointer" }}
                   onMouseEnter={() => { if (!bldEditMode) { setHovBldId(bid); setHovBldView('side'); } }}
@@ -23121,10 +23232,16 @@ window.App = function App() {
                     ],
                     inside: (x, y) => x > _x0 && x < _x1 && y > _yT && y < _yB }));
                 }
-                // 立体から作った建屋はつまみを出さない（つまみは記録の四角を動かすので、立体と食い違った所に出る）
-                if (isSel && !_形V) {
+                // エッジハンドル（選択時）
+                // 押し出しの棟・立体が四角どおりでない棟は、立体の面の取っ手（_面の取っ手＝3次元図の押し引きと同じ口・2026-12-06）。
+                //   直に動かせる四角どおりの棟は従来の取っ手（記録の四角を動かす）
+                if (isSel) {
                   rects.forEach((r, ri) => {
                     const b = r.b;
+                    const _bi = b.blockIdx != null ? b.blockIdx : 0;
+                    const _生 = ((buildings.find(x => x.id === bid) || {}).blocks || [])[_bi];
+                    if (_面の取っ手を使うか(_生, bid, _bi)) { ls.push(..._面の取っ手(bid, _bi, 'side', 6/_sz)); return; }
+                    // ここに来るのは直に動かせる四角どおりの棟（同じ建屋に立体から作る棟があっても、この棟の四角は立体の箱と同じ）
                     ls.push(<line key={`sht${bid}${ri}`} x1={r.x1} y1={r.y1} x2={r.x2} y2={r.y1}
                       stroke="#3B82F6" strokeWidth={6/_sz} opacity={0.4} style={{cursor:"ns-resize",pointerEvents:"auto"}}
                       onMouseDown={ev=>{ev.stopPropagation();ev.preventDefault();setBldAction({type:'resize',bid,bi:b.blockIdx,field:'zTop',startMouse:ev.clientY,origVal:r.zT,view:'side'});}} />);
