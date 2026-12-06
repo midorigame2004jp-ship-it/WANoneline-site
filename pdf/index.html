@@ -675,6 +675,11 @@
       cursor: crosshair;
     }
 
+    .page-stage.is-dragging-annotation,
+    .page-stage.is-dragging-annotation #annotationLayer {
+      cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2221%22%20height%3D%2221%22%20viewBox%3D%220%200%2021%2021%22%3E%3Cpath%20d%3D%22M10.5%202V7%20M10.5%2014V19%20M2%2010.5H7%20M14%2010.5H19%22%20stroke%3D%22white%22%20stroke-width%3D%223%22%2F%3E%3Cpath%20d%3D%22M10.5%202V7%20M10.5%2014V19%20M2%2010.5H7%20M14%2010.5H19%22%20stroke%3D%22%23202020%22%2F%3E%3C%2Fsvg%3E") 10 10, crosshair;
+    }
+
     .page-stage-inner {
       display: grid;
       min-width: 100%;
@@ -2613,6 +2618,8 @@ window.PakuribatText ??= (()=>{
       "tool-draw",
       "is-panning"
     );
+
+    el.pageStage.classList.toggle("is-dragging-annotation", !!state.drag);
 
     if (state.tool === TOOLS.HAND) {
       el.pageStage.classList.add("tool-hand");
@@ -8518,6 +8525,159 @@ cgo8PC9TaXplIDEyCi9Sb290IDcgMCBSCi9JbmZvIDEgMCBSPj4Kc3RhcnR4cmVmCjk5NDcKJSVF
 T0YK
   </script>
 
+  <!-- A two-page sample with aligned rows, numbers and a missing cell. -->
+  <script id="pkExcelExportSample" type="application/octet-stream">
+JVBERi0xLjcKJcK1wrYKCjEgMCBvYmoKPDwvVHlwZS9DYXRhbG9nL1BhZ2VzIDIgMCBSPj4KZW5k
+b2JqCgoyIDAgb2JqCjw8L1R5cGUvUGFnZXMvQ291bnQgMi9LaWRzWzQgMCBSIDM5IDAgUl0+Pgpl
+bmRvYmoKCjMgMCBvYmoKPDwvRm9udDw8L2phcGFuIDUgMCBSL2hlbHYgMjMgMCBSPj4+PgplbmRv
+YmoKCjQgMCBvYmoKPDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA0NjUgMjcyXS9Sb3RhdGUgMC9S
+ZXNvdXJjZXMgMyAwIFIvUGFyZW50IDIgMCBSL0NvbnRlbnRzWzggMCBSIDkgMCBSIDEwIDAgUiAx
+MSAwIFIgMTIgMCBSIDEzIDAgUiAxNCAwIFIgMTUgMCBSIDE2IDAgUiAxNyAwIFIgMTggMCBSIDE5
+IDAgUiAyMCAwIFIgMjEgMCBSIDIyIDAgUiAyNCAwIFIgMjUgMCBSIDI2IDAgUiAyNyAwIFIgMjgg
+MCBSIDI5IDAgUiAzMCAwIFIgMzEgMCBSIDMyIDAgUiAzMyAwIFIgMzQgMCBSIDM1IDAgUiAzNiAw
+IFIgMzcgMCBSIDM4IDAgUl0+PgplbmRvYmoKCjUgMCBvYmoKPDwvVHlwZS9Gb250L1N1YnR5cGUv
+VHlwZTAvQmFzZUZvbnQvR290aGljL0VuY29kaW5nL1VuaUpJUy1VVEYxNi1IL0Rlc2NlbmRhbnRG
+b250c1s2IDAgUl0+PgplbmRvYmoKCjYgMCBvYmoKPDwvVHlwZS9Gb250L1N1YnR5cGUvQ0lERm9u
+dFR5cGUwL0Jhc2VGb250L0dvdGhpYy9DSURTeXN0ZW1JbmZvPDwvUmVnaXN0cnkoQWRvYmUpL09y
+ZGVyaW5nKEphcGFuMSkvU3VwcGxlbWVudCA2Pj4vRm9udERlc2NyaXB0b3IgNyAwIFI+PgplbmRv
+YmoKCjcgMCBvYmoKPDwvVHlwZS9Gb250RGVzY3JpcHRvci9Gb250TmFtZShHb3RoaWMpL0ZvbnRC
+Qm94Wy0yMDAgLTIwMCAxMjAwIDEyMDBdL0ZsYWdzIDQvSXRhbGljQW5nbGUgMC9Bc2NlbnQgMTAw
+MC9EZXNjZW50IC0yMDAvU3RlbVYgODA+PgplbmRvYmoKCjggMCBvYmoKPDwvTGVuZ3RoIDc5L0Zp
+bHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwUTYwUjIzOFkFwu/azEgsQ8
+BUMLhZA0hWgbc4MkSzNLw2RLg1QLU5NkQ5NUAwMLy0Rzu9gQLy7XEK5ALgBdahESCmVuZHN0cmVh
+bQplbmRvYmoKCjkgMCBvYmoKPDwvTGVuZ3RoIDQ3L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVh
+bQp4nOMq5DIxVjC0NFPIBTFMTRRyuPTMFMq59ExNFYAMPTMLhSB3hWCuQC4AtGMIOAplbmRzdHJl
+YW0KZW5kb2JqCgoxMCAwIG9iago8PC9MZW5ndGggNDgvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3Ry
+ZWFtCnic4yrkMjQ2UjC0NFPIBbNMTRRyuPTMFMq59ExNFYAMPTMLhSB3hWCuQC4AxMkIlgplbmRz
+dHJlYW0KZW5kb2JqCgoxMSAwIG9iago8PC9MZW5ndGggNDcvRmlsdGVyL0ZsYXRlRGVjb2RlPj4K
+c3RyZWFtCnic4yrkMjI1VTC0NFPIBbNMTRRyuPTMFMq59IA8IEPPzEIhyF0hmCuQCwDGdQiiCmVu
+ZHN0cmVhbQplbmRvYmoKCjEyIDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIvRmxhdGVEZWNvZGU+
+PgpzdHJlYW0KeJzjKuQyNjZVMLQ0U8gFs0xNFHK49MwUyrn0TE0VgAw9MwuFIHeFYK5ALgDGLwig
+CmVuZHN0cmVhbQplbmRvYmoKCjEzIDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIvRmxhdGVEZWNv
+ZGU+PgpzdHJlYW0KeJzjKuQyMTJRMLQ0U8gFs0xNFHK49MwUyrn0TE0VgAw9MwuFIHeFYK5ALgDF
+6wieCmVuZHN0cmVhbQplbmRvYmoKCjE0IDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIvRmxhdGVE
+ZWNvZGU+PgpzdHJlYW0KeJzjKuQyMVYwtDRTyOUyMTIBs3K49MwUyrn0TE0VgAw9MwuFIHeFYK5A
+LgDGOAiiCmVuZHN0cmVhbQplbmRvYmoKCjE1IDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIvRmxh
+dGVEZWNvZGU+PgpzdHJlYW0KeJzjKuQyMVYwNDNXyOUyMTIBs3K49MwUyrn0TE0VgAw9MwuFIHeF
+YK5ALgDFsgieCmVuZHN0cmVhbQplbmRvYmoKCjE2IDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0ZXIv
+RmxhdGVEZWNvZGU+PgpzdHJlYW0KeJzjKuQyMVYwNLZQyOUyMTIBs3K49MwUyrn0TE0VgAw9MwuF
+IHeFYK5ALgDFLAiaCmVuZHN0cmVhbQplbmRvYmoKCjE3IDAgb2JqCjw8L0xlbmd0aCA0OC9GaWx0
+ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeJzjKuQyMVYwNLBUyOUyMTIBs3K49MwUyrn0TE0VgAw9
+MwuFIHeFYK5ALgDEpgiWCmVuZHN0cmVhbQplbmRvYmoKCjE4IDAgb2JqCjw8L0xlbmd0aCA0Ny9G
+aWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeJzjKuQyMVawMFDI5TIxMgExcrj0zBTKufRMTRWA
+DD0zC4Ugd4VgrkAuALOfCDIKZW5kc3RyZWFtCmVuZG9iagoKMTkgMCBvYmoKPDwvTGVuZ3RoIDcx
+L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVTQwVDczOFkFwu/azE
+gsQ8BUNDhZA0hWgbS4NUC1OTZENzU7NEU+M0c7vYEC8u1xCuQC4A2ZQPDwplbmRzdHJlYW0KZW5k
+b2JqCgoyMCAwIG9iago8PC9MZW5ndGggNjMvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic
+4yrkcgrhMlQwAEJDBUMTIGluphCSy6WflViQmKdgaKgQkqYQbWNqkmxoamKQYhcb4sXlGsIVyAUA
+cA8NLQplbmRzdHJlYW0KZW5kb2JqCgoyMSAwIG9iago8PC9MZW5ndGggNjQvRmlsdGVyL0ZsYXRl
+RGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBSMzYwVDczOFkFwu/azEgsQ8BUNDhZA0hWgb
+M1NzA0vD5DS72BAvLtcQrkAuAHDuDT4KZW5kc3RyZWFtCmVuZG9iagoKMjIgMCBvYmoKPDwvTGVu
+Z3RoIDY0L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVjE2MFQ3Mz
+hZBcLv2sxILEPAVDQ4WQNIVoG1NjUwuTtERDu9gQLy7XEK5ALgBw9A05CmVuZHN0cmVhbQplbmRv
+YmoKCjIzIDAgb2JqCjw8L1R5cGUvRm9udC9TdWJ0eXBlL1R5cGUxL0Jhc2VGb250L0hlbHZldGlj
+YS9FbmNvZGluZy9XaW5BbnNpRW5jb2Rpbmc+PgplbmRvYmoKCjI0IDAgb2JqCjw8L0xlbmd0aCA2
+MS9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeJzjKuRyCuEyVDAAQkMFU0MFQxNzhZBcLv2M
+1JwyBUNDhZA0hWgbYwMgNDQ2sosN8eJyDeEK5AIAT08MNgplbmRzdHJlYW0KZW5kb2JqCgoyNSAw
+IG9iago8PC9MZW5ndGggNjcvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQw
+AEJDBUMTIGlirhCSy6WflViQmKdgaKgQkqYQbWOemJpmmmRqYGqcZmAXG+LF5RrCFcgFALADDo4K
+ZW5kc3RyZWFtCmVuZG9iagoKMjYgMCBvYmoKPDwvTGVuZ3RoIDYzL0ZpbHRlci9GbGF0ZURlY29k
+ZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVjQxM9czMLBUMTc4WQXC79jNScMgVDQ4WQNIVoG2ND
+YyO72BAvLtcQrkAuAFaiDHUKZW5kc3RyZWFtCmVuZG9iagoKMjcgMCBvYmoKPDwvTGVuZ3RoIDY5
+L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVjCws9E3MLBUMTc4WQ
+XC79jNScMgVDQ4WQNIVoG2NDo2RjI2NTYwO72BAvLtcQrkAuAKjHDd4KZW5kc3RyZWFtCmVuZG9i
+agoKMjggMCBvYmoKPDwvTGVuZ3RoIDU5L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq
+5HIK4TJUMABCQwVTQwVDQwuFkFwu/YzUnDIgRyEkTSHaxtgACA2Nze1iQ7y4XEO4ArkATzkMOQpl
+bmRzdHJlYW0KZW5kb2JqCgoyOSAwIG9iago8PC9MZW5ndGggNzAvRmlsdGVyL0ZsYXRlRGVjb2Rl
+Pj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBUMTIGlooRCSy6WflViQmAfkKYSkKUTbmBqnmJmkplhY
+GqYYmhqam9vFhnhxuYZwBXIBAOaUDzkKZW5kc3RyZWFtCmVuZG9iagoKMzAgMCBvYmoKPDwvTGVu
+Z3RoIDY0L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVjS3M9M1Mj
+BUNDC4WQXC79jNScMiBHISRNIdrG2NjY1NjALjbEi8s1hCuQCwBwIAzeCmVuZHN0cmVhbQplbmRv
+YmoKCjMxIDAgb2JqCjw8L0xlbmd0aCA2MC9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeJzj
+KuRyCuEyVDAAQkMFU0MFC0uFkFwu/YzUnDIFQ0OFkDSFaBtjAyA0Mja0iw3x4nIN4QrkAgBFzgwL
+CmVuZHN0cmVhbQplbmRvYmoKCjMyIDAgb2JqCjw8L0xlbmd0aCA3NC9GaWx0ZXIvRmxhdGVEZWNv
+ZGU+PgpzdHJlYW0KeJzjKuRyCuEyVDAAQkMFQxMDBQtLhZBcLv2sxILEPAVDQ4WQNIVoG1MjYzPT
+tERDY4PURCBONjZIS7aLDfHicg3hCuQCAB9nEIMKZW5kc3RyZWFtCmVuZG9iagoKMzMgMCBvYmoK
+PDwvTGVuZ3RoIDYwL0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVj
+IwM9CwsTBQtLhZBcLv2M1JwyBUNDhZA0hWgbYzO72BAvLtcQrkAuADScC+YKZW5kc3RyZWFtCmVu
+ZG9iagoKMzQgMCBvYmoKPDwvTGVuZ3RoIDY4L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4
+nOMq5HIK4TJUMABCQwVjCws9E3MLBQtLhZBcLv2M1JwyBUNDhZA0hWgbYyOjZGMTYwNjA7vYEC8u
+1xCuQC4AndANsQplbmRzdHJlYW0KZW5kb2JqCgozNSAwIG9iago8PC9MZW5ndGggNjAvRmlsdGVy
+L0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBVNDBTMDhZBcLv2M1JwyBUNDhZA0
+hWgbYwMgNDI2sosN8eJyDeEK5AIAREAMAQplbmRzdHJlYW0KZW5kb2JqCgozNiAwIG9iago8PC9M
+ZW5ndGggNjIvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBUMTAwUz
+A4WQXC79jNScMgVDQ4WQNIVoG+MUY0OjJGMju9gQLy7XEK5ALgBURgyUCmVuZHN0cmVhbQplbmRv
+YmoKCjM3IDAgb2JqCjw8L0xlbmd0aCA2Mi9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeJzj
+KuRyCuEyVDAAQkMFY0NzPSMjQwUzA4WQXC79jNScMgVDQ4WQNIVoG6MUY2O72BAvLtcQrkAuAEwX
+DGUKZW5kc3RyZWFtCmVuZG9iagoKMzggMCBvYmoKPDwvTGVuZ3RoIDcyL0ZpbHRlci9GbGF0ZURl
+Y29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVjc0s9YwMTBTMDhZBcLv2M1JwyBUNDhZA0hWgb
+Y0OjZGMjY1NjA6NUY1O72BAvLtcQrkAuANQjDpsKZW5kc3RyZWFtCmVuZG9iagoKMzkgMCBvYmoK
+PDwvVHlwZS9QYWdlL01lZGlhQm94WzAgMCA0NjUgMjAyXS9Sb3RhdGUgMC9SZXNvdXJjZXMgMyAw
+IFIvUGFyZW50IDIgMCBSL0NvbnRlbnRzWzQwIDAgUiA0MSAwIFIgNDIgMCBSIDQzIDAgUiA0NCAw
+IFIgNDUgMCBSIDQ2IDAgUiA0NyAwIFIgNDggMCBSIDQ5IDAgUiA1MCAwIFIgNTEgMCBSIDUyIDAg
+UiA1MyAwIFIgNTQgMCBSIDU1IDAgUiA1NiAwIFJdPj4KZW5kb2JqCgo0MCAwIG9iago8PC9MZW5n
+dGggNzEvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBRNjBUNTM4WQ
+XC79rMSCxDwFQwuFkDSFaBtTQzNTC2Nzc4tEQwtLY2Mju9gQLy7XEK5ALgDQZQ6HCmVuZHN0cmVh
+bQplbmRvYmoKCjQxIDAgb2JqCjw8L0xlbmd0aCA0Ny9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJl
+YW0KeJzjKuQyMVYwNDJTyAUxTIwUcrj0zBTKufRMTRWADD0zC4Ugd4VgrkAuALMVCC4KZW5kc3Ry
+ZWFtCmVuZG9iagoKNDIgMCBvYmoKPDwvTGVuZ3RoIDQ4L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0
+cmVhbQp4nOMq5DI0NlIwNDJTyAWzTIwUcrj0zBTKufRMTRWADD0zC4Ugd4VgrkAuAMN0CIwKZW5k
+c3RyZWFtCmVuZG9iagoKNDMgMCBvYmoKPDwvTGVuZ3RoIDQ3L0ZpbHRlci9GbGF0ZURlY29kZT4+
+CnN0cmVhbQp4nOMq5DIyNVUwNDJTyAWzTIwUcrj0zBTKufSAPCBDz8xCIchdIZgrkAsAxSAImApl
+bmRzdHJlYW0KZW5kb2JqCgo0NCAwIG9iago8PC9MZW5ndGggNDgvRmlsdGVyL0ZsYXRlRGVjb2Rl
+Pj4Kc3RyZWFtCnic4yrkMjY2VTA0MlPIBbNMjBRyuPTMFMq59ExNFYAMPTMLhSB3hWCuQC4AxNoI
+lgplbmRzdHJlYW0KZW5kb2JqCgo0NSAwIG9iago8PC9MZW5ndGggNDgvRmlsdGVyL0ZsYXRlRGVj
+b2RlPj4Kc3RyZWFtCnic4yrkMjFWMDQyU8jlMjY2BbNyuPTMFMq59ExNFYAMPTMLhSB3hWCuQC4A
+xIgIlQplbmRzdHJlYW0KZW5kb2JqCgo0NiAwIG9iago8PC9MZW5ndGggNDcvRmlsdGVyL0ZsYXRl
+RGVjb2RlPj4Kc3RyZWFtCnic4yrkMjFWsDRXyOUyNjYFMXK49MwUyrn0TE0VgAw9MwuFIHeFYK5A
+LgC1tghDCmVuZHN0cmVhbQplbmRvYmoKCjQ3IDAgb2JqCjw8L0xlbmd0aCA0Ni9GaWx0ZXIvRmxh
+dGVEZWNvZGU+PgpzdHJlYW0KeJzjKuQyMVYws1DI5TI2NgUxcrj0zBTKufRMTRWADD2gSJC7QjBX
+IBcAtTIIPwplbmRzdHJlYW0KZW5kb2JqCgo0OCAwIG9iago8PC9MZW5ndGggNjMvRmlsdGVyL0Zs
+YXRlRGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBVNDBUMDM4WQXC79rMSCxDwFQ0OFkDSF
+aBtzU7NEU+M0c7vYEC8u1xCuQC4AZUANBQplbmRzdHJlYW0KZW5kb2JqCgo0OSAwIG9iago8PC9M
+ZW5ndGggNjMvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBUMTIGlg
+phCSy6WflViQmKdgaKgQkqYQbWNqkmxoamKQYhcb4sXlGsIVyAUAbv4NJgplbmRzdHJlYW0KZW5k
+b2JqCgo1MCAwIG9iago8PC9MZW5ndGggNjQvRmlsdGVyL0ZsYXRlRGVjb2RlPj4Kc3RyZWFtCnic
+4yrkcgrhMlQwAEJDBSMzYwVDAzOFkFwu/azEgsQ8BUNDhZA0hWgbM1NzA0vD5DS72BAvLtcQrkAu
+AG/dDTcKZW5kc3RyZWFtCmVuZG9iagoKNTEgMCBvYmoKPDwvTGVuZ3RoIDU4L0ZpbHRlci9GbGF0
+ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVTQwVzc4WQXC79jNScMgVDQ4WQNIVoG2MD
+MDS0iw3x4nIN4QrkAgBFRAwGCmVuZHN0cmVhbQplbmRvYmoKCjUyIDAgb2JqCjw8L0xlbmd0aCA3
+MS9GaWx0ZXIvRmxhdGVEZWNvZGU+PgpzdHJlYW0KeJzjKuRyCuEyVDAAQkMFQxMDBXNzhZBcLv2s
+xILEPAVDQ4WQNIVoG2ODJENjg7RkY4MUM2OD1CS72BAvLtcQrkAuANyhD0wKZW5kc3RyZWFtCmVu
+ZG9iagoKNTMgMCBvYmoKPDwvTGVuZ3RoIDYyL0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4
+nOMq5HIK4TJUMABCQwVjQxM9czMLBXNzhZBcLv2M1JwyBUNDhZA0hWgbY0NjC7vYEC8u1xCuQC4A
+TKQMTQplbmRzdHJlYW0KZW5kb2JqCgo1NCAwIG9iago8PC9MZW5ndGggNTgvRmlsdGVyL0ZsYXRl
+RGVjb2RlPj4Kc3RyZWFtCnic4yrkcgrhMlQwAEJDBVNDBRMLhZBcLv2M1JwyBUNDhZA0hWgbYwMw
+NLKLDfHicg3hCuQCAEUCDAUKZW5kc3RyZWFtCmVuZG9iagoKNTUgMCBvYmoKPDwvTGVuZ3RoIDYz
+L0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJUMABCQwVDEwMFEwuFkFwu/azE
+gsQ8BUNDhZA0hWgb88TUNNMkUwO72BAvLtcQrkAuAGvTDWAKZW5kc3RyZWFtCmVuZG9iagoKNTYg
+MCBvYmoKPDwvTGVuZ3RoIDYwL0ZpbHRlci9GbGF0ZURlY29kZT4+CnN0cmVhbQp4nOMq5HIK4TJU
+MABCQwVjIwM9CwsTBRMLhZBcLv2M1JwyBUNDhZA0hWgbYzO72BAvLtcQrkAuADP9C+EKZW5kc3Ry
+ZWFtCmVuZG9iagoKeHJlZgowIDU3CjAwMDAwMDAwMDAgNjU1MzUgZiAKMDAwMDAwMDAxNiAwMDAw
+MCBuIAowMDAwMDAwMDYyIDAwMDAwIG4gCjAwMDAwMDAxMjEgMDAwMDAgbiAKMDAwMDAwMDE3NSAw
+MDAwMCBuIAowMDAwMDAwNDg0IDAwMDAwIG4gCjAwMDAwMDA1OTIgMDAwMDAgbiAKMDAwMDAwMDc0
+NSAwMDAwMCBuIAowMDAwMDAwODg5IDAwMDAwIG4gCjAwMDAwMDEwMzYgMDAwMDAgbiAKMDAwMDAw
+MTE1MSAwMDAwMCBuIAowMDAwMDAxMjY4IDAwMDAwIG4gCjAwMDAwMDEzODQgMDAwMDAgbiAKMDAw
+MDAwMTUwMSAwMDAwMCBuIAowMDAwMDAxNjE4IDAwMDAwIG4gCjAwMDAwMDE3MzUgMDAwMDAgbiAK
+MDAwMDAwMTg1MiAwMDAwMCBuIAowMDAwMDAxOTY5IDAwMDAwIG4gCjAwMDAwMDIwODYgMDAwMDAg
+biAKMDAwMDAwMjIwMiAwMDAwMCBuIAowMDAwMDAyMzQyIDAwMDAwIG4gCjAwMDAwMDI0NzQgMDAw
+MDAgbiAKMDAwMDAwMjYwNyAwMDAwMCBuIAowMDAwMDAyNzQwIDAwMDAwIG4gCjAwMDAwMDI4MzAg
+MDAwMDAgbiAKMDAwMDAwMjk2MCAwMDAwMCBuIAowMDAwMDAzMDk2IDAwMDAwIG4gCjAwMDAwMDMy
+MjggMDAwMDAgbiAKMDAwMDAwMzM2NiAwMDAwMCBuIAowMDAwMDAzNDk0IDAwMDAwIG4gCjAwMDAw
+MDM2MzMgMDAwMDAgbiAKMDAwMDAwMzc2NiAwMDAwMCBuIAowMDAwMDAzODk1IDAwMDAwIG4gCjAw
+MDAwMDQwMzggMDAwMDAgbiAKMDAwMDAwNDE2NyAwMDAwMCBuIAowMDAwMDA0MzA0IDAwMDAwIG4g
+CjAwMDAwMDQ0MzMgMDAwMDAgbiAKMDAwMDAwNDU2NCAwMDAwMCBuIAowMDAwMDA0Njk1IDAwMDAw
+IG4gCjAwMDAwMDQ4MzYgMDAwMDAgbiAKMDAwMDAwNTA1NyAwMDAwMCBuIAowMDAwMDA1MTk3IDAw
+MDAwIG4gCjAwMDAwMDUzMTMgMDAwMDAgbiAKMDAwMDAwNTQzMCAwMDAwMCBuIAowMDAwMDA1NTQ2
+IDAwMDAwIG4gCjAwMDAwMDU2NjMgMDAwMDAgbiAKMDAwMDAwNTc4MCAwMDAwMCBuIAowMDAwMDA1
+ODk2IDAwMDAwIG4gCjAwMDAwMDYwMTEgMDAwMDAgbiAKMDAwMDAwNjE0MyAwMDAwMCBuIAowMDAw
+MDA2Mjc1IDAwMDAwIG4gCjAwMDAwMDY0MDggMDAwMDAgbiAKMDAwMDAwNjUzNSAwMDAwMCBuIAow
+MDAwMDA2Njc1IDAwMDAwIG4gCjAwMDAwMDY4MDYgMDAwMDAgbiAKMDAwMDAwNjkzMyAwMDAwMCBu
+IAowMDAwMDA3MDY1IDAwMDAwIG4gCgp0cmFpbGVyCjw8L1NpemUgNTcvUm9vdCAxIDAgUi9JRFs8
+QzJBQkMyQjkwRkMyQjJDMzlEN0JDMkJFQzM5RkMyOTc+PDAwQkEwRDc2OUY4MkJFRUU1N0Q2M0Y1
+NTUwMTJDMEFGPl0+PgpzdGFydHhyZWYKNzE5NAolJUVPRgo=
+  </script>
+
   <!-- Editable PDF annotations for testing whole-shape and handle drags. -->
   <script id="pkShapeDragSample" type="application/octet-stream">
 JVBERi0xLjcKJcK1wrYKCjEgMCBvYmoKPDwvVHlwZS9DYXRhbG9nL1BhZ2VzIDIgMCBSPj4KZW5k
@@ -11345,7 +11505,8 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       ["rtl-selection", ["pkRtlSample", "右から左の文字選択_動作確認用.pdf"]],
       ["ocr-correction", ["pkOcrCorrectionSample", "OCR結果の修正_動作確認用.pdf"]],
       ["word-ocr-check", ["pkWordOcrSample", "Word変換前のOCR_動作確認用.pdf"]],
-      ["shape-drag", ["pkShapeDragSample", "線と図形のドラッグ_動作確認用.pdf"]]
+      ["shape-drag", ["pkShapeDragSample", "線と図形のドラッグ_動作確認用.pdf"]],
+      ["excel-export", ["pkExcelExportSample", "Excel変換_動作確認用.pdf"]]
     ]);
     const sample = samples.get(new URLSearchParams(window.location.search).get("sample"));
     if (!sample) return;
@@ -12652,11 +12813,14 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     return alignment < .98 || offset > Math.max(oldScale,newScale)*.55;
   }
 
-  function wordTextXml(text) {
-    const escaped = text
+  function escapeExportXml(text) {
+    return text
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '')
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return escaped.split('\t').map(part => '<w:t xml:space="preserve">' + part + '</w:t>').join('<w:tab/>');
+  }
+
+  function wordTextXml(text) {
+    return escapeExportXml(text).split('\t').map(part => '<w:t xml:space="preserve">' + part + '</w:t>').join('<w:tab/>');
   }
 
   function wordLayoutTextBox(text, matrix, advance, style, viewport, vertical = false) {
@@ -12924,6 +13088,162 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     ], mime);
   }
 
+  async function excelTableRules(page, viewport) {
+    const pdfjs = await ensurePdfJs(), {OPS: ops, Util} = pdfjs;
+    const {fnArray,argsArray} = await page.getOperatorList({annotationMode:pdfjs.AnnotationMode.DISABLE});
+    const stack = [], vertical = [], horizontal = [];
+    let matrix = viewport.transform;
+    for (const [index,op] of fnArray.entries()) {
+      const args = argsArray[index];
+      if (op === ops.save || op === ops.paintFormXObjectBegin || op === ops.beginGroup) {
+        stack.push(matrix);
+        const local = op === ops.paintFormXObjectBegin ? args[0] : op === ops.beginGroup ? args[0]?.matrix : null;
+        if (local) matrix = Util.transform(matrix,local);
+      } else if (op === ops.restore || op === ops.paintFormXObjectEnd || op === ops.endGroup) {
+        matrix = stack.pop() ?? viewport.transform;
+      } else if (op === ops.transform) {
+        matrix = Util.transform(matrix,args);
+      } else if (op === ops.constructPath && args[0] !== ops.endPath && args[2]) {
+        const bounds = [Infinity,Infinity,-Infinity,-Infinity];
+        Util.axialAlignedBoundingBox(args[2],matrix,bounds);
+        const [x0,y0,x1,y1] = bounds;
+        if (x1-x0 <= 1.5 && y1-y0 >= 12) vertical.push({x:(x0+x1)/2,top:y0,bottom:y1});
+        if (y1-y0 <= 1.5 && x1-x0 >= 24) horizontal.push({y:(y0+y1)/2,left:x0,right:x1});
+      }
+    }
+    return {vertical,horizontal};
+  }
+
+  function excelRuledColumns(rules, row, center) {
+    const left = row[0].left, right = row.at(-1).right;
+    const spanning = rules.horizontal.filter(rule => rule.left <= left+1 && rule.right >= right-1);
+    const top = spanning.filter(rule => rule.y < center).reduce((y,rule) => Math.max(y,rule.y),-Infinity);
+    const bottom = spanning.filter(rule => rule.y > center).reduce((y,rule) => Math.min(y,rule.y),Infinity);
+    if (!Number.isFinite(top) || !Number.isFinite(bottom)) return null;
+    const columns = rules.vertical.filter(rule => rule.top <= top+1 && rule.bottom >= bottom-1)
+      .map(rule => rule.x).sort((a,b) => a-b).filter((x,index,all) => !index || x-all[index-1] > 1.5);
+    // Use rules only when the text is inside a table with an outer border on both sides.
+    if (columns.length < 3 || columns[0] > left || columns.at(-1) < right) return null;
+    const internal = columns.slice(1,-1);
+    return internal.length+1 >= row.length ? internal : null;
+  }
+
+  async function excelPageRows(page, content) {
+    const viewport = page.getViewport({scale: 1});
+    const scale = Math.hypot(viewport.transform[0], viewport.transform[1]);
+    const items = [];
+    for (const {str, transform, width, height, dir} of content.items) {
+      if (!str?.trim() || !transform) continue;
+      const [a,b,c,d,x,y] = transform;
+      const [left, baseline] = viewport.convertToViewportPoint(x,y);
+      const [alongX, alongY] = viewport.convertToViewportPoint(x+a,y+b);
+      const horizontal = dir !== 'ttb' && Math.abs(alongY-baseline) <= Math.abs(alongX-left)*.1;
+      const size = Math.max(1, (height || Math.hypot(c,d)) * scale);
+      const right = left + (horizontal ? width * scale : size);
+      if (![left,baseline,size,right].every(Number.isFinite)) continue;
+      items.push({text:str,left,right,center:baseline-size*.4,size,horizontal});
+    }
+    items.sort((a,b) => a.center-b.center || a.left-b.left);
+    const rows = [];
+    for (const item of items) {
+      const row = rows.at(-1);
+      if (row && item.center-row.center <= Math.min(5, .42*Math.min(row.size,item.size))) {
+        row.items.push(item);
+      } else {
+        rows.push({center:item.center,size:item.size,items:[item]});
+      }
+    }
+
+    const cells = rows.map(row => {
+      const cells = [];
+      row.items.sort((a,b) => a.left-b.left);
+      for (const item of row.items) {
+        const previous = cells.at(-1);
+        const gap = item.left-(previous?.right ?? -Infinity);
+        const size = Math.min(item.size, previous?.size ?? item.size);
+        if (item.horizontal && previous?.horizontal && gap < Math.max(3, size*.7)) {
+          const space = gap > size*.23 && !/\s$/.test(previous.text) && !/^\s/.test(item.text);
+          previous.text += (space ? ' ' : '') + item.text;
+          previous.right = Math.max(previous.right,item.right);
+        } else {
+          cells.push({...item});
+        }
+      }
+      return cells;
+    });
+    if (!cells.length) return [];
+
+    // A row that spans the table gives the gaps between columns. Later rows can omit cells.
+    const reference = cells.reduce((best, row) => row.length > best.length ? row : best);
+    const estimate = reference.slice(1).map((cell,index) => {
+      const preceding = reference[index];
+      return Math.max((preceding.left+cell.left)/2,cell.left-Math.min(12,Math.max(3,(cell.left-preceding.right)*.2)));
+    });
+    const rules = await excelTableRules(page,viewport);
+    return cells.map((row,rowIndex) => {
+      const columns = excelRuledColumns(rules,row,rows[rowIndex].center) ?? estimate;
+      let column = 0, boundary = 0;
+      return row.map((cell,index) => {
+        while (boundary < columns.length && cell.left >= columns[boundary]) boundary++;
+        const latest = columns.length+1-(row.length-index-1);
+        column = Math.min(latest,Math.max(column+1,boundary+1));
+        return {column,text:cell.text.trim()};
+      });
+    });
+  }
+
+  function excelColumnName(column) {
+    let name = '';
+    for (; column > 0; column = Math.floor((column-1)/26)) {
+      name = String.fromCharCode(65+(column-1)%26)+name;
+    }
+    return name;
+  }
+
+  function excelCellXml(cell, row) {
+    const {column,text} = cell;
+    if (column > 16384 || row > 1048576 || text.length > 32767) {
+      throw Error('Excelのセルの上限を超えました。ページや内容を分けて書き出してください。');
+    }
+    const ref = excelColumnName(column)+row;
+    // Preserve codes with leading zeros. Store everything except unambiguous numbers as literal text.
+    const number = /^-?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d+)?$/.test(text) &&
+      text.replace(/[^\d]/g,'').length <= 15;
+    if (number) return '<c r="'+ref+'"><v>'+text.replace(/,/g,'')+'</v></c>';
+    const escaped = escapeExportXml(text.replace(/_x[\da-f]{4}_/gi, match => '_x005F_'+match.slice(1)));
+    return '<c r="'+ref+'" t="inlineStr"><is><t xml:space="preserve">'+escaped+'</t></is></c>';
+  }
+
+  function excelExport(pages, numbers) {
+    const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+    const main = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+    const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const rel = 'http://schemas.openxmlformats.org/package/2006/relationships';
+    const contentType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.';
+    const sheetParts = pages.map((rows,index) => {
+      const id = index+1;
+      return {
+        path:'xl/worksheets/sheet'+id+'.xml',
+        sheet:'<sheet name="ページ '+numbers[index]+'" sheetId="'+id+'" r:id="rId'+id+'"/>',
+        relation:'<Relationship Id="rId'+id+'" Type="'+office+'/worksheet" Target="worksheets/sheet'+id+'.xml"/>',
+        data:xml+'<worksheet xmlns="'+main+'"><sheetData>'+rows.map((row,index) =>
+          '<row r="'+(index+1)+'">'+row.map(cell => excelCellXml(cell,index+1)).join('')+'</row>'
+        ).join('')+'</sheetData></worksheet>'
+      };
+    });
+    return createStoredZip([
+      ['[Content_Types].xml', xml+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'+
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'+
+        '<Override PartName="/xl/workbook.xml" ContentType="'+contentType+'sheet.main+xml"/>'+
+        sheetParts.map(({path}) => '<Override PartName="/'+path+'" ContentType="'+contentType+'worksheet+xml"/>').join('')+'</Types>'],
+      ['_rels/.rels', xml+'<Relationships xmlns="'+rel+'"><Relationship Id="rId1" Type="'+office+'/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
+      ['xl/workbook.xml', xml+'<workbook xmlns="'+main+'" xmlns:r="'+office+'"><sheets>'+sheetParts.map(part => part.sheet).join('')+'</sheets></workbook>'],
+      ['xl/_rels/workbook.xml.rels', xml+'<Relationships xmlns="'+rel+'">'+sheetParts.map(part => part.relation).join('')+'</Relationships>'],
+      ...sheetParts.map(({path,data}) => [path,data])
+    ],mime);
+  }
+
   function createStoredZip(entries, mime) {
     const encoder = new TextEncoder();
     const crcTable = Uint32Array.from({length: 256}, (_, value) => {
@@ -12932,7 +13252,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     });
     const contents = [], directory = [];
     let offset = 0, directorySize = 0;
-    if (entries.length > 65535) throw Error('Wordファイルのページを分けて書き出してください。');
+    if (entries.length > 65535) throw Error('ページを分けて書き出してください。');
     for (const [path, value] of entries) {
       const name = encoder.encode(path), bytes = typeof value === 'string' ? encoder.encode(value) : value;
       let crc = 0xffffffff;
@@ -12966,7 +13286,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       directorySize += record.length;
       offset += header.length + bytes.length;
     }
-    if (offset + directorySize > 0xffffffff) throw Error('Wordファイルが大きすぎます。書き出すページを分けてください。');
+    if (offset + directorySize > 0xffffffff) throw Error('書き出すファイルが大きすぎます。ページを分けてください。');
     const end = new Uint8Array(22), trailer = new DataView(end.buffer);
     trailer.setUint32(0, 0x06054b50, true);
     trailer.setUint16(8, directory.length, true);
@@ -12976,7 +13296,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     return new Blob([...contents, ...directory, end], {type: mime});
   }
 
-  const wordOcrPageCache = new WeakMap();
+  const exportOcrPageCache = new WeakMap();
 
   // Large rasters on a page with selectable text can also be scans with a separate heading or page number.
   function hasLargeWordRaster(page, operators, pdfjs, rasterOps) {
@@ -13003,8 +13323,8 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
     return false;
   }
 
-  async function wordOcrPageState(page, pdfjs) {
-    let pending = wordOcrPageCache.get(page);
+  async function exportOcrPageState(page, pdfjs) {
+    let pending = exportOcrPageCache.get(page);
     if (!pending) {
       pending = (async () => {
         const ops = pdfjs.OPS;
@@ -13023,10 +13343,10 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
           paintOps.has(op) || op === ops.constructPath && operators.argsArray[index]?.[0] !== ops.endPath);
         return drawing ? 'candidate' : 'blank';
       })().catch(error => {
-        wordOcrPageCache.delete(page);
+        exportOcrPageCache.delete(page);
         throw error;
       });
-      wordOcrPageCache.set(page, pending);
+      exportOcrPageCache.set(page, pending);
     }
     return pending;
   }
@@ -13049,7 +13369,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
         if (activeDocument() !== doc || doc.closed) throw new DOMException('PDFが切り替わりました。', 'AbortError');
         const page = await getCachedPage(doc, number);
         signal.throwIfAborted();
-        const state = await wordOcrPageState(page, pdfjs);
+        const state = await exportOcrPageState(page, pdfjs);
         signal.throwIfAborted();
         if (state === 'candidate') candidates.push(number);
         if (state === 'mixed') mixed.push(number);
@@ -13071,7 +13391,7 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
         signal.throwIfAborted();
         if (activeDocument() !== doc || doc.closed) throw new DOMException('PDFが切り替わりました。', 'AbortError');
       };
-      const wordLayout = format === 'word-layout', word = wordLayout || format === 'word';
+      const wordLayout = format === 'word-layout', word = wordLayout || format === 'word', excel = format === 'excel';
       const outputPages = [];
       let textPages = 0, imagePages = 0;
       for (const [index, number] of numbers.entries()) {
@@ -13086,6 +13406,11 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
           outputPages.push(layout);
           if(layout.boxes.length)textPages++;
           if(layout.imageFallback||!layout.boxes.length)imagePages++;
+        }else if(excel){
+          const rows = await excelPageRows(page,content);
+          check();
+          outputPages.push(rows);
+          if (rows.length) textPages++;
         }else{
           const text = word ? wordPageText(content) : content.items
             .filter(item => typeof item.str === 'string')
@@ -13101,9 +13426,9 @@ MCBSCi9QcmV2IDIzMDExCj4+CnN0YXJ0eHJlZgoyNjI0NwolJUVPRgo=
       check();
       if (!textPages&&!wordLayout) return null;
       return {
-        blob: word ? wordExport(outputPages,wordLayout) :
+        blob: excel ? excelExport(outputPages,numbers) : word ? wordExport(outputPages,wordLayout) :
           new Blob(['\uFEFF', outputPages.join('\n\n').replace(/\r\n?|\n/g, '\r\n')], {type: 'text/plain;charset=utf-8'}),
-        name: doc.file.name.replace(/\.pdf$/i, '') + (word ? '.docx' : '.txt'),
+        name: doc.file.name.replace(/\.pdf$/i, '') + (excel ? '.xlsx' : word ? '.docx' : '.txt'),
         textPages,imagePages,
         pageCount: numbers.length
       };
@@ -17898,7 +18223,7 @@ config.sign[0]='電子サイン';
 const tabs=document.createElement('div');tabs.className='pk-header-tabs';tabs.setAttribute('aria-label','開いているPDF');tabs.append($('tabList'));const addTab=document.createElement('button');addTab.className='pk-new-tab';addTab.type='button';addTab.textContent='+ 開く';addTab.onclick=()=> $('openButton').click();tabs.append(addTab);document.querySelector('.header').append(tabs);
 const row=(label,attr,shortcut='')=>'<button type="button" '+attr+'><span>'+label+'</span><span class="pk-shortcut">'+shortcut+'</span></button>';
 menu.innerHTML=row('開く…','data-forward="openButton"','Ctrl+O')+row('最近使用したファイルを開く','data-panel="recent"','›')+row('PDFを作成','data-panel="create"')+row('ファイルを結合','data-panel="combine"')+'<hr>'+row('名前を付けて保存…','data-forward="saveAsButton"','Ctrl+Shift+S')+row('PDFを圧縮','data-panel="compress"')+row('Word、Excel または PowerPoint に変換','data-panel="convert"')+row('テキストとして保存','data-panel="textExport"')+'<hr>'+row('印刷…','data-panel="print"','Ctrl+P')+row('印刷設定…','data-panel="printSettings"')+row('検索','data-panel="search"','›')+'<hr>'+row('切り取り','data-panel="cut"','Ctrl+X')+row('コピー','data-panel="copy"','Ctrl+C')+row('ペースト','data-panel="paste"','Ctrl+V')+row('元に戻す、やり直しなど','data-pk-history','›')+'<hr>'+row('表示','data-pk-view','›')+row('ウインドウ','data-panel="files"','›')+row('ヘルプ','data-panel="help"','›')+row('環境設定…','data-panel="settings"','Ctrl+K')+row('文書のプロパティ…','data-panel="documentProperties"','Ctrl+D')+row('このPDFを閉じる','data-forward="closeButton"');
-const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261207-shape-drag-217';mb.title='UI版 20261207-shape-drag-217';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
+const cascadeStyle=document.createElement('style');cascadeStyle.textContent=".pk-menu{overflow:visible;max-height:none}.pk-attachment-menu,.pk-attachment-menu details{position:relative;margin:0}.pk-attachment-menu summary{list-style:none;display:flex;justify-content:space-between;padding:7px 8px;font-size:14px;cursor:default;color:#ddd}.pk-attachment-menu summary::-webkit-details-marker{display:none}.pk-attachment-menu summary:hover,.pk-attachment-menu details[open]>summary{background:#0668cf}.pk-attachment-menu .pk-cascade{display:none;position:absolute;left:100%;bottom:0;min-width:230px;padding:6px;background:#202020;border:1px solid #777;box-shadow:2px 3px 6px #0006;z-index:110}.pk-attachment-menu[open]>.pk-cascade,.pk-attachment-menu details[open]>.pk-cascade{display:block}.pk-cascade button{white-space:nowrap}";document.head.append(cascadeStyle);document.documentElement.dataset.pakuribatUiBuild='20261207-drag-excel-218';mb.title='UI版 20261207-drag-excel-218';const attachmentMenu=document.createElement('details');attachmentMenu.className='pk-attachment-menu';attachmentMenu.innerHTML='<summary>表示(W)<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="viewRotate">表示を回転(V)<span>›</span></button><details><summary>ページを表示(I)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="single">単一ページ表示</button><button type="button" data-view-mode="spread">見開きページ表示</button><button type="button" data-view-mode="cover">表紙を表示</button><button type="button" data-view-mode="continuous">スクロールを有効にする</button><button type="button" data-view-mode="spreadContinuous">見開きページでスクロール</button></div></details><details><summary>ズーム(Z)<span>›</span></summary><div class="pk-cascade"><button type="button" data-view-mode="actual">実際のサイズ</button><button type="button" data-view-mode="page">ページレベルにズーム</button><button type="button" data-view-mode="width">幅に合わせる</button></div></details><button type="button" data-view-mode="reading">閲覧モード(D)</button><button type="button" data-view-mode="fullscreen">フルスクリーンモード(F)</button><details><summary>表示切り替え(S)<span>›</span></summary><div class="pk-cascade"><details><summary>サイドパネル<span>›</span></summary><div class="pk-cascade"><button type="button" data-panel="comment">コメント(C)</button><button type="button" data-panel="bookmarks">しおり(B)</button><button type="button" data-panel="pages">ページ指定(P)</button><button type="button" data-panel="attachments">添付ファイル(M)</button></div></details></div></details></div>';menu.querySelector('[data-pk-view]').replaceWith(attachmentMenu);menu.addEventListener('click',event=>{if(event.target.closest('[data-panel],[data-view-mode]')){menu.hidden=true;for(const item of menu.querySelectorAll('details'))item.open=false;}});
 
 const history=document.createElement('div');history.className='pk-mini-history';history.hidden=true;['undoButton','redoButton','deleteAnnotationButton'].forEach(id=>history.append($(id)));document.querySelector('.annotation-side-tools').append(history);
 const palette=document.querySelector('.annotation-side-tools'),grip=palette.querySelector('.side-grip'),props=$('annotationProperties');grip.setAttribute('role','button');grip.setAttribute('tabindex','0');grip.setAttribute('aria-label','ツールバーを移動');
@@ -18285,17 +18610,18 @@ function downloadAttachment(file){return file?downloadBlob(new Blob([file.bytes]
 
 const textExportStyle=document.createElement('style');
 textExportStyle.textContent=`
-#pkTextExportForm [hidden],#pkWordExportForm [hidden]{display:none!important}
-#pkWordExportForm [data-word-ocr-review]{display:grid;gap:8px;margin:4px 0;padding:12px;border:1px solid #927348;border-radius:6px;background:#92734816}
-#pkWordExportForm [data-word-ocr-message]{margin:0;overflow-wrap:anywhere}
-#pkWordExportForm [data-word-ocr-review] label{margin:0}
-#pkWordExportForm [data-word-ocr-review] button{margin:0}
-#pkWordExportForm [data-word-ocr-skip]{min-height:36px;padding:7px 10px;border:1px solid #777;border-radius:5px;background:transparent}
-#pkWordExportForm [data-word-ocr-skip]:hover{background:#80808026}
+:is(#pkTextExportForm,#pkWordExportForm,#pkExcelExportForm) [hidden]{display:none!important}
+:is(#pkWordExportForm,#pkExcelExportForm) [data-word-ocr-review]{display:grid;gap:8px;margin:4px 0;padding:12px;border:1px solid #927348;border-radius:6px;background:#92734816}
+:is(#pkWordExportForm,#pkExcelExportForm) [data-word-ocr-message]{margin:0;overflow-wrap:anywhere}
+:is(#pkWordExportForm,#pkExcelExportForm) [data-word-ocr-review] label{margin:0}
+:is(#pkWordExportForm,#pkExcelExportForm) [data-word-ocr-review] button{margin:0}
+:is(#pkWordExportForm,#pkExcelExportForm) [data-word-ocr-skip]{min-height:36px;padding:7px 10px;border:1px solid #777;border-radius:5px;background:transparent}
+:is(#pkWordExportForm,#pkExcelExportForm) [data-word-ocr-skip]:hover{background:#80808026}
 `;
 document.head.append(textExportStyle);
 function installTextExport(sectionName,formId,format){
- const word=format==='word';
+ const word=format==='word',excel=format==='excel';
+ const exportTarget=word?'Word':excel?'Excel':'';
  const textExportSection=panel.querySelector('[data-section="'+sectionName+'"]');
  textExportSection.innerHTML=`<form id="${formId}">
  ${word?`<label>変換方式 <select name="wordLayout">
@@ -18304,7 +18630,8 @@ function installTextExport(sectionName,formId,format){
  </select></label>`:''}
  <label>対象ページ <select name="scope"><option value="all">全ページ</option><option value="current">現在のページ</option><option value="range">ページを指定</option></select></label>
  <label data-text-export-range hidden>ページ番号・範囲 <input name="pages" placeholder="例 1-3,5"></label>
- ${word?`<div data-word-ocr-review hidden>
+ ${excel?'<p class="pk-note">文字の位置から行と列を推定し、PDFのページごとにシートを作ります。</p>':''}
+ ${exportTarget?`<div data-word-ocr-review hidden>
   <p data-word-ocr-message aria-live="polite"></p>
   <label data-word-ocr-language hidden>OCRの言語 <select name="ocrLanguage">
    <option value="both">日本語と英語</option><option value="jpn">日本語</option><option value="eng">英語</option>
@@ -18312,7 +18639,7 @@ function installTextExport(sectionName,formId,format){
   <button type="button" class="pk-print-primary" data-word-ocr-start hidden>先にOCRする</button>
   <button type="button" data-word-ocr-skip hidden>OCRせずに変換</button>
  </div>`:''}
- <button type="submit" class="pk-print-primary">${word?'Wordファイルを保存':'テキストを保存'}</button>
+ <button type="submit" class="pk-print-primary">${exportTarget?exportTarget+'ファイルを保存':'テキストを保存'}</button>
  <button type="button" data-text-export-cancel hidden>中止</button>
  <p role="status"></p>
 </form>`;
@@ -18351,7 +18678,7 @@ function installTextExport(sectionName,formId,format){
  function pageLabel(pages){
   return pages.length>12?orgRangeText(pages.slice(0,6))+' など計'+pages.length+'ページ':orgRangeText(pages)+'ページ目';
  }
- function checkWordOcr(context,pages){
+ function checkExportOcr(context,pages){
   const key=pages?.join(',')??'all';
   if(assessment?.key===key)return;
   stopAssessment();
@@ -18395,20 +18722,20 @@ function installTextExport(sectionName,formId,format){
   cancel.hidden=!working;
   save.hidden=false;
   save.disabled=disabled;
-  if(!word)return;
+  if(!exportTarget)return;
   let valid=false,pages=null;
   if(context){
    try{pages=selectedPages(context);valid=true;}catch{}
   }
   if(!valid)stopAssessment();
-  else if(!disabled)checkWordOcr(context,pages);
+  else if(!disabled)checkExportOcr(context,pages);
   const result=assessment?.result;
   const candidates=result?.candidates??[];
   const checking=!!assessment&&!result;
   const needsChoice=candidates.length>0||result?.failed;
-  const layout=layoutChoice.value==='page';
+  const layout=layoutChoice?.value==='page';
   const consequence=layout?'そのまま変換すると、文字は画像の一部として残ります。':
-   'そのまま変換すると、画像内の文字はWordに入りません。';
+   'そのまま変換すると、画像内の文字は'+exportTarget+'に入りません。';
   const mixed=result?.mixed.length?pageLabel(result.mixed)+'に大きな画像があります。画像内の文字はOCRされていない場合があります。':'';
   const note=checking?assessment.progress:result?.failed?'OCR状態を確認できませんでした。':
    candidates.length>0?pageLabel(candidates)+'に選択できる文字がありません。OCRで文字を取り出せる場合があります。'+consequence:'';
@@ -18428,13 +18755,13 @@ function installTextExport(sectionName,formId,format){
   let pages=null;
   try{pages=selectedPages(context);}
   catch(error){status.textContent=error.message;return;}
-  if(word){
+  if(exportTarget){
    sync();
    const result=assessment?.result;
    if(!result||!confirmed&&(result.failed||result.candidates.length))return;
   }
   const layout=word&&layoutChoice.value==='page';
-  const processing=layout?'ページを再現しています':'PDFの文字を読み込んでいます';
+  const processing=layout?'ページを再現しています':excel?'表の行と列を読み込んでいます':'PDFの文字を読み込んでいます';
   const controller=exportController=new AbortController();
   status.textContent=processing+'…';
   sync();
@@ -18450,9 +18777,9 @@ function installTextExport(sectionName,formId,format){
    downloadBlob(result.blob,result.name);
    status.textContent=layout?
     result.pageCount+'ページをWordへ書き出しました。'+(result.imagePages?result.imagePages+'ページに画像として残した部分があります。':''):
-    result.textPages+' / '+result.pageCount+(word?'ページの文字をWordへ書き出しました。':'ページの文字を書き出しました。');
+    result.textPages+' / '+result.pageCount+(exportTarget?'ページの文字を'+exportTarget+'へ書き出しました。':'ページの文字を書き出しました。');
   }catch(error){
-   if(!controller.signal.aborted)status.textContent=error.name==='AbortError'?'書き出しを中止しました。':(word?'Wordに変換できませんでした。':'テキストを書き出せませんでした。')+error.message;
+   if(!controller.signal.aborted)status.textContent=error.name==='AbortError'?'書き出しを中止しました。':(exportTarget?exportTarget+'に変換できませんでした。':'テキストを書き出せませんでした。')+error.message;
   }finally{
    if(controller===exportController){exportController=null;sync();}
   }
@@ -18470,7 +18797,7 @@ function installTextExport(sectionName,formId,format){
     pages,language,notify:false,progress:message=>{status.textContent=message;}
    });
    status.textContent=summary.recognized+'ページに認識した文字を追加しました。'+
-    (summary.empty?'文字を認識できなかったページもあります。':'Wordファイルを保存できます。');
+    (summary.empty?'文字を認識できなかったページもあります。':exportTarget+'ファイルを保存できます。');
   }catch(error){
    status.textContent=error.name==='AbortError'?'OCRを中止しました。':error.message;
   }finally{
@@ -18486,10 +18813,8 @@ function installTextExport(sectionName,formId,format){
   }else{stopExport();sync();}
  });
  scope.addEventListener('change',sync);
- if(word){
-  range.addEventListener('input',sync);
-  layoutChoice.addEventListener('change',sync);
- }
+ if(exportTarget)range.addEventListener('input',sync);
+ layoutChoice?.addEventListener('change',sync);
  form.addEventListener('submit',event=>{event.preventDefault();void exportFile();});
  const observer=new MutationObserver(sync);
  for(const element of [panel,textExportSection])observer.observe(element,{attributes:true,attributeFilter:['hidden']});
@@ -18497,6 +18822,7 @@ function installTextExport(sectionName,formId,format){
 }
 installTextExport('textExport','pkTextExportForm','text');
 installTextExport('convertWord','pkWordExportForm','word');
+installTextExport('convertExcel','pkExcelExportForm','excel');
 let selectedAttachmentKey=null,attachmentQuery='',attachmentWorking=false,attachmentFormOpen=false,attachmentSnapshot='';
 async function attachmentMutation(documentId,operation,options,form){
  if(attachmentWorking)return false;
@@ -20207,6 +20533,7 @@ const handTextStyle=document.createElement('style');handTextStyle.textContent='.
 const initialToolParams=new URLSearchParams(window.location.search);
 if(initialToolParams.get('tool')==='text-export')show('textExport');
 else if(initialToolParams.get('tool')==='word-export')show('convertWord');
+else if(initialToolParams.get('tool')==='excel-export')show('convertExcel');
 else if(initialToolParams.get('tool')==='body-edit'||['vertical-edit','tagged-edit','form-edit'].includes(initialToolParams.get('sample')))show('textEdit');
 const colorChannelsStyle=commentNode('style');colorChannelsStyle.textContent='.pk-color-tabs [hidden]{display:none!important}';document.head.append(colorChannelsStyle);
 })();
