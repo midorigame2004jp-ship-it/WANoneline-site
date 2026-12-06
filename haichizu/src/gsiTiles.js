@@ -1304,6 +1304,31 @@ function gsiRoadCoreEntry(細, 縁線, 単位m, 幅m, 上m) {
   }
   return e;
 }
+// 【面・角が含む中心線の種類・2026-12-06 ユーザー指摘「赤い丸のところも改善しろ」（橋の近くで道路の塗りが橋の高さへ持ち上がる）】
+//   縁の線から作った面と交差点の角は、それ自体に種類（橋かどうか）が無い。中に入る中心線（面）・集まる中心線（角）の種類を持たせ、
+//   描く側（App.jsx）が道路の網から高さを引くとき「どの種類の辺を使うか」を決める（橋を含まない面は橋の高さを拾わない）。
+//   芯ら[i].橋・.トンネル は取り込みのループで控える。番号の列が無ければ何も付けない（描く側は従来どおり）
+function _gsi線の種(芯ら, 番ら, 輪) {
+  if (!Array.isArray(番ら) || !番ら.length) return {};
+  let 橋 = false, 通常 = false, 橋長 = 0, 通常長 = 0;
+  // 面の中に入る長さ（輪があるとき）。1つの面に橋と通常の両方が入る＝①橋とその先の道路が1つの面 ②橋の下を別の道路がくぐる（平面では重なる）。
+  //   どちらが主かを長さの割合で持たせる（描く側は主な種類の辺から高さを引き、主でない種類へ続く端の先では従来どおり近い辺に戻る）
+  const 内 = (q) => { if (!Array.isArray(輪) || 輪.length < 3) return true; let c = false;
+    for (let i = 0, j = 輪.length - 1; i < 輪.length; j = i++) { const a = 輪[i], b = 輪[j];
+      if ((a.y > q.y) !== (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
+  for (const i of 番ら) {
+    const d = 芯ら[i]; if (!d) continue;
+    if (d.橋) 橋 = true; else if (!d.トンネル) 通常 = true;
+    const P = d.細; let 長 = 0;
+    if (Array.isArray(P)) for (let k = 1; k < P.length; k++) {
+      const a = P[k - 1], b = P[k], L = Math.hypot(b.x - a.x, b.y - a.y), m = Math.max(1, Math.ceil(L / 4));
+      for (let t = 0; t < m; t++) { const f = (t + 0.5) / m; if (内({ x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f })) 長 += L / m; }
+    }
+    if (d.橋) 橋長 += 長; else if (!d.トンネル) 通常長 += 長;
+  }
+  const 全 = 橋長 + 通常長;
+  return { 含む橋: 橋, 含む通常: 通常, ...(全 > 0 ? { 橋の割合: +(橋長 / 全).toFixed(3) } : {}) };
+}
 // 1タイルの交差点の角（タイル内座標）。自分のタイルの中の交差点だけ（隣のタイルと二重にしない）。
 //   戻り: [{ 節, 輪 }]。数値の決まりはここ1か所（取り込みと検査が同じ関数を呼ぶ）。
 function gsiRoadCornersInTile(芯ら, 縁線, ext, 単位m) {
@@ -1618,6 +1643,22 @@ function gsiThinLine(pts, 単位m, 最小m) {
 // 【レイヤごとの扱いは表1つ・2026-11-24】面か線かの旗ではなく、幅・高さ・色・上限まで
 //   ここで持つ。取り込み先（App.jsx の importMapBuildings）に `if (種別==="道路")` を書かない。
 //   ft: ftCode→種別名の表（null なら ftCode を見ない）／ftで絞らないときは 必須属性 で絞る。
+// 【鉄道の種類・2026-12-06】railway の地物の属性から、名前・帯の幅・橋・トンネル・取らないかを決める（ここ1か所。取り込みと検査が呼ぶ）
+//   決め方は GSI_IMPORT_LAYERS.railway の説明（標準地図スタイルの分け方）
+const GSI_RAIL_TUNNEL_STATES = [2, 3, 100, 300, 500];
+function gsiRailKind(props) {
+  const p = props || {};
+  const rt = String(p.rtCode || ''), 状 = Number(p.railState), 線 = Number(p.snglDbl);
+  if (rt.startsWith('40206')) return { 取らない: '索道' };
+  const 会社 = (rt.startsWith('40201') || rt.startsWith('40216')) ? 'JR' : (rt.startsWith('40203') ? '地下鉄' : (rt.startsWith('40204') ? '路面' : (rt.startsWith('40217') ? '特殊鉄道' : 'JR以外')));
+  const 駅 = p.staCode != null && String(p.staCode) !== '0';
+  const 本 = 線 === 2 ? '複線' : (線 === 3 ? '側線' : '単線');
+  const 幅m = 駅 ? 8 : (線 === 2 ? 5 : (線 === 3 ? 2 : 3));
+  const トンネル = GSI_RAIL_TUNNEL_STATES.includes(状);
+  const 橋 = 状 === 1;
+  const 部 = 駅 ? '駅' : (トンネル ? 'トンネル' : (橋 ? '橋・高架' : (状 === 4 ? '雪覆い' : (状 === 5 ? '運休中' : '通常部'))));
+  return { 種別: '鉄道（' + 会社 + '・' + 本 + '・' + 部 + '）', 幅m, 橋, トンネル, 駅, 会社 };
+}
 const GSI_IMPORT_LAYERS = {
   // ★ 上限を省いた行は実行時に GSI_IMPORT_MAX を見る（この表は GSI_IMPORT_MAX より前に
   //   評価されるので、ここに書くと「初期化前に参照」で**モジュールごと止まる**。2026-11-24 に踏んだ）
@@ -1669,6 +1710,16 @@ const GSI_IMPORT_LAYERS = {
                                   2203: '道路の縁（橋・高架）', 2243: '道路の縁（橋・高架）',
                                   2221: '庭園路の縁', 2224: '庭園路の縁', 2251: '庭園路の縁', 2223: '庭園路の縁（橋・高架）' },
                 型: 2, ズーム: 16, 名: '道路の縁', 既定幅m: 0.5, 色: '#5F6672', 塗る: true, 旗: '__GSI_ROAD_EDGES', 分類: '道路の縁' },
+  // 【鉄道・2026-12-06 ユーザー指示「鉄道もやれ」】地理院の railway レイヤの鉄道中心線（ftCode 8201）を取り込み、道路と同じく地面に塗る（帯）。
+  //   種類は地理院地図Vector の標準地図スタイル（std.json）で確認した（2026-12-06・ズーム14〜16の分け方）:
+  //     railState 0＝通常部・1＝橋・高架・2／3／100／300／500＝トンネル・地下・4＝雪覆い・5＝運休中
+  //     snglDbl 1＝単線・2＝複線・3＝側線・4＝駅の部分（staCode が 0 でない＝駅）
+  //     rtCode の頭 40201・40216＝JR・40202・40205＝JR以外・40203＝地下鉄・40204＝路面・40206＝索道（地面に無いので取らない）・40217＝特殊鉄道
+  //   28xx（軌道の線・ズーム17用）は同じ鉄道を細かく描いた物なので取らない（8201 と二重になる）。
+  //   トンネル・地下は地面に塗らない（道路と同じ）。高さの計算用の芯線（芯線・橋・トンネルの印）を控え、描く側が鉄道の網で高さを決める
+  //   （橋は谷の上を渡り、トンネルは破線でトンネルの中の高さに描く）。幅は表示用（データに幅は無い）。
+  //   旗 globalThis.__GSI_RAILWAY = false で取らない（従来）
+  railway:    { ft: { 8201: '鉄道' }, 型: 2, ズーム: 16, 名: '鉄道', 既定幅m: 3, 色: '#5B6270', 塗る: true, 鉄道: true, 旗: '__GSI_RAILWAY', 分類: '鉄道' },
   // 道路は線。幅は rnkWidth（無ければ既定）。高さは薄い板。色は灰色
   // 【中心線だけ取り込む・2026-11-27 ユーザー報告「なぜ幅を3つに分割するのか」】
   //   road レイヤには **27xx＝道路中心線**（区分 rdCtg・幅員 rnkWidth を持つ）のほかに
@@ -1709,6 +1760,7 @@ const GSI_GROUND_KINDS = [
   { 分類: '水部の構造物（線）' },
   { 分類: '道路' },
   { 分類: '道路の縁' },   // 道路の上に描く（2026-12-01）。最後に足す＝前に保存した「隠す」の印の番号はずれない
+  { 分類: '鉄道' },       // 道路の上に描く（2026-12-06）。最後に足す（同じ理由）
 ];
 // 地面に塗る物の分類（取り込みの表の 分類。文字なら層ごと・表なら ftCode ごと）。分からなければ null
 //   層は item.layer（無ければ key の先頭＝取り込みの key は「層の名前:…」。2026-11-30 より前に保存した図の道路・水面もこれで分かる）
@@ -1749,30 +1801,60 @@ function gsiGroundAreasForDisplay(areas, 隠す) {
 //   平面の曲がり（カーブ）は地図の中心線の形そのまま。縦の高さはデータに無いので、入口2つの高さを直線で結んだ推定。
 //   旗 window.__ROAD_TUNNEL_MARK === false で出さない（呼び手の App.jsx が見る）。
 const GSI_TUNNEL_DASH = { 線m: 6, 空m: 4, 幅の割合: 0.35, 最小幅m: 1, 色: '#4B5563' };
+// 鉄道のトンネル（2026-12-06）: 道路と見分けられるよう短い破線（3m 引いて 3m 空ける）・鉄道の帯の色
+const GSI_RAIL_TUNNEL_DASH = { 線m: 3, 空m: 3, 幅の割合: 0.6, 最小幅m: 1.2, 色: '#5B6270' };
+// 破線を中心線に沿って切り出す（トンネルの破線・鉄道の白い破線が共用）。戻り: [[{x,y}...], ...]（線の区間ごと）
+function _gsi破線(P, 線, 空) {
+  const 出 = [];
+  let 残 = 線, 引く = true, 今 = [P[0]];
+  for (let k = 1; k < P.length; k++) {
+    let x0 = P[k - 1].x, y0 = P[k - 1].y; const x1 = P[k].x, y1 = P[k].y;
+    let d = Math.hypot(x1 - x0, y1 - y0);
+    while (d > 1e-9) {
+      const t = Math.min(1, 残 / d), x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+      if (引く) 今.push({ x, y });
+      残 -= Math.min(残, d); d -= Math.hypot(x - x0, y - y0); x0 = x; y0 = y;
+      if (残 <= 1e-9) {
+        if (引く && 今.length >= 2) 出.push(今);
+        引く = !引く; 残 = 引く ? 線 : 空; 今 = 引く ? [{ x, y }] : [];
+      }
+    }
+  }
+  if (引く && 今.length >= 2) 出.push(今);
+  return 出;
+}
 function gsiTunnelRouteMarks(areas, mpp) {
   const T = (areas || []).filter(a => a && Array.isArray(a.芯線) && a.芯線.length >= 2 && a.トンネル);
   if (!T.length || !(mpp > 0)) return [];
-  const px = (m) => m / mpp, D = GSI_TUNNEL_DASH;
+  const px = (m) => m / mpp;
   const 出 = []; let n = 0;
-  const 項 = (a, 中心線, 幅m) => ({ id: 'tm' + (++n), key: 'tm:' + n, layer: 'road', ftCode: a.ftCode, 塗る: true,
-    color: D.色, 種別: 'トンネルの道（破線）', 中心線, 幅m, トンネルの高さ: true, 地面に乗せる: true });
+  // 鉄道（layer 'railway'）のトンネルは鉄道の網の高さで描く（描く側が layer を見る）・見た目も鉄道用
+  const 項 = (a, 中心線, 幅m, D, 鉄) => ({ id: 'tm' + (++n), key: 'tm:' + n, layer: 鉄 ? 'railway' : 'road', ftCode: a.ftCode, 塗る: true,
+    color: D.色, 種別: 鉄 ? '鉄道のトンネル（破線）' : 'トンネルの道（破線）', 中心線, 幅m, トンネルの高さ: true, 地面に乗せる: true });
   for (const a of T) {
-    const P = a.芯線, 幅 = Math.max(D.最小幅m, (a.幅m || 4) * D.幅の割合), 線 = px(D.線m), 空 = px(D.空m);
-    let 残 = 線, 引く = true, 今 = [P[0]];
-    for (let k = 1; k < P.length; k++) {
-      let x0 = P[k - 1].x, y0 = P[k - 1].y; const x1 = P[k].x, y1 = P[k].y;
-      let d = Math.hypot(x1 - x0, y1 - y0);
-      while (d > 1e-9) {
-        const t = Math.min(1, 残 / d), x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
-        if (引く) 今.push({ x, y });
-        残 -= Math.min(残, d); d -= Math.hypot(x - x0, y - y0); x0 = x; y0 = y;
-        if (残 <= 1e-9) {
-          if (引く && 今.length >= 2) 出.push(項(a, 今, 幅));
-          引く = !引く; 残 = 引く ? 線 : 空; 今 = 引く ? [{ x, y }] : [];
-        }
-      }
-    }
-    if (引く && 今.length >= 2) 出.push(項(a, 今, 幅));
+    const 鉄 = a.layer === 'railway', D = 鉄 ? GSI_RAIL_TUNNEL_DASH : GSI_TUNNEL_DASH;
+    if (鉄 && typeof globalThis !== 'undefined' && globalThis.__RAIL_TUNNEL_MARK === false) continue;
+    const 幅 = Math.max(D.最小幅m, (a.幅m || 4) * D.幅の割合);
+    for (const 区 of _gsi破線(a.芯線, px(D.線m), px(D.空m))) 出.push(項(a, 区, 幅, D, 鉄));
+  }
+  return 出;
+}
+// 【鉄道の白い破線・2026-12-06】地図の鉄道の記号（灰色の線に白い破線＝白黒の旗竿模様）にならい、鉄道の帯の上に白い破線を重ねる。
+//   駅の部分は白い帯（駅の記号＝白い四角に灰色の縁）。取り込んだ物（groundAreas）には足さず、描く列にだけ足す（トンネルの破線と同じ）。
+//   橋の印は帯から写す（描く側が同じ種類の辺から高さを引く＝帯と同じ高さ）。旗 globalThis.__RAIL_WHITE_DASH === false で出さない
+const GSI_RAIL_WHITE = { 線m: 8, 空m: 8, 幅の割合: 0.5, 駅の幅の割合: 0.75, 色: '#FFFFFF' };
+function gsiRailDashMarks(areas, mpp) {
+  if (typeof globalThis !== 'undefined' && globalThis.__RAIL_WHITE_DASH === false) return [];
+  const R = (areas || []).filter(a => a && a.layer === 'railway' && Array.isArray(a.中心線) && a.中心線.length >= 2 && !a.トンネルの高さ);
+  if (!R.length || !(mpp > 0)) return [];
+  const px = (m) => m / mpp, D = GSI_RAIL_WHITE;
+  const 出 = []; let n = 0;
+  const 項 = (a, 中心線, 幅m) => ({ id: 'rw' + (++n), key: 'rw:' + n, layer: 'railway', ftCode: a.ftCode, 塗る: true, color: D.色,
+    種別: '鉄道の白い線', 中心線, 幅m, ...(a.橋 ? { 橋: true } : {}) });
+  for (const a of R) {
+    if (a.駅) { 出.push(項(a, a.中心線, (a.幅m || 8) * D.駅の幅の割合)); continue; }
+    const 幅 = (a.幅m || 3) * D.幅の割合;
+    for (const 区 of _gsi破線(a.中心線, px(D.線m), px(D.空m))) 出.push(項(a, 区, 幅));
   }
   return 出;
 }
@@ -2243,6 +2325,8 @@ function gsiJoinLines(items) {
     // 【別の種類の線はつながない・2026-11-30】川の線と道路、水際の線と川の中心線などが端点を共有してもつながない
     //   （つないだ線は A の種類・色になるので、種類が混ざる）。道路どうしは分類が同じ「道路」なので従来どおり
     if (A.layer !== B.layer || gsiGroundKindOf(A) !== gsiGroundKindOf(B)) return false;
+    // 鉄道は種類（橋・駅・単線／複線）が違えばつながない（つなぐと A の名前と橋の印が全体に付く・2026-12-06）
+    if (A.layer === 'railway' && A.種別 !== B.種別) return false;
     // 幅員区分が違う＝別の道路（2026-11-27: 幅m は縁の線からの実測でタイルごとに少し違うので、区分の幅で比べる）
     if ((A.区分幅m != null ? A.区分幅m : A.幅m) !== (B.区分幅m != null ? B.区分幅m : B.幅m)) return false;
     const a0 = 鍵(A.中心線[0]), a1 = 鍵(A.中心線[A.中心線.length - 1]);
@@ -2342,6 +2426,7 @@ async function gsiLoadBuildings(bounds, opts) {
   let 範囲外の種類 = 0;   // ft範囲の外で取らなかった地物（道路の縁の線など）
   let 交差点の角 = 0;
   let 短すぎる線 = 0;   // 長さ0の切れ端として落とした線の数（2026-12-01）
+  let 鉄道のトンネル = 0, 取らなかった鉄道 = 0;   // 塗らなかった鉄道のトンネル・地下／取らなかった索道（2026-12-06）
   let 道路の面 = 0, 面に置き換えた線 = 0, 道路の島 = 0, 水面の島 = 0;   // 縁の線から作った道路の面の数・面に置き換えた中心線の数     // 道路縁の線から角の形を取った交差点の数
   // 【上限はレイヤごと・2026-11-24】建物と道路で枠を分ける。混ぜると道路が枠を食って建物が途中で止まる
   //   opts.上限（数）を渡せば全レイヤ共通でそれを使う（Infinity で止めない）。渡さなければ従来（表の上限か GSI_IMPORT_MAX）
@@ -2444,11 +2529,15 @@ async function gsiLoadBuildings(bounds, opts) {
             const _区 = 表.区分 && 表.区分[f.props && f.props.rdCtg];
             種別 = _区 ? (表.名 + '（' + _区 + '）') : 表.名;
           }
+          // 鉄道は属性で名前・幅・橋・トンネルを決める（gsiRailKind）。索道は地面に無いので取らない（2026-12-06）
+          //   ★上の if/else の間に挟まない（2026-12-06 に一度挟んで、建物・道路の縁の名前が「undefined」「道路の縁」に化けた）
+          let _鉄 = null;
+          if (表.鉄道) { _鉄 = gsiRailKind(f.props); if (_鉄.取らない) { 取らなかった鉄道 = (取らなかった鉄道 || 0) + 1; continue; } 種別 = _鉄.種別; }
           // 線のときは太らせて輪にする（面のときは従来どおり）
           if (表.型 === 2) {
             const _rw = f.props && f.props.rnkWidth;
-            const _幅m = (表.幅の表 && 表.幅の表[_rw] != null) ? 表.幅の表[_rw] : 表.既定幅m;
-            const _幅未確定 = !(表.幅の表 && 表.幅の表[_rw] != null);
+            const _幅m = _鉄 ? _鉄.幅m : ((表.幅の表 && 表.幅の表[_rw] != null) ? 表.幅の表[_rw] : 表.既定幅m);
+            const _幅未確定 = !_鉄 && !(表.幅の表 && 表.幅の表[_rw] != null);
             let _n = 0;
             for (const 線 of gsiMvtRings(f.geom)) {
               if (線.length < 2) continue;
@@ -2485,11 +2574,14 @@ async function gsiLoadBuildings(bounds, opts) {
                 //   橋（27x3・lvOrder 1 以上）とトンネル（27x4）の印も持つ（帯をつなぐと線の種類が分からなくなるので、つなぐ前の線で持つ）。
                 //   旗 globalThis.__GSI_ROAD_SKELETON = false で控えない（従来）
                 const _ftc = Number(f.props.ftCode), _末 = _ftc % 10;
-                if (表.縁の範囲 && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_SKELETON === false)) {
+                // 中心線の種類（橋・トンネル）を控えにも持つ。縁の線から作った面・交差点の角が「中に橋を含むか」を知るのに使う（2026-12-06）
+                _芯.橋 = _末 === 3 || Number(f.props.lvOrder) >= 1; _芯.トンネル = _末 === 4;
+                // 鉄道も同じく芯線を控える（layer 'railway'。描く側は道路とは別の網＝鉄道の網にする）
+                if ((表.縁の範囲 || _鉄) && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_SKELETON === false)) {
                   const _芯鍵 = L.name + ':芯:' + tx + '/' + ty + ':' + la.toFixed(6) + ',' + lo.toFixed(6) + ':' + _n;
                   if (!鍵.has(_芯鍵)) { 鍵.add(_芯鍵);
-                    道路の芯線.push({ layer: L.name, ftCode: f.props.ftCode, 種別: '道路の芯（高さの計算用）', key: _芯鍵, 塗る: true,
-                      芯線: 芯, 幅m: _実 ? (_実.左m + _実.右m) : _幅m, 橋: _末 === 3 || Number(f.props.lvOrder) >= 1, トンネル: _末 === 4 }); }
+                    道路の芯線.push({ layer: L.name, ftCode: f.props.ftCode, 種別: (_鉄 ? '鉄道' : '道路') + 'の芯（高さの計算用）', key: _芯鍵, 塗る: true,
+                      芯線: 芯, 幅m: _実 ? (_実.左m + _実.右m) : _幅m, 橋: _鉄 ? _鉄.橋 : (_末 === 3 || Number(f.props.lvOrder) >= 1), トンネル: _鉄 ? _鉄.トンネル : _末 === 4 }); }
                 }
                 if (la > bounds.north || la < bounds.south || lo < bounds.west || lo > bounds.east) { 範囲外++; continue; }
                 const key = L.name + ':' + tx + '/' + ty + ':' + la.toFixed(6) + ',' + lo.toFixed(6) + ':' + (_n++);
@@ -2500,14 +2592,16 @@ async function gsiLoadBuildings(bounds, opts) {
                 // 【トンネルは地面に塗らない・2026-12-04】トンネル（27x4）の中心線は山の中を通るので、地面に塗ると山の上を越えて見える。
                 //   旗 globalThis.__GSI_ROAD_TUNNEL_SKIP = false で従来（塗る）
                 if (表.縁の範囲 && _末 === 4 && !(typeof globalThis !== 'undefined' && globalThis.__GSI_ROAD_TUNNEL_SKIP === false)) { トンネル++; continue; }
+                // 鉄道のトンネル・地下も地面に塗らない（描く側が芯線から破線をトンネルの高さで描く）
+                if (_鉄 && _鉄.トンネル) { 鉄道のトンネル = (鉄道のトンネル || 0) + 1; continue; }
                 // ★**輪（ring）を作らない**。中心線と幅だけ。帯は描く側が地面に乗せて作る
                 //   幅m＝帯の幅（実測なら左＋右）。区分幅m＝幅員区分の幅（線をつなぐときの「同じ道路か」に使う）。
                 //   幅左m・幅右m＝中心線の各点の左右の半幅（実測できたときだけ。描く側の gsiBandRing が受ける）。
                 const _帯幅m = _実 ? (_実.左m + _実.右m) : _幅m;
                 // 橋の印（高さの計算用の芯線と同じ決め方: 27x3 か lvOrder 1 以上＝高架）。道路の高さを引くときの種類の判断に使う
-                const _橋 = _末 === 3 || Number(f.props.lvOrder) >= 1;
+                const _橋 = _鉄 ? _鉄.橋 : (_末 === 3 || Number(f.props.lvOrder) >= 1);
                 const _帯 = { layer: L.name, ftCode: f.props.ftCode, 種別, key, 塗る: !!表.塗る,
-                  中心線: 芯, 幅m: _帯幅m, 区分幅m: _幅m, color: 表.色, ...(_橋 ? { 橋: true } : {}),
+                  中心線: 芯, 幅m: _帯幅m, 区分幅m: _幅m, color: 表.色, ...(_橋 ? { 橋: true } : {}), ...(_鉄 && _鉄.駅 ? { 駅: true } : {}),
                   ...(_実 ? { 幅左m: 芯.map(() => _実.左m), 幅右m: 芯.map(() => _実.右m) } : {}),
                   srcAdd: { rnkWidth: _rw, rdCtg: f.props.rdCtg, 幅m: _帯幅m, 区分幅m: _幅m,
                     幅の出所: _実 ? '道路の縁の線から実測' : '幅員区分',
@@ -2632,7 +2726,7 @@ async function gsiLoadBuildings(bounds, opts) {
             鍵.add(key);
             const _穴 = (f.穴 || []).map(Q => Q.map(pt => ({ lat: gsiTileYToLat(ty + pt.y / ext, z), lng: gsiTileXToLng(tx + pt.x / ext, z) })));
             const _項 = { layer: L.name, ftCode: null, 種別: (表.名 || L.name) + '（縁の線から作った面）', key,
-              塗る: !!表.塗る, 輪: ll, color: 表.色, srcAdd: { 道路の面: true, 中心線: f.線.length } };
+              塗る: !!表.塗る, 輪: ll, color: 表.色, srcAdd: { 道路の面: true, 中心線: f.線.length }, ..._gsi線の種(道路の芯, f.線, f.元 || f.輪) };
             if (_穴.length) { _項.穴 = _穴; 道路の島 += _穴.length; }
             items.push(_項);
             道路の面++;
@@ -2656,7 +2750,7 @@ async function gsiLoadBuildings(bounds, opts) {
             if (鍵.has(key)) continue;
             鍵.add(key);
             items.push({ layer: L.name, ftCode: null, 種別: (表.名 || L.name) + '（交差点の角）', key,
-              塗る: !!表.塗る, 輪: ll, color: 表.色, srcAdd: { 交差点の角: true } });
+              塗る: !!表.塗る, 輪: ll, color: 表.色, srcAdd: { 交差点の角: true }, ..._gsi線の種(道路の芯, 節.線) });
             交差点の角++;
           }
         }
@@ -2690,5 +2784,5 @@ async function gsiLoadBuildings(bounds, opts) {
   return { items: _縫.items, 穴, 範囲外, 余白, 切れ, つないだ: _縫.つないだ,
     縫いの試行: _縫.試した || 0, 縫いの理由: _縫.理由 || {}, 枠で切った: _縫.枠で切った || 0, 含まれて捨てた: _縫.含まれて捨てた || 0,
     層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島, 短すぎる線,
-    道路の芯線, トンネル };
+    道路の芯線, トンネル, 鉄道のトンネル, 取らなかった鉄道 };
 }

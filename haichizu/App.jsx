@@ -1121,10 +1121,15 @@ const SETTING_DEFS = [
   // 【山の向こうの建物・2026-12-06 ユーザー要望「陰影の強さ0の時に山が透けるようなエフェクトになっているが透ける透けないを選べないのか。
   //   取込286は手前の山があるので透けない状況も見たいはずだが」】建物は地面とは別の層に描くので、山の向こうでも描かれていた（透けて見える）。
   //   「山で隠す」は、3次元図の建物を描く層に地面の奥行きを先に書き、手前の地面に隠れる部分を描かない（solidsGL.js の solidsGLDepthBegin）。
-  //   GPU で描いているとき（ふつうのパソコン）に効く。道路・水面の塗りとトンネルの破線は今は従来どおり（透けて見える）
-  { id: 'cabHillHide', label: '山の向こうの建物（3次元図）', 既定: 0, min: 0, max: 1, step: 1,
+  //   GPU で描いているとき（ふつうのパソコン）に効く。
+  // 【建物だけでなく道路・水面・鉄道も・2026-12-06 ユーザー指摘「建物が透けて見えるからって建物だけ設定できるようにするなよ。
+  //   地面の盛り上がりがあるのに建物だけ透かさないようにして何の意味があるんだよほかの道路とかも透けるようにするなよ。
+  //   トンネルのように中身を通るものは透けないと何も見えないだろ」】地面に塗る物（道路・水面・鉄道）も同じ設定で山に隠す
+  //   （src/terrainGL.js の groundPaintGLDraw）。トンネルの破線は山の中を通るので透かしたまま。
+  //   地面に埋まった建屋は、地面の上に出た所だけ見える（ユーザー「地面の中と外をまたがるようにあるなら地面の外の範囲だけは見えるようにしろ」）。
+  { id: 'cabHillHide', label: '山に隠れる物（3次元図）', 既定: 0, min: 0, max: 1, step: 1,
     選: [{ v: 0, label: '透かす（従来）' }, { v: 1, label: '山で隠す' }],
-    note: '「山で隠す」は、手前の地面（山）に隠れる建物と、その名前を描かない。GPU で描いているときに効く。道路・水面の塗りは透けたまま（すぐ効く）' },
+    note: '「山で隠す」は、手前の地面（山・崖）に隠れる建物・道路・水面・鉄道と、建物の名前を描かない。トンネルの破線は地面の中を通るので透けて見える。地面に埋まった建屋は地面の上に出た所だけ見える。GPU で描いているときに効く（すぐ効く）' },
   // 等高線（2026-11-23 ユーザー要望）。色や陰影は相対的で絶対値が読めないが、
   //   等高線なら「線と線の間が 50cm」と数で分かる。0＝描かない。
   // 【開くたびに「描かない」から始める・2026-11-29 ユーザー指示「初めて地面を作るにした時に等高線が現れてしまう。こちらもデフォルトは等高線なしにしろ」】
@@ -1542,6 +1547,8 @@ window.App = function App() {
   // 【道路・水面の塗りも WebGL（型抜き）で描く・2026-11-30】canvas は地面と別にする（合成を今までと同じ「地面の上に 0.7 で重ねる」にするため）
   const groundPaintGLCanvasRef = useRef(null);
   const groundPaintGLRef = useRef(null);
+  // 山で隠すときの塗りの被せ・地面（口ごと。塗る面・地面が変わったときだけ作る）・2026-12-06
+  const groundPaintHideRef = useRef({});
   const groundDrapeRef = useRef(null);      // 起伏に乗せた塗る面（道路・水面）の控え。地面・塗る面・細かさが変わったときだけ作り直す
   const groundDrapeFineRef = useRef(null);  // 同じ控えの「止まっているときの細かい地形」用（粗い方と行き来しても作り直さない・2026-11-30）
   const cabMovingNowRef = useRef(false);    // 3次元図をいま動かしているか（_useCabMoving が控える。止まっているときだけ細かい地形を描く）
@@ -1942,6 +1949,11 @@ window.App = function App() {
     if (!(typeof window !== 'undefined' && window.__ROAD_TUNNEL_MARK === false) && typeof gsiTunnelRouteMarks === 'function') {
       const _印 = gsiTunnelRouteMarks(groundAreas, _bldZMpp());
       if (_印.length) 塗る物 = 塗る物.concat(_印);
+    }
+    // 【鉄道の白い破線・2026-12-06】鉄道の帯の上に重ねる（地図の鉄道の記号）。描く列にだけ足す
+    if (typeof gsiRailDashMarks === 'function') {
+      const _白 = gsiRailDashMarks(塗る物, _bldZMpp());
+      if (_白.length) 塗る物 = 塗る物.concat(_白);
     }
     if ((typeof window !== 'undefined' && window.__GROUND_KIND_FILTER === false) || typeof gsiGroundAreasForDisplay !== 'function') return 塗る物;
     return gsiGroundAreasForDisplay(塗る物, _地面の塗りを隠す);
@@ -2593,6 +2605,8 @@ window.App = function App() {
           // 【島（穴）・2026-11-28】道路の中の島・池の中の島は 穴 で運ぶ（描くときに抜く）
           const _穴 = Array.isArray(it.穴) ? it.穴.filter(Q => Array.isArray(Q) && Q.length >= 3) : [];
           新面.push({ id: 'ga' + (++c), key: it.key, 種別: it.種別, layer: it.layer, ftCode: it.ftCode, 輪: it.輪, ...(_穴.length ? { 穴: _穴 } : {}), color: it.color || "#9CA3AF",
+            // 中に入る中心線の種類（縁の線から作った面・交差点の角）。道路の高さを引くとき、橋を含まない面は橋の辺を使わない（2026-12-06）
+            ...(it.含む橋 != null ? { 含む橋: !!it.含む橋, 含む通常: !!it.含む通常 } : {}), ...(Number.isFinite(it.橋の割合) ? { 橋の割合: it.橋の割合 } : {}),
             _src: Object.assign({ 由来: "gsi-bvmap", key: it.key, 種別: it.種別 }, it.srcAdd || {}) });
           continue;
         }
@@ -8365,6 +8379,9 @@ window.App = function App() {
     // 保存・読み直し（作った形が記録に運ばれるかを検査から見る）
     // 1棟の色を変える（建屋エディタで色を変えたのと同じ入口）／元に戻す。取り込んだ建物の色の検査が使う・2026-12-02
     window.__setBuildingColorForCheck = (bid, color) => onUpdateBuilding(bid, { color });
+    // 検査用（製品は読まない）: 建屋の高さ（下端・上端 m）を変える。地面にまたがる建屋の見え方（山で隠す）を測るのに使う・2026-12-06
+    window.__setBuildingZForCheck = (bid, zBottom, zTop) => setBuildings(prev => prev.map(b => b.id === bid
+      ? Object.assign({}, b, { blocks: (b.blocks || []).map(bl => Object.assign({}, bl, { zBottom, zTop })) }) : b));
     window.__bldUndoForCheck = () => bldUndo();
     window.__exportBuildingsForCheck = () =>
       bcExportBuildings(buildingsRef.current || [], bodiesRef.current || [], planesRef.current || [], 隠すRef.current);
@@ -9770,7 +9787,8 @@ window.App = function App() {
     const mpp = _mppの今;
     const A = groundAreas || [];
     const _線 = (a, pts) => ({ pts, 半幅: Math.max(0.5, (a.幅m || 4) / 2) / mpp, 橋: !!a.橋, トンネル: !!a.トンネル });
-    let 線 = A.filter(a => a && Array.isArray(a.芯線) && a.芯線.length >= 2).map(a => _線(a, a.芯線));
+    // 鉄道の芯線（layer 'railway'・2026-12-06）は入れない（鉄道は別の網＝railNet。踏切や立体交差で道路と高さを混ぜない）
+    let 線 = A.filter(a => a && Array.isArray(a.芯線) && a.芯線.length >= 2 && a.layer !== 'railway').map(a => _線(a, a.芯線));
     let 代わり = false;
     if (!線.length) {
       線 = A.filter(a => a && a.layer === 'road' && Array.isArray(a.中心線) && a.中心線.length >= 2
@@ -9786,6 +9804,27 @@ window.App = function App() {
       橋: 線.filter(l => l.橋).length, トンネル: 線.filter(l => l.トンネル).length, ms: net.ms, 勾配の上限: _G, 代わり, まとめ: net.まとめ };
     return net;
   }, [terrain, groundAreas, _道路の高さ, _mppの今]);
+  // 【鉄道の網・2026-12-06 ユーザー指示「鉄道もやれ」】鉄道の芯線（取り込みで控えた layer 'railway'）を道路と同じ作り（roadSurfaceBuild）で網にし、
+  //   鉄道の塗りの高さを決める（橋は両端を直線で結んで谷の上を渡り、トンネルは入口どうしを結んだ高さで破線を描く）。
+  //   道路の網とは分ける（踏切で同じ点になっても高さを混ぜない・道路の塗りが鉄道の橋の高さを拾わない）。地面は合わせない（道路だけ）。
+  //   旗 window.__RAIL_PROFILE = false で作らない（鉄道の塗りは地面をなぞる）
+  const railNet = useMemo(() => {
+    if (!terrain || !_道路の高さ || typeof roadSurfaceBuild !== 'function') return null;
+    if (typeof window !== 'undefined' && window.__RAIL_PROFILE === false) return null;
+    const mpp = _mppの今;
+    const 線 = (groundAreas || []).filter(a => a && a.layer === 'railway' && Array.isArray(a.芯線) && a.芯線.length >= 2)
+      .map(a => ({ pts: a.芯線, 半幅: Math.max(0.5, (a.幅m || 3) / 2) / mpp, 橋: !!a.橋, トンネル: !!a.トンネル }));
+    if (!線.length) return null;
+    // 鉄道の勾配は道路より緩い（上限 window.__RAIL_GRADE_MAX・既定 0.05＝5%）
+    const _G = (typeof window !== 'undefined' && Number.isFinite(window.__RAIL_GRADE_MAX) && window.__RAIL_GRADE_MAX > 0) ? window.__RAIL_GRADE_MAX : 0.05;
+    let net = null;
+    try { net = roadSurfaceBuild(線, terrain, TW, TH, { mpp, 勾配: _G }); } catch (e) { console.warn('[鉄道の高さ] 作れなかった', e); return null; }
+    if (typeof window !== 'undefined' && net) window.__railNetInfo = { 線: 線.length, 点: net.点の数, 辺: net.辺.length, 橋: 線.filter(l => l.橋).length, トンネル: 線.filter(l => l.トンネル).length, ms: net.ms, 勾配の上限: _G };
+    return net;
+  }, [terrain, groundAreas, _道路の高さ, _mppの今]);
+  if (typeof window !== 'undefined') window.__railZAt = (x, y, 余白m, 種の条件) => {
+    if (!railNet) return null; return railNet.引く(x, y, (余白m == null ? 1 : 余白m) / (railNet.mpp || 0.1), 種の条件);
+  };
   // 道路の網（観測・製品は読まない）: いちばん近い道路の高さ（m・海抜）と種類（0 通常・1 橋・2 トンネル）
   if (typeof window !== 'undefined') window.__terrainBaseForCheck = () => (terrainDraw ? terrainDraw.baseElev || 0 : 0);
   // 元の地面（道路に合わせる前）の標高（m・海抜）。観測用・製品は読まない
@@ -12137,9 +12176,9 @@ window.App = function App() {
       //   旗 window.__GROUND_DRAPE_CACHE = false で従来（毎コマ作り直す）
       const _旗 = (k) => (typeof window !== 'undefined' && window[k] === false);
       const _鍵 = [_div, terrainExag, _terrainMToPx(), _mpp, _形で切る ? JSON.stringify(_形で切る) : '',
-        _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY'), _旗('__ROAD_PAINT_SKIP_TUNNEL'), _旗('__ROAD_PAINT_CUT_PORTAL')].join('|');
+        _旗('__ROAD_BAND_THEN_RESAMPLE'), _旗('__GROUND_AREA_HOLES'), _旗('__GROUND_DRAPE_SIMPLIFY'), _旗('__ROAD_PAINT_SKIP_TUNNEL'), _旗('__ROAD_PAINT_CUT_PORTAL'), _旗('__ROAD_PAINT_BRIDGE_KIND')].join('|');
       let 乗 = _乗の箱.current;
-      if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreasShown || 乗.鍵 !== _鍵 || 乗.n !== roadNet) {
+      if (_旗('__GROUND_DRAPE_CACHE') || !乗 || 乗.t !== terrainDraw || 乗.g !== groundAreasShown || 乗.鍵 !== _鍵 || 乗.n !== roadNet || 乗.rn !== railNet) {
         const _乗t0 = performance.now();
         const _刻む閉 = (R) => (typeof terrainResample === 'function') ? terrainResample(R.concat([R[0]]), terrainDraw, TW, TH, _div).slice(0, -1) : R;
         const _高さ = (R) => R.map(q => ({ x: q.x, y: q.y, z: (typeof terrainZAt === 'function') ? terrainZAt(terrainDraw, TW, TH, q.x, q.y, terrainExag, _terrainMToPx(), _div) : 0 }));
@@ -12164,7 +12203,31 @@ window.App = function App() {
         //   旗 window.__ROAD_PAINT_CUT_PORTAL === false で切らない
         const _入口の先を切る = !!_トンネル以外 && !(typeof window !== 'undefined' && window.__ROAD_PAINT_CUT_PORTAL === false);
         let _トンネルを避けた = 0, _道路の差 = { 差: -1 }, _入口の先 = 0, _入口の差 = { 差: -1 }, _橋の下 = 0, _橋の差 = { 差: -1 }, _橋の下の内訳 = {}, _今の面 = null; const _道路の観測 = typeof window !== 'undefined' && window.__ROAD_DRAPE_TRACE === true;
-        const _道路のz = roadNet ? (x, y) => { const r = roadNet.引く(x, y, _道路の余白, _トンネル以外, _入口の先を切る);
+        // 【面ごとに使う辺の種類・2026-12-06 ユーザー指摘「赤い丸のところも改善しろ」（橋の近くで道路の塗りが橋の高さへ持ち上がって縦の段差）】
+        //   いちばん近い辺を種類を見ずに引いていたので、橋の下を通る道路・橋のたもとの道路の縁の点が、すぐ上の橋（種 1）の高さを拾っていた
+        //   （実測・犬飼: 107点・最大 26m。道路の縁の線 64・道路の帯 15・縁の線から作った面 28）。
+        //   塗りの面が自分の種類を知っていれば、その種類の辺だけから引ける: 帯は自分の線の種類（橋の印）、縁の線から作った面・交差点の角は
+        //   中に入る／集まる中心線の種類（gsiTiles.js の _gsi線の種）。橋を含まない面は通常の辺だけ・橋だけの面は橋の辺だけ・両方なら従来どおり。
+        //   絞った種類の辺が余白の中に無いときは従来どおり（橋もトンネル以外も候補）に戻す。
+        //   旗 window.__ROAD_PAINT_BRIDGE_KIND === false で従来（どの面も橋の辺を候補にする）
+        const _橋で絞る = !!_トンネル以外 && !(typeof window !== 'undefined' && window.__ROAD_PAINT_BRIDGE_KIND === false);
+        const _面の辺の種 = (a) => {
+          if (!_橋で絞る) return 'any';
+          if (a.ftCode != null) return a.橋 ? 'bridge' : 'normal';
+          if (a.含む橋 === true && a.含む通常 !== true) return 'bridge';
+          if (a.含む通常 === true && a.含む橋 !== true) return 'normal';
+          // 両方を含む面（橋とその先の道路が1つの面／橋の下を別の道路がくぐる）は、面の中に入る長さの多い方。
+          //   主でない種類へ続く端の先（橋のたもと）では、その種類の辺が見つからず従来どおり近い辺に戻る（_道路のz作る）
+          if (a.含む橋 === true && a.含む通常 === true && Number.isFinite(a.橋の割合)) return a.橋の割合 >= 0.5 ? 'bridge' : 'normal';
+          return 'any';
+        };
+        const _条件 = { any: _トンネル以外, normal: (k) => k === 0, bridge: (k) => k === 1 };
+        let _橋の下_後 = 0, _橋の差_後 = { 差: -1 };
+        // 網＝道路の網（roadNet）か鉄道の網（railNet・2026-12-06）。数える＝観測（道路の輪の高さのときだけ）
+        const _道路のz作る = (種, 余白, 数える, 網 = roadNet) => (x, y) => {
+          let r = 網.引く(x, y, 余白, _条件[種], _入口の先を切る);
+          if (!r && 種 !== 'any') r = 網.引く(x, y, 余白, _トンネル以外, _入口の先を切る);
+          if (!数える) return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y);
           if (r) _道路で乗せた++; else _道路の外++;
           // 観測（製品は読まない）: 絞らなかったらトンネルの高さを拾っていた点の数。2回引くので旗のときだけ
           if (_道路の観測) { const r0 = roadNet.引く(x, y, _道路の余白), r1 = roadNet.引く(x, y, _道路の余白, (k) => k !== 2, true);
@@ -12172,17 +12235,34 @@ window.App = function App() {
             if (r1 !== r2 && (!r1 || !r2 || Math.abs(r1.z - r2.z) > 0.05)) { _入口の先 = (_入口の先 || 0) + 1;
               const zz1 = r1 ? r1.z : (_zAt(x, y) / ((terrainExag || 1) * (_terrainMToPx() || 1)) + (terrainDraw.baseElev || 0)), 差2 = Math.abs(zz1 - (r2 ? r2.z : zz1));
               if (!(差2 <= _入口の差.差)) _入口の差 = { 差: +差2.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), 入口: r2 ? +r2.z.toFixed(1) : null, 直した後: +zz1.toFixed(1) }; }
-            if (r0 && r0.種 === 1) { const rn = roadNet.引く(x, y, _道路の余白, (k) => k === 0, true);
+            const rn = roadNet.引く(x, y, _道路の余白, (k) => k === 0, true);
+            // 直す前（種類を見ずに引く）: 橋でない面の点が橋の高さを拾い、近くの通常の道路と 3m 超違う点
+            if (r0 && r0.種 === 1 && 種 !== 'bridge') {
               if (rn && Math.abs(rn.z - r0.z) > 3) { _橋の下 = (_橋の下 || 0) + 1; const 差3 = Math.abs(rn.z - r0.z);
-                const _種別 = !_今の面 ? '不明' : (_今の面.ftCode == null ? '面・角' : (_今の面.橋 ? '橋の帯' : '通常の帯'));
+                const _種別 = !_今の面 ? '不明' : ((_今の面.layer || '') + '|' + (_今の面.ftCode == null ? '面・角' : (_今の面.橋 ? '橋の帯' : '通常の帯')) + '|' + 種);
                 const _内 = _橋の下の内訳[_種別] || (_橋の下の内訳[_種別] = { 点: 0, 最大: 0, x: 0, y: 0 }); _内.点++;
                 if (差3 > _内.最大) { _内.最大 = +差3.toFixed(1); _内.x = +x.toFixed(1); _内.y = +y.toFixed(1); }
                 if (!(差3 <= _橋の差.差)) _橋の差 = { 差: +差3.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), 橋: +r0.z.toFixed(1), 通常: +rn.z.toFixed(1) }; } }
+            // 直した後（面の種類で絞った結果）: 橋でない面の点が、それでも橋の高さを拾っている点
+            if (r && r.種 === 1 && 種 !== 'bridge' && rn && Math.abs(rn.z - r.z) > 3) { _橋の下_後++; const 差4 = Math.abs(rn.z - r.z);
+              if (!(差4 <= _橋の差_後.差)) _橋の差_後 = { 差: +差4.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), 種, 面: _今の面 ? ((_今の面.layer || '') + '|' + (_今の面.種別 || '')) : null }; }
             if (r0 && r0.種 === 2) { _トンネルを避けた++; const z1 = r1 ? r1.z : NaN, 差 = Math.abs(z1 - r0.z);
               if (!(差 <= _道路の差.差)) _道路の差 = { 差: +差.toFixed(1), x: +x.toFixed(1), y: +y.toFixed(1), トンネル: +r0.z.toFixed(1), 地上: r1 ? +r1.z.toFixed(1) : null }; } }
-          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
-        const _乗せる閉道 = _道路のz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _道路のz, _許容) : _乗せる閉;
-        const _道路の層 = (a) => !!_道路のz && (a.layer === 'road' || a.layer === 'roadedge') && !a.地面に乗せる;
+          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); };
+        // 塗りの輪に使う高さ（種類ごと）と、山で隠すときの被せ（面の下の升目）の高さ。被せは中心線から少し遠く（余白＋15m）まで道路の高さを使う。
+        //   升目の頂点は面の縁より外にも出るので、余白で地面の高さに切り替わると、盛り土の道路の縁の升目が地面へ下がり、
+        //   画面で面の向こう側の縁が被せからはみ出して塗れない（実測: 道路の向こう側の縁に白い欠けが点々と出た）
+        const _道路のzら = roadNet ? { any: _道路のz作る('any', _道路の余白, true), normal: _道路のz作る('normal', _道路の余白, true), bridge: _道路のz作る('bridge', _道路の余白, true) } : null;
+        const _被せの余白 = roadNet ? _道路の余白 + 15 / (roadNet.mpp || 0.1) : 0;
+        const _道路のz被せら = roadNet ? { any: _道路のz作る('any', _被せの余白), normal: _道路のz作る('normal', _被せの余白), bridge: _道路のz作る('bridge', _被せの余白) } : null;
+        const _乗せる閉道ら = _道路のzら ? Object.fromEntries(Object.keys(_道路のzら).map(k => [k, (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _道路のzら[k], _許容)])) : null;
+        // 【鉄道の塗り・2026-12-06】鉄道の帯・白い破線は鉄道の網の高さ（種類の絞り方は道路と同じ＝橋の帯は橋の辺・ほかは通常の辺）
+        const _鉄道の余白 = railNet ? 8 / (railNet.mpp || 0.1) : 0;
+        const _鉄道のzら = railNet ? { any: _道路のz作る('any', _鉄道の余白, false, railNet), normal: _道路のz作る('normal', _鉄道の余白, false, railNet), bridge: _道路のz作る('bridge', _鉄道の余白, false, railNet) } : null;
+        const _鉄道のz被せら = railNet ? { any: _道路のz作る('any', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), normal: _道路のz作る('normal', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet), bridge: _道路のz作る('bridge', _鉄道の余白 + 15 / (railNet.mpp || 0.1), false, railNet) } : null;
+        const _乗せる閉鉄道ら = _鉄道のzら ? Object.fromEntries(Object.keys(_鉄道のzら).map(k => [k, (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _鉄道のzら[k], _許容)])) : null;
+        const _鉄道の層 = (a) => !!_鉄道のzら && a.layer === 'railway' && !a.地面に乗せる;
+        const _道路の層 = (a) => !!_道路のzら && (a.layer === 'road' || a.layer === 'roadedge') && !a.地面に乗せる;
         // 【トンネルの破線はトンネルの中の高さ・2026-12-05 ユーザー指摘】道路の網のトンネルの区間（種 2）だけから高さを引く
         //   （上を通る別の道路の高さを拾わないように種で絞る）。塗りは地面に隠されない層なので山越しに透けて見える。
         //   旗 window.__TUNNEL_MARK_AT_DEPTH === false で従来（地面の上に乗せる）
@@ -12190,6 +12270,11 @@ window.App = function App() {
         const _トンネルのz = _トンネルの深さ ? (x, y) => { const r = roadNet.引く(x, y, _道路の余白, (k) => k === 2);
           return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
         const _乗せる閉トンネル = _トンネルのz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _トンネルのz, _許容) : _乗せる閉;
+        // 鉄道のトンネルの破線は鉄道の網のトンネルの区間の高さ（2026-12-06）
+        const _鉄道トンネルの深さ = !!railNet && !(typeof window !== 'undefined' && window.__TUNNEL_MARK_AT_DEPTH === false);
+        const _鉄道トンネルのz = _鉄道トンネルの深さ ? (x, y) => { const r = railNet.引く(x, y, _鉄道の余白, (k) => k === 2);
+          return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
+        const _乗せる閉鉄道トンネル = _鉄道トンネルのz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _鉄道トンネルのz, _許容) : _乗せる閉;
         const 面ら = [];
         for (const a of groundAreasShown) {
           if (!a) continue;
@@ -12206,7 +12291,10 @@ window.App = function App() {
           let 輪;
           // 輪3 … 起伏に乗せた輪（x, y, 高さ）
           let 輪3 = null;
-          const _乗 = (a.トンネルの高さ && _トンネルの深さ) ? _乗せる閉トンネル : (_道路の層(a) ? _乗せる閉道 : _乗せる閉);
+          const _鉄 = a.layer === 'railway';
+          const _種 = (_道路の層(a) || _鉄道の層(a)) ? _面の辺の種(a) : null;
+          const _透前 = !!a.トンネルの高さ && (_鉄 ? _鉄道トンネルの深さ : _トンネルの深さ);
+          const _乗 = _透前 ? (_鉄 ? _乗せる閉鉄道トンネル : _乗せる閉トンネル) : (_種 ? (_鉄 ? _乗せる閉鉄道ら[_種] : _乗せる閉道ら[_種]) : _乗せる閉);
           _今の面 = a;
           if (_輪あり) 輪3 = _乗(a.輪);
           else if (_後で刻む) { const _帯 = gsiBandRing(a.中心線, (a.幅m || 2) / _px, _左, _右); 輪3 = (_帯 && _帯.length >= 3) ? _乗(_帯) : null; }
@@ -12222,12 +12310,16 @@ window.App = function App() {
           const 輪ら = [輪3];
           let 穴 = 0;
           if (_穴を抜く) for (const Q of a.穴) { if (!Array.isArray(Q) || Q.length < 3) continue; 穴++; 輪ら.push(_乗(Q)); }
-          面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く });
+          // 透かす … トンネルの破線（山の中を通る＝山で隠すにしても透けて見える）。zf … 面の高さの引き方（山で隠すときの被せに使う）
+          const _透 = _透前;
+          面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く, 透かす: _透,
+            zf: _透 ? (_鉄 ? _鉄道トンネルのz : _トンネルのz) : (_種 ? (_鉄 ? _鉄道のz被せら[_種] : _道路のz被せら[_種]) : _zAt) });
         }
-        乗 = { t: terrainDraw, g: groundAreasShown, n: roadNet, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
+        乗 = { t: terrainDraw, g: groundAreasShown, n: roadNet, rn: railNet, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
           点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0), ms: +(performance.now() - _乗t0).toFixed(0) };
         _乗の箱.current = 乗;
-        if (typeof window !== 'undefined') window.__roadDrapeInfo = { 道路の高さで乗せた点: _道路で乗せた, 網の外の点: _道路の外, 網: !!roadNet, トンネルの区間に当たった点: _道路の観測 ? _トンネルを避けた : null, いちばん違う点: _道路の観測 ? _道路の差 : null, 入口の先を切った点: _道路の観測 ? _入口の先 : null, 入口でいちばん違う点: _道路の観測 ? _入口の差 : null, 橋に近く通常の道路と3m超違う点: _道路の観測 ? _橋の下 : null, 橋でいちばん違う点: _道路の観測 ? _橋の差 : null, 橋の内訳: _道路の観測 ? _橋の下の内訳 : null, 種で絞った: !!_トンネル以外, 入口の先を切る: !!_入口の先を切る };   // 観測（製品は読まない）
+        if (typeof window !== 'undefined') window.__roadDrapeInfo = { 道路の高さで乗せた点: _道路で乗せた, 網の外の点: _道路の外, 網: !!roadNet, トンネルの区間に当たった点: _道路の観測 ? _トンネルを避けた : null, いちばん違う点: _道路の観測 ? _道路の差 : null, 入口の先を切った点: _道路の観測 ? _入口の先 : null, 入口でいちばん違う点: _道路の観測 ? _入口の差 : null, 橋に近く通常の道路と3m超違う点: _道路の観測 ? _橋の下 : null, 橋でいちばん違う点: _道路の観測 ? _橋の差 : null, 橋の内訳: _道路の観測 ? _橋の下の内訳 : null,
+          直した後も橋の高さを拾った点: _道路の観測 ? _橋の下_後 : null, 直した後でいちばん違う点: _道路の観測 ? _橋の差_後 : null, 面の種類で絞る: _橋で絞る, 種で絞った: !!_トンネル以外, 入口の先を切る: !!_入口の先を切る };   // 観測（製品は読まない）
       }
       // ══ GPU の型抜きで塗る・2026-11-30 ユーザー報告「うーん、重い」══
       //   canvas 2D は毎コマ全部の点を写して塗り直す（広い範囲で約5万5千点・1コマ約50ms＝回転が重い一番の原因）。
@@ -12255,6 +12347,27 @@ window.App = function App() {
               S.作った時間ms = +(performance.now() - _t0).toFixed(0);
               S.三角形 = B.三角形;
             }
+            // 【山で隠す・2026-12-06 ユーザー指摘「地面の盛り上がりがあるのに建物だけ透かさないようにして何の意味があるんだよ。
+            //   ほかの道路とかも透けるようにするなよ。トンネルのように中身を通るものは透けないと何も見えないだろ」】
+            //   設定「山の向こう（3次元図）」が山で隠すのとき、塗りも手前の地面（山・崖）に隠れる所を描かない（トンネルの破線は透かしたまま）。
+            //   被せ（面の下の地面の升目）と地面（奥行きだけ・面の下は下げた物）は src/terrain.js の terrainPaintHideBuild。描き方は terrainGL.js。
+            //   旗 window.__GROUND_PAINT_HILL_HIDE === false で塗りは従来どおり透かす（陽性対照・建物は山で隠したまま）
+            let _隠す = null, _隠す観測 = null;
+            if (uiSettingValue(uiSettings, 'cabHillHide') === 1 && !_旗('__CAB_HILL_HIDE') && !_旗('__GROUND_PAINT_HILL_HIDE') && PG.奥行きあり
+              && terrainMesh && Array.isArray(terrainMesh.quads) && typeof terrainPaintHideBuild === 'function' && typeof groundPaintGLUploadHide === 'function') {
+              const _壁h = (terrainWalls && _skirtGLOn() && !_旗('__CAB_HILL_WALLS')) ? terrainWalls.壁 : null;
+              const _鍵h = [_版, 乗.作った, terrainMesh.quads.length, terrainMesh.z範囲 ? terrainMesh.z範囲.join(',') : '', _壁h ? terrainWalls.版 : '-', _div, _terrainDiv()].join('|');
+              let Hc = groundPaintHideRef.current[口];
+              if (!Hc || Hc.鍵 !== _鍵h || Hc.t !== terrainDraw || Hc.m !== terrainMesh) {
+                Hc = { 鍵: _鍵h, t: terrainDraw, m: terrainMesh, H: terrainPaintHideBuild(乗.面ら, S.束, terrainDraw, TW, TH, _div, terrainMesh.quads, _壁h, _terrainDiv()) };
+                groundPaintHideRef.current[口] = Hc;
+                if (typeof window !== 'undefined') window.__paintHideBuilds = (window.__paintHideBuilds || 0) + 1;   // 観測（作り直した回数）
+              }
+              if (groundPaintGLUploadHide(PG, 口, Hc.H, _鍵h)) {
+                _隠す = { 下げ: 0.3 * (terrainExag || 1) * (_terrainMToPx() || 1), H: Hc.H };
+                _隠す観測 = { 升目: Hc.H.升目, 被せの三角形: Hc.H.被せ.length / 9, 地面の三角形: Hc.H.地面.length / 9, 下げた点: Hc.H.下げた点, 作った時間ms: Hc.H.ms };
+              }
+            }
             const _c5p = _camNow();
             const _Pp = makeProjector(_c5p[0], _c5p[1], _c5p[2], _c5p[3], _c5p[4]);
             let zN = Infinity, zF = -Infinity;
@@ -12263,14 +12376,25 @@ window.App = function App() {
               for (const X of [箱[0], 箱[3]]) for (const Y of [箱[1], 箱[4]]) for (const Z of [箱[2], 箱[5]]) {
                 const d = _Pp(X, Y, Z * _塗りの高さ倍).depth; if (d < zN) zN = d; if (d > zF) zF = d; }
             }
+            // 山で隠すときは地面（範囲の四隅 × 地面の高さの範囲）も奥行きの範囲に入れる（地面と塗りを同じ奥行きで比べる）
+            if (_隠す) for (const X of [0, TW]) for (const Y of [0, TH]) for (const Z of [_隠す.H.zmin, _隠す.H.zmax]) {
+              const d = _Pp(X, Y, Z * _塗りの高さ倍).depth; if (d < zN) zN = d; if (d > zF) zF = d; }
             if (!Number.isFinite(zN)) { zN = -1; zF = 1; }
             const _padp = Math.max(1, (zF - zN) * 0.1);
             const _Mp = makeProjMatrix(_c5p[0], _c5p[1], _c5p[2], _c5p[3], _c5p[4],
               { cw: b.cw, ch: b.ch, zNear: zN - _padp, zFar: zF + _padp, zMul: _塗りの高さ倍 });
             groundPaintGLDraw(PG, 口, _Mp, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
               { 縁: !_旗('__GROUND_AREA_SEAM_STROKE'),   // 継ぎ目隠しの縁取りは canvas 2D と同じ旗
-                切りなし: typeof window !== 'undefined' && window.__GROUND_PAINT_GL_NO_CLIP === true });   // 検査の陽性対照だけが立てる
-            if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length } : null; };
+                切りなし: typeof window !== 'undefined' && window.__GROUND_PAINT_GL_NO_CLIP === true,   // 検査の陽性対照だけが立てる
+                隠す: _隠す });
+            // 観測（製品は読まない）: 塗りの面の輪の点（間引いて n 個まで）。検査が「山に隠れる点」を調べるのに使う
+            if (typeof window !== 'undefined') window.__groundPaintPtsForCheck = (n) => { const out = []; const F = 乗.面ら; let 全 = 0;
+              for (const f of F) 全 += f.輪ら[0] ? f.輪ら[0].length : 0;
+              const 飛 = Math.max(1, Math.floor(全 / Math.max(1, n || 2000)));
+              let k = 0; F.forEach((f, fi) => { const R = f.輪ら[0]; if (!R) return; for (const q of R) { if ((k++ % 飛) === 0) out.push({ x: q.x, y: q.y, z: q.z, 面: fi, 色: f.色, 透かす: !!f.透かす }); } });
+              return out; };
+            if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length,
+              透かす束: T2.束.filter(k => k.透かす).length, 山で隠した: !!PG.隠した, 隠す: _隠す観測 } : null; };
             _塗りGL描いた = true;
             for (const f of 乗.面ら) 穴数 += f.穴;
             塗数 = 乗.面ら.length;
@@ -12333,7 +12457,7 @@ window.App = function App() {
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
     }
-  }, [terrainMesh, terrainDraw, groundAreasShown, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls, roadNet]);
+  }, [terrainMesh, terrainDraw, groundAreasShown, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls, roadNet, railNet]);
 
   // ── 描き直しの予約（配電盤 canvas の _usePanelCanvasEffect と同じ形）──
   // 【カメラの購読箱の中で呼ぶ・2026-11-23 ユーザー報告「3次元図でスクロールしてもサイズが変わらない」】
@@ -17952,7 +18076,9 @@ window.App = function App() {
     return { x: det(col(0)) / D, y: det(col(1)) / D, z: det(col(2)) / D };
   };
   const _cabHillHidesHit = (it, q) => { const p = _cabFacePointAt(it, q); return !!p && _cabHillHidesPt(p.x, p.y, p.z); };
-  // 観測（製品は読まない）: 建物の名前の付け根が山に隠れるか（検査が「山の向こうの建物」を探すのに使う）
+  // 観測（製品は読まない）: 点（グリッド・高さ グリッドpx）が手前の地面に隠れるか（検査が塗りの点を調べるのに使う）
+  if (typeof window !== 'undefined') window.__cabHillHidesPtForCheck = (x, y, zpx) => _cabHillHidesPt(x, y, zpx);
+  // 観測（製品は読まない）: 建物の名前の付け根が山に隠れるか（検査が「山に隠れる建物」を探すのに使う）
   if (typeof window !== 'undefined') window.__cabHillHiddenBldsForCheck = (詳しく) => {
     const out = []; for (const g of _cabBldNameGeo()) {
       if (typeof window !== 'undefined') window.__cabHillLastHit = null;
@@ -18285,7 +18411,7 @@ window.App = function App() {
     return { 順, m, 段 };
   };
   // 描く（平面があるとき）。平面の頂点はカメラ（破線の細かさは画面の長さで決まる）・形・光り方が変わったときだけ作り直す（小さい）
-  // 【山で隠す・2026-12-06】設定「山の向こうの建物」（cabHillHide）が 1 か。旗 window.__CAB_HILL_HIDE === false で使わない（陽性対照）
+  // 【山で隠す・2026-12-06】設定「山に隠れる物」（cabHillHide）が 1 か。旗 window.__CAB_HILL_HIDE === false で使わない（陽性対照）
   const _cabHillHideOn = () => uiSettingValue(uiSettings, 'cabHillHide') === 1 && !!terrainMesh && Array.isArray(terrainMesh.quads)
     && !(typeof window !== 'undefined' && window.__CAB_HILL_HIDE === false);
   // 地面の三角形（奥行きだけに使う）。地面の網目（terrainMesh・止まっているときの細かい網目ではない）が変わったときだけ作る
@@ -18613,7 +18739,7 @@ window.App = function App() {
     const _M = makeProjMatrix(c5[0], c5[1], c5[2], c5[3], c5[4], { cw, ch, zMul: _zk * (_mpp || 1) });
     const sc = Math.min(cw / CAB_W, ch / CAB_H);
     const dpr = window.devicePixelRatio || 1;
-    // 【山で隠す・2026-12-06】設定「山の向こうの建物」が「山で隠す」なら、地面の三角形（奥行きだけ）を送り、
+    // 【山で隠す・2026-12-06】設定「山に隠れる物」が「山で隠す」なら、地面の三角形（奥行きだけ）を送り、
     //   地面と建物の行列を同じ奥行きの範囲で作って渡す（solidsGL.js の solidsGLDepthBegin）
     const _occ = _cabHillOcc(G, c5, cw, ch, _zk);
     cabHillActiveRef.current = !!(_occ && G.奥行きあり);
@@ -25931,7 +26057,7 @@ window.App = function App() {
                 }
                 // 隠れているか（止まっている間だけ。動かしている間は面の列を作らない＝重くしない）
                 // 旗 window.__BLD_NAME_OCCLUDE = false で隠れの判定をしない（陽性対照）
-                // 山で隠すとき（設定「山の向こうの建物」）は、名前の付け根（屋根の真ん中）が手前の山に隠れた名前も出さない
+                // 山で隠すとき（設定「山に隠れる物」）は、名前の付け根（屋根の真ん中）が手前の山に隠れた名前も出さない
                 const _山 = _cabHillActive(), _山の付け根 = new Map();
                 if (_山) for (const g of _cabBldNameGeo()) _山の付け根.set(g.bid, g);
                 const _隠れ = (typeof window !== 'undefined' && (window.__cabMoving || window.__BLD_NAME_OCCLUDE === false)) || !_cabOccReady() ? null
