@@ -3600,12 +3600,17 @@ window.App = function App() {
   useEffect(() => {
     const onKey = (e) => {
       if (!(e.ctrlKey || e.metaKey)) return;
-      // 入力欄で文字を打っている最中の Ctrl+Z を横取りしない
-      if (!bcCanHandleDeleteKey()) return;
+      // 【キーの読み方は1か所・2026-12-07 ユーザー報告「アンドゥリドゥができない」】
+      //   旧はここで e.key === 'z' と小文字で比べていたので、CapsLock 中の Ctrl+Z と Ctrl+Shift+Z（やり直し）が効かなかった。
+      //   読み方は bcHistoryActionOf（src/buildingDrawCore.js・単線結線図の shortcutKeys と同じ規則）。
+      const 何 = bcHistoryActionOf(e);
+      if (!何) return;
+      // 文字を打てる欄でカーソルが点滅している間は、欄の文字の取り消しに任せる（チェック欄・スライダー・選択欄は図を戻す）
+      if (bcFieldOwnsHistoryKey(e.target && e.target !== window ? e.target : null)) return;
       // 配電盤エディタは自前の undo を持つ。最前面がそれなら建物undoは譲る（spec 12.4）
       if (fwOwnsKeyboard('panelEditor', winStateRef.current)) return;
-      if (e.key === 'z' && !e.shiftKey) { e.preventDefault(); bldUndo(); }
-      if (e.key === 'y' || (e.key === 'z' && e.shiftKey)) { e.preventDefault(); bldRedo(); }
+      e.preventDefault();
+      if (何 === 'undo') bldUndo(); else bldRedo();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -3926,7 +3931,13 @@ window.App = function App() {
   //     作業平面の**法線方向**に薄くする： plan は Z に薄く／elev は Y に薄く／side は X に薄く。
   //   【なぜ solids に混ぜないか】建屋の同期・保存を汚さない。描画用の配列にだけ足す
   //     （CSG の立体と同じ扱い）。これは『できる形の下見』ではなく**スケッチ面の3D表示**。
-  const sketchSolids = useMemo(() => {
+  // 【空のときは同じ配列・2026-12-07 ユーザー報告「（広い地図で）重い」】点を打つたびに下書きの立体が作り直され、
+  //   中身が空でも新しい [] になっていた。3次元図は立体の配列が同じかどうか（===）で描き方の控え（GPU の形・マウスの下の面を探す列）を
+  //   使い回すので、空の配列が変わるだけで全部の建物（取り込んだ数千件）を作り直していた（実測: 3000棟で点1つ約0.2秒）。
+  //   旗 window.__STABLE_EMPTY_SOLIDS = false で従来
+  const _空の立体ら = useRef([]).current;
+  const _空を揃える = (a) => (Array.isArray(a) && a.length === 0 && !(typeof window !== 'undefined' && window.__STABLE_EMPTY_SOLIDS === false)) ? _空の立体ら : a;
+  const sketchSolids = _空を揃える(useMemo(() => {
     if (!bldEditMode || bldDrawMode !== 'sweep') return [];
     if (!輪郭は面か) return [];   // 段1-b：展開した形で面かを見る
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
@@ -3950,7 +3961,7 @@ window.App = function App() {
     const faces = [{ vertices: 面A, type: 'sketch' }];
     return [{ id: '__sketch', buildingId: '__sketch', label: 'スケッチ',
               color: '#2563EB', _sketch: true, faces }];
-  }, [bldEditMode, bldDrawMode, bldDrawView, 作業平面, polyPoints, sweepBaseM]);
+  }, [bldEditMode, bldDrawMode, bldDrawView, 作業平面, polyPoints, sweepBaseM]));
 
   // 【3次元図で輪郭を描いている最中か・1か所で決める・2026-10-11】
   //   読む所が3つある（カメラの入口＝ref／図の上の面が入力を取るか＝描画）。
@@ -4108,7 +4119,7 @@ window.App = function App() {
   //   【本物の描き手をそのまま呼ぶ】仮の建屋データを組んで blockSolidsOf に通す。
   //     別の軽い描画を用意すると『下見と本物が食い違う』（過去の裁定）。
   //   【solids には混ぜない】描画用の配列にだけ足す。保存・同期を汚さない。
-  const previewSolids = useMemo(() => {
+  const previewSolids = _空を揃える(useMemo(() => {
     if (!bldEditMode || bldDrawMode !== 'sweep') return [];
     if (!輪郭は面か) return [];   // 段1-b：展開した形で見る
     // 【確定したら下見は出さない・2026-10-12】確定した時点で本物ができるので、
@@ -4125,7 +4136,7 @@ window.App = function App() {
     } catch (e) { return []; }
   }, [bldEditMode, bldDrawMode, bldDrawView, 作業平面, polyPoints, sweepMode, sweepRiseM,
       sweepTwistDeg, sweepR1, sweepBaseM, sweepProfile, sweepWM, sweepHM, sweepTM,
-      sketchDone]);
+      sketchDone]));
 
   // ════════════════════════════════════════════════════════════
   // 【平面が確定した段階で完了・2026-10-12 ユーザー裁定】
@@ -4255,8 +4266,13 @@ window.App = function App() {
     }
     const _展開 = (ps, 閉) => ((typeof sketchExpand === 'function') ? sketchExpand(ps, { closed: 閉 }) : ps);
     // 面ができた後は閉じる区間も描く。閉じる区間が円弧のときだけ始点まで戻す（線の輪郭は旧と同じ点の数）
+    // 【閉じる線は直線でも描く・2026-12-07 ユーザー報告「終点から始点の線が表示されない」】
+    //   旧は閉じる区間が円弧のときだけ始点まで戻していた。直線の閉じる区間は青い面の縁が担っていたが、
+    //   面は建屋・地形と同じ奥行きの並びに入るので、地形や取り込んだ建物の下に隠れると閉じる線だけが消えた。
+    //   線は並びの外（いつも手前）に描くので、閉じたら必ず始点まで戻す。旗 window.__SKETCH_CLOSED_LINE = false で従来
+    const _閉じた線 = sketchDone && 頂点ら.length >= 3 && !(typeof window !== 'undefined' && window.__SKETCH_CLOSED_LINE === false);
     const 閉じる区間が円弧 = sketchDone && 頂点ら.length >= 2 && _円弧か(頂点ら[頂点ら.length - 1]);
-    const 輪の形 = 閉じる区間が円弧 ? _展開(頂点ら, true).concat([頂点ら[0]]) : _展開(下見の頂点, false);
+    const 輪の形 = (閉じる区間が円弧 || _閉じた線) ? _展開(頂点ら, true).concat([頂点ら[0]]) : _展開(下見の頂点, false);
     const 輪続 = (印 && 先 === '輪郭' && !頂点ら.length) ? [印] : 輪の形.map(写像);
     // 始点の薄い丸：3点円弧の2回目待ちの間は、控えた「閉じる候補」を見る（印と判定は同じ述語・2026-10-14）
     const 閉じ印 = 控 ? !!控.閉じる : 閉じるか;
@@ -12078,19 +12094,38 @@ window.App = function App() {
   // 【面の見た目は関数1つ・2026-11-25 段0-a】色・不透明度・線を1か所で決める。
   //   SVG の polygon と（段3の）WebGL の頂点色が**同じこれ**を呼ぶ。
    //   式を2か所に書くと「SVG と WebGL で色が違う」が必ず起きる（地面で実際に踏んだ）。
+  // 【中に何も無い建屋は不透明・2026-12-07 ユーザー報告「作ると後ろの図形が透ける」】
+  //   建屋の殻を半透明にしているのは「中に置いた盤・機器・仕切りが見えないと使い物にならない」ため（下の不透明度の注記）。
+  //   押し出しで作ったばかりの形や取り込んだ建物には中身が無いので、半透明にする理由が無く、後ろの建物が透けて見えるだけだった
+  //   （Fusion のボディは不透明）。中身のある建屋の集合は allMapPos の後ろで作る（_中身のある建屋）。ここは読むだけ。
+  //   中身の無い建屋は不透明にして、明るさは色に乗せる（曲面の立体と同じ csgShadeColor）。
+  //   旗 window.__EMPTY_SHELL_OPAQUE = false で従来（全部の建屋が半透明）
+  const _中身のある建屋Ref = useRef(null);
+  const _空の殻か = (solid) => {
+    if (!solid || solid._csg || solid._preview || !solid.buildingId) return false;
+    if (typeof window !== 'undefined' && window.__EMPTY_SHELL_OPAQUE === false) return false;
+    const 有 = _中身のある建屋Ref.current;
+    if (!有) return false;   // まだ数えていない間は従来どおり（半透明）
+    return !有.集合.has(solid.buildingId);
+  };
   const _cabFaceLook = useCallback((solid, brightness, 光る) => {
     const _isCsg = !!(solid && solid._csg);
     const _滑 = (typeof bcIsSmoothSolid === 'function') && bcIsSmoothSolid(solid);
+    const _空 = _空の殻か(solid);
     const _csgHot = _isCsg ? _bldPartHot({ kind: 'body', id: solid.id }) : false;
     const _地色 = (_csgHot && typeof bcHotFill === 'function')
       ? bcHotFill(solid.color || '#6B7A8D') : ((solid && solid.color) || '#6B7A8D');
-    const _csgFill = (_滑 && typeof csgShadeColor === 'function')
-      ? csgShadeColor(_地色, brightness) : _地色;
+    // 空の殻は「白地に 明るさ×0.9 の不透明度で重ねたときの色」をそのまま不透明に塗る（見た目の色は従来と同じ・後ろだけ透けない）
+    const _空の色 = () => { const c = (typeof sglParseColor === 'function') ? sglParseColor(_地色) : null;
+      if (!c) return _地色; const a = Math.max(0, Math.min(1, brightness * 0.9)), m = (v) => Math.round(v * a + 255 * (1 - a));
+      return 'rgb(' + m(c[0]) + ',' + m(c[1]) + ',' + m(c[2]) + ')'; };
+    const _csgFill = _空 ? _空の色()
+      : (_滑 && typeof csgShadeColor === 'function') ? csgShadeColor(_地色, brightness) : _地色;
     return {
-      滑: _滑, csg: _isCsg,
+      滑: _滑, csg: _isCsg, 空: _空,
       fill: 光る ? '#F59E0B' : _csgFill,
       fillOpacity: 光る ? 0.75 : (solid && solid._preview) ? brightness * 0.38
-        : (_isCsg ? 1 : (_滑 ? 0.9 : brightness * 0.9)),
+        : (_isCsg ? 1 : _空 ? 1 : (_滑 ? 0.9 : brightness * 0.9)),
       stroke: 光る ? '#B45309' : _滑 ? 'none' : 'rgba(0,0,0,0.25)',
       strokeWidth: 光る ? 1.5 : _滑 ? 0 : 0.5,
       shapeRendering: _滑 ? 'crispEdges' : undefined,
@@ -14138,6 +14173,34 @@ window.App = function App() {
   const allMapPosRef = useRef(allMapPos); allMapPosRef.current = allMapPos;
   // 検査用の読み取り口（機器の地図位置。取り出し先が盤の横かを測る）。allMapPos の定義より後に置くこと
   useEffect(() => { window.__allMapPosForCheck = JSON.parse(JSON.stringify(allMapPos || {})); }, [allMapPos]);
+  // 中身のある建屋（＝殻を半透明のままにする建屋）の集合。読むのは _cabFaceLook の _空の殻か だけ（上の説明を見よ）。
+  //   中身 … ①建物エディタで置いた物（仕切り・扉・機器＝buildingSolids2D はどれも建屋の番号を持つ）
+  //          ②地図に置いた機器・盤のうち、建屋の外接箱（平面の範囲と高さ）の中にある物
+  //   立体・機器・盤が変わったときだけ数え直す（取り込んだ建物が数千件でも外接箱の比べだけ）
+  const _中身のある建屋 = useMemo(() => {
+    const 有 = new Set();
+    for (const s of (buildingSolids2D || [])) if (s && s.bId) 有.add(s.bId);
+    const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+    const 点ら = [];
+    for (const k in (allMapPos || {})) { const p = allMapPos[k]; if (p && isFinite(p.x) && isFinite(p.y)) 点ら.push([p.x, p.y, (+p.z || 0) * mpp]); }
+    for (const pp of (placedPanels || [])) if (pp && isFinite(pp.wx) && isFinite(pp.wy)) 点ら.push([pp.wx, pp.wy, (Number.isFinite(pp.wz) ? pp.wz : 0) * mpp]);
+    if (点ら.length) {
+      const 箱 = new Map();   // 建屋の番号 → [x0,y0,z0,x1,y1,z1]（建屋が立体を複数持つときは合わせる）
+      for (const sd of (solids || [])) {
+        if (!sd || !sd.buildingId || 有.has(sd.buildingId) || !sd.faces) continue;
+        let b = 箱.get(sd.buildingId); if (!b) 箱.set(sd.buildingId, b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]);
+        for (const f of sd.faces) for (const v of (f.vertices || [])) {
+          if (v.x < b[0]) b[0] = v.x; if (v.y < b[1]) b[1] = v.y; if ((v.z || 0) < b[2]) b[2] = v.z || 0;
+          if (v.x > b[3]) b[3] = v.x; if (v.y > b[4]) b[4] = v.y; if ((v.z || 0) > b[5]) b[5] = v.z || 0;
+        }
+      }
+      for (const [id, b] of 箱) for (const q of 点ら)
+        if (q[0] >= b[0] && q[0] <= b[3] && q[1] >= b[1] && q[1] <= b[4] && q[2] >= b[2] - 0.05 && q[2] <= b[5] + 0.05) { 有.add(id); break; }
+    }
+    return { 集合: 有, 印: [...有].sort().join(',') };
+  }, [buildingSolids2D, allMapPos, placedPanels, solids]);
+  _中身のある建屋Ref.current = _中身のある建屋;
+  useEffect(() => { window.__filledBuildingsForCheck = () => [..._中身のある建屋.集合]; }, [_中身のある建屋]);
   // ══ 表示に使うWireの通り道（唯一の組み立て）・2026-09-18 ══
   // [端 a, （aがボックスなら盤内経路）, ユーザーの折れ点, （bがボックスなら盤内経路）, 端 b]
   // 【台帳には書かない】盤内経路は毎回ここで足すだけ。segWp（ユーザーが置いた折れ点の台帳）に混ぜると
@@ -18496,7 +18559,9 @@ window.App = function App() {
   //   （止まっている間も絵が描くようになったので、建物の中の部品にマウスを乗せるたびに作り直すと止まる）
   const _cabLookSig = () => { const a = [];
     for (const L of [solids, csgSolids, sketchSolids, previewSolids]) for (const sd of (L || [])) if (sd && sd._csg && _bldPartHot({ kind: 'body', id: sd.id })) a.push(sd.id);
-    return a.join(','); };
+    // 中身のある建屋が変わると殻の不透明度が変わる（_空の殻か）。描き方の控えを作り直すため印に入れる
+    const _中 = _中身のある建屋Ref.current;
+    return a.join(',') + '#' + (_中 ? _中.印 : '') + (typeof window !== 'undefined' && window.__EMPTY_SHELL_OPAQUE === false ? '!' : ''); };
   // マウスの下の面を探す面の列（カメラ・立体・見た目の決めが同じ間は使い回す）
   //   【2026-11-30 ユーザー報告「回転・ドラッグの始まりにほんの少し固まる」】格子の索引を作るのをやめ、手前から順に外接矩形→多角形で探す
   //   （作る手間が建物約2,500件で約26ms → 0。探すのは手前から当たった所で止まるので1回1ms未満）。描く・束ねるの決めも向きで変わる面だけ

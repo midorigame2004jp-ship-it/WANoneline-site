@@ -1,4 +1,4 @@
-3630248-tomer4
+3636837-107eje1
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;// ===== models/equipmentMaster.js =====
 /**
  * equipmentMaster.js
@@ -3985,7 +3985,18 @@ place:'crosshair'// 配置・作図モード
 //   『押した瞬間に欄が消える』キーでは、呼ぶ側が e.target を渡す。
 //   React の離散イベントは同期で流れるので、window で受ける頃には activeElement が
 //   body に戻っていて、同じ Enter が二重に効いてしまう（e.target は伝播中に変わらない）。
-function bcCanHandleDeleteKey(el){const t=el||(typeof document!=='undefined'?document.activeElement:null);if(!t)return true;const tag=(t.tagName||'').toUpperCase();return!(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||t.isContentEditable);}// ===== src/panel/orientationCubeCore.js =====
+function bcCanHandleDeleteKey(el){const t=el||(typeof document!=='undefined'?document.activeElement:null);if(!t)return true;const tag=(t.tagName||'').toUpperCase();return!(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||t.isContentEditable);}// 【取り消し・やり直しのキーの読み方・2026-12-07 ユーザー報告「アンドゥリドゥができない」】
+//   旧: e.key === 'z' と小文字で比べていた。CapsLock がオンだと e.key は 'Z' になり Ctrl+Z が効かない。
+//   Shift を押しても 'Z' になるので、Ctrl+Shift+Z（やり直し）の枝は一度も通らなかった。
+//   単線結線図は 2026-10-18 に同じ件を直している（jsx/src/js/ui/shortcutKeys.js）。規則はそれと同じ:
+//   Ctrl+Z＝取り消し／Ctrl+Y・Ctrl+Shift+Z＝やり直し（Mac の ⌘ も同じ）。文字の変換中（IME）は何もしない。
+//   英字でない配列では物理キーの位置（e.code）で読む。
+//   旗 window.__BLD_HISTORY_KEYS_SHARED = false で従来（小文字の 'z' だけ）
+function bcHistoryActionOf(e){if(!e||e.isComposing)return null;if(!(e.ctrlKey||e.metaKey))return null;if(typeof window!=='undefined'&&window.__BLD_HISTORY_KEYS_SHARED===false){if(e.key==='z'&&!e.shiftKey)return'undo';if(e.key==='y'||e.key==='z'&&e.shiftKey)return'redo';return null;}const key=String(e.key||'');let k=/^[a-z]$/i.test(key)?key.toLowerCase():'';if(!k){const code=String(e.code||'');if(/^Key[A-Z]$/.test(code))k=code.slice(3).toLowerCase();}if(k==='z')return e.shiftKey?'redo':'undo';if(k==='y')return'redo';return null;}// 取り消し・やり直しのキーを欄に任せるか（＝文字を打てる欄でカーソルが点滅しているか）。
+//   チェック欄・スライダー・ボタン・選択欄・読み取り専用の欄には文字の取り消しが無いので、図を戻す。
+//   旧: bcCanHandleDeleteKey と同じ判定で、INPUT なら種類を問わず図の取り消しを止めていた
+//   （スライダーやチェック欄に焦点が残ると Ctrl+Z が黙って効かない）。単線結線図の isTextCaretTarget と同じ規則。
+const _BC_NO_TEXT_INPUT=new Set(['file','button','submit','reset','checkbox','radio','range','color','image','hidden']);function bcFieldOwnsHistoryKey(el){const t=el||(typeof document!=='undefined'?document.activeElement:null);if(!t||typeof t!=='object')return false;if(typeof document!=='undefined'&&(t===document.body||t===document.documentElement))return false;if(typeof window!=='undefined'&&window.__BLD_HISTORY_KEYS_SHARED===false)return!bcCanHandleDeleteKey(t);if(t.isContentEditable)return true;const tag=(t.tagName||'').toUpperCase();if(tag==='TEXTAREA')return!t.readOnly&&!t.disabled;if(tag!=='INPUT')return false;if(_BC_NO_TEXT_INPUT.has(String(t.type||'text').toLowerCase()))return false;return!t.readOnly&&!t.disabled;}// ===== src/panel/orientationCubeCore.js =====
 // ================================================================
 // 方位キューブの幾何コア（唯一の実装）
 // ================================================================
@@ -9968,9 +9979,12 @@ const onAddOuterIcon=useCallback((buildingId,floorId,gridPt,opts)=>{const bld=(b
 const onAddCeilIcon=useCallback((buildingId,floorId,gx,gy,opts)=>{const bld=(buildingsRef.current||[]).find(x=>x.id===buildingId);const floor=bld&&(bld.floors||[]).find(f=>f.id===floorId);if(!floor)return'階が見つかりません';if(typeof bcNewCeilIcon!=='function')return'未対応です';const ic=bcNewCeilIcon(gx,gy,opts);Object.assign(ic,bcClampFloorIcon(floor,ic));_patchFloor(buildingId,floorId,f=>({...f,icons:[...(f.icons||[]),ic]}));return null;},[_patchFloor]);// 床置きの機器（仕様書8章 未決#3の解決）。壁面と同じ icons[] に入れる
 const onAddFloorIcon=useCallback((buildingId,floorId,gx,gy,opts)=>{const bld=(buildingsRef.current||[]).find(x=>x.id===buildingId);const floor=bld&&(bld.floors||[]).find(f=>f.id===floorId);if(!floor)return'階が見つかりません';const ic=bcNewFloorIcon(gx,gy,opts);Object.assign(ic,bcClampFloorIcon(floor,ic));_patchFloor(buildingId,floorId,f=>({...f,icons:[...(f.icons||[]),ic]}));return null;},[_patchFloor]);const onApplyIconEdit=useCallback((buildingId,floorId,iconId,patch)=>{const b=(buildingsRef.current||[]).find(x=>x.id===buildingId);if(!b)return'構造体が見つかりません';const res=bcApplyIconEdit(b,floorId,iconId,patch);if(!res.ok)return res.errors.join(' / ');setBuildings(prev=>prev.map(x=>x.id===buildingId?res.building:x));return null;},[]);const onDeleteIcon=useCallback((buildingId,floorId,iconId)=>{_patchFloor(buildingId,floorId,f=>({...f,icons:(f.icons||[]).filter(x=>x.id!==iconId)}));},[_patchFloor]);// winState は下方で宣言するため、ここから直接参照するとTDZ（初期化前アクセス）になる。ref経由で読む
 const winStateRef=useRef(null);// Ctrl+Z / Ctrl+Y: 建物undo/redo（親で一元管理、CesiumMap2インスタンスからの2重発火を防止）
-useEffect(()=>{const onKey=e=>{if(!(e.ctrlKey||e.metaKey))return;// 入力欄で文字を打っている最中の Ctrl+Z を横取りしない
-if(!bcCanHandleDeleteKey())return;// 配電盤エディタは自前の undo を持つ。最前面がそれなら建物undoは譲る（spec 12.4）
-if(fwOwnsKeyboard('panelEditor',winStateRef.current))return;if(e.key==='z'&&!e.shiftKey){e.preventDefault();bldUndo();}if(e.key==='y'||e.key==='z'&&e.shiftKey){e.preventDefault();bldRedo();}};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey);},[bldUndo,bldRedo]);// 建屋エディタ状態
+useEffect(()=>{const onKey=e=>{if(!(e.ctrlKey||e.metaKey))return;// 【キーの読み方は1か所・2026-12-07 ユーザー報告「アンドゥリドゥができない」】
+//   旧はここで e.key === 'z' と小文字で比べていたので、CapsLock 中の Ctrl+Z と Ctrl+Shift+Z（やり直し）が効かなかった。
+//   読み方は bcHistoryActionOf（src/buildingDrawCore.js・単線結線図の shortcutKeys と同じ規則）。
+const 何=bcHistoryActionOf(e);if(!何)return;// 文字を打てる欄でカーソルが点滅している間は、欄の文字の取り消しに任せる（チェック欄・スライダー・選択欄は図を戻す）
+if(bcFieldOwnsHistoryKey(e.target&&e.target!==window?e.target:null))return;// 配電盤エディタは自前の undo を持つ。最前面がそれなら建物undoは譲る（spec 12.4）
+if(fwOwnsKeyboard('panelEditor',winStateRef.current))return;e.preventDefault();if(何==='undo')bldUndo();else bldRedo();};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey);},[bldUndo,bldRedo]);// 建屋エディタ状態
 const[cab3dArrow,setCab3dArrow]=useState(null);// 3次元図 法線矢印: {cx,cy,cz,nx,ny,nz,color,buildingId,faceId}
 const[ppDrag,setPPDrag]=useState(null);// pushpullドラッグ: {faceId,solidId,nx,ny,nz,cx,cy,cz,startClientX,startClientY,startSolid,svgPerUnit}
 // CSG立体の押し引きのプレビュー（ドラッグ中は manifold を回さず、押し出す箱だけ薄く重ねる）
@@ -10177,14 +10191,18 @@ const 作業平面を変えられない=()=>polyPoints.length>0||sketchDone;// �
 //     作業平面の**法線方向**に薄くする： plan は Z に薄く／elev は Y に薄く／side は X に薄く。
 //   【なぜ solids に混ぜないか】建屋の同期・保存を汚さない。描画用の配列にだけ足す
 //     （CSG の立体と同じ扱い）。これは『できる形の下見』ではなく**スケッチ面の3D表示**。
-const sketchSolids=useMemo(()=>{if(!bldEditMode||bldDrawMode!=='sweep')return[];if(!輪郭は面か)return[];// 段1-b：展開した形で面かを見る
+// 【空のときは同じ配列・2026-12-07 ユーザー報告「（広い地図で）重い」】点を打つたびに下書きの立体が作り直され、
+//   中身が空でも新しい [] になっていた。3次元図は立体の配列が同じかどうか（===）で描き方の控え（GPU の形・マウスの下の面を探す列）を
+//   使い回すので、空の配列が変わるだけで全部の建物（取り込んだ数千件）を作り直していた（実測: 3000棟で点1つ約0.2秒）。
+//   旗 window.__STABLE_EMPTY_SOLIDS = false で従来
+const _空の立体ら=useRef([]).current;const _空を揃える=a=>Array.isArray(a)&&a.length===0&&!(typeof window!=='undefined'&&window.__STABLE_EMPTY_SOLIDS===false)?_空の立体ら:a;const sketchSolids=_空を揃える(useMemo(()=>{if(!bldEditMode||bldDrawMode!=='sweep')return[];if(!輪郭は面か)return[];// 段1-b：展開した形で面かを見る
 const mpp=typeof METERS_PER_PX==='number'&&METERS_PER_PX>0?METERS_PER_PX:0.1;// 【面1枚にする・2026-10-06 ユーザー報告】
 //   薄い板（上面・下面・側面）にしたら、半透明の面が重なって**回すたびに残像**に見えた。
 //   Fusion のスケッチも面1枚。真横から細くなるのは普通で、層が分かれるより誤解が少ない。
 let 面A;if(_枠から読むか()){const 枠=作業平面の枠(作業平面,sweepBaseM);if(!枠)return[];面A=輪郭の点列.map(p=>面の点を立体へ(p,枠));}else if(bldDrawView==='elev'){const yc=TH/2;// 断面図(X-Z)：x=横, y=高さ
 面A=輪郭の点列.map(p=>({x:p.x,y:yc,z:p.y*mpp}));}else if(bldDrawView==='side'){const xc=TW/2;// 側面図(Y-Z)：x=奥行, y=高さ
 面A=輪郭の点列.map(p=>({x:xc,y:p.x,z:p.y*mpp}));}else{const z=sweepBaseM||0;// 平面図(X-Y)：下端の高さに置く
-面A=輪郭の点列.map(p=>({x:p.x,y:p.y,z:z}));}const faces=[{vertices:面A,type:'sketch'}];return[{id:'__sketch',buildingId:'__sketch',label:'スケッチ',color:'#2563EB',_sketch:true,faces}];},[bldEditMode,bldDrawMode,bldDrawView,作業平面,polyPoints,sweepBaseM]);// 【3次元図で輪郭を描いている最中か・1か所で決める・2026-10-11】
+面A=輪郭の点列.map(p=>({x:p.x,y:p.y,z:z}));}const faces=[{vertices:面A,type:'sketch'}];return[{id:'__sketch',buildingId:'__sketch',label:'スケッチ',color:'#2563EB',_sketch:true,faces}];},[bldEditMode,bldDrawMode,bldDrawView,作業平面,polyPoints,sweepBaseM]));// 【3次元図で輪郭を描いている最中か・1か所で決める・2026-10-11】
 //   読む所が3つある（カメラの入口＝ref／図の上の面が入力を取るか＝描画）。
 //   条件を場所ごとに手書きすると、必ずどこかが漏れる（CLAUDE.md）。
 const _3d作図中=!!(bldEditMode&&bldDrawMode==='sweep'&&sweepProfile==='draw');//   【陽性対照】window.__SKETCH_FACE_PASSTHRU = false で従来＝面が入力を奪う
@@ -10233,11 +10251,11 @@ mpp:typeof METERS_PER_PX==='number'&&METERS_PER_PX>0?METERS_PER_PX:0.1,操作:sw
 //   【本物の描き手をそのまま呼ぶ】仮の建屋データを組んで blockSolidsOf に通す。
 //     別の軽い描画を用意すると『下見と本物が食い違う』（過去の裁定）。
 //   【solids には混ぜない】描画用の配列にだけ足す。保存・同期を汚さない。
-const previewSolids=useMemo(()=>{if(!bldEditMode||bldDrawMode!=='sweep')return[];if(!輪郭は面か)return[];// 段1-b：展開した形で見る
+const previewSolids=_空を揃える(useMemo(()=>{if(!bldEditMode||bldDrawMode!=='sweep')return[];if(!輪郭は面か)return[];// 段1-b：展開した形で見る
 // 【確定したら下見は出さない・2026-10-12】確定した時点で本物ができるので、
 //   そのまま出すと半透明の下見と本物が重なって二重に見える（Codex指摘）
 if(sketchDone)return[];if(sweepMode!=='twist')return[];// 回す・らせんの下見は次の段
-if(typeof blockSolidsOf!=='function')return[];try{const 置=輪郭の置き方(輪郭の点列);if(!置)return[];const blk=引き抜きブロック(置.軸,置.相対,置.下端);if(!blk)return[];const 仮={id:'__preview',label:'下見',color:'#60A5FA',blocks:[blk]};return(blockSolidsOf(仮,blk,0)||[]).map(x=>Object.assign({},x,{_preview:true}));}catch(e){return[];}},[bldEditMode,bldDrawMode,bldDrawView,作業平面,polyPoints,sweepMode,sweepRiseM,sweepTwistDeg,sweepR1,sweepBaseM,sweepProfile,sweepWM,sweepHM,sweepTM,sketchDone]);// ════════════════════════════════════════════════════════════
+if(typeof blockSolidsOf!=='function')return[];try{const 置=輪郭の置き方(輪郭の点列);if(!置)return[];const blk=引き抜きブロック(置.軸,置.相対,置.下端);if(!blk)return[];const 仮={id:'__preview',label:'下見',color:'#60A5FA',blocks:[blk]};return(blockSolidsOf(仮,blk,0)||[]).map(x=>Object.assign({},x,{_preview:true}));}catch(e){return[];}},[bldEditMode,bldDrawMode,bldDrawView,作業平面,polyPoints,sweepMode,sweepRiseM,sweepTwistDeg,sweepR1,sweepBaseM,sweepProfile,sweepWM,sweepHM,sweepTM,sketchDone]));// ════════════════════════════════════════════════════════════
 // 【平面が確定した段階で完了・2026-10-12 ユーザー裁定】
 //   「一旦面ができた段階で完成とし（**作るボタンはいらず、平面が確定した段階で完了**）、
 //     それから回すとかを操作できるようにしたらいいんじゃないの？」
@@ -10297,7 +10315,11 @@ const 弧=[];const n=Math.max(2,Math.ceil(寸.角/5));for(let i=0;i<=n;i++){cons
 //   （接線円弧＝マウスまで前の辺に接する円弧／3点円弧＝控えた終点までマウスを通る円弧）。
 //   線だけの輪郭は頂点＋マウスのまま（旧と同じ点の数）
 const 控=有効な控え();const 道具=実効の道具();const 頂点ら=polyPoints||[];let 下見の頂点=頂点ら;if(候補&&先==='輪郭'&&頂点ら.length){const 末=頂点ら[頂点ら.length-1];let 行き先=候補,b=0;if(道具==='tangent')b=区間の膨らみ('tangent',候補)||0;else if(道具==='arc3'&&控){行き先=控.終点;b=区間の膨らみ('arc3',控.終点,候補)||0;}下見の頂点=頂点ら.slice(0,-1).concat([Object.assign({},末,b?{b}:{}),{x:行き先.x,y:行き先.y}]);}const _展開=(ps,閉)=>typeof sketchExpand==='function'?sketchExpand(ps,{closed:閉}):ps;// 面ができた後は閉じる区間も描く。閉じる区間が円弧のときだけ始点まで戻す（線の輪郭は旧と同じ点の数）
-const 閉じる区間が円弧=sketchDone&&頂点ら.length>=2&&_円弧か(頂点ら[頂点ら.length-1]);const 輪の形=閉じる区間が円弧?_展開(頂点ら,true).concat([頂点ら[0]]):_展開(下見の頂点,false);const 輪続=印&&先==='輪郭'&&!頂点ら.length?[印]:輪の形.map(写像);// 始点の薄い丸：3点円弧の2回目待ちの間は、控えた「閉じる候補」を見る（印と判定は同じ述語・2026-10-14）
+// 【閉じる線は直線でも描く・2026-12-07 ユーザー報告「終点から始点の線が表示されない」】
+//   旧は閉じる区間が円弧のときだけ始点まで戻していた。直線の閉じる区間は青い面の縁が担っていたが、
+//   面は建屋・地形と同じ奥行きの並びに入るので、地形や取り込んだ建物の下に隠れると閉じる線だけが消えた。
+//   線は並びの外（いつも手前）に描くので、閉じたら必ず始点まで戻す。旗 window.__SKETCH_CLOSED_LINE = false で従来
+const _閉じた線=sketchDone&&頂点ら.length>=3&&!(typeof window!=='undefined'&&window.__SKETCH_CLOSED_LINE===false);const 閉じる区間が円弧=sketchDone&&頂点ら.length>=2&&_円弧か(頂点ら[頂点ら.length-1]);const 輪の形=閉じる区間が円弧||_閉じた線?_展開(頂点ら,true).concat([頂点ら[0]]):_展開(下見の頂点,false);const 輪続=印&&先==='輪郭'&&!頂点ら.length?[印]:輪の形.map(写像);// 始点の薄い丸：3点円弧の2回目待ちの間は、控えた「閉じる候補」を見る（印と判定は同じ述語・2026-10-14）
 const 閉じ印=控?!!控.閉じる:閉じるか;const 窓は受ける=!窓||!_クリックは一本か()||この窓でクリックを受けるか(窓);const 通続=印&&先==='通り'&&新&&窓は受ける?通ら.concat([印]):通ら;const 数=v=>(+v).toFixed(1);// 【段1-c】輪郭のオフセットの下見（設定窓が開いている間だけ・紫の点線）
 const 下見オフ=(()=>{if(!輪郭オフセット)return null;const r=輪郭オフセットの結果();if(!r||!r.点ら||typeof sketchExpand!=='function')return null;const e=sketchExpand(r.点ら,{closed:true}).map(写像);return e.length>=3?e.concat([e[0]]):null;})();// 【形の道具の下見】1点目を控えた後、マウスまでの長方形・円を点線で出す（クリックと同じ 形の点ら を読む）
 const 形控=有効な形の控え();const 下見形=(()=>{if(!形控||!候補)return null;const ps=形の点ら(形控.形,形控.始,候補);if(!ps)return null;const e=_展開(ps,true).map(写像);return e.length>=3?e.concat([e[0]]):null;})();const 形の始=形控?写像(形控.始):null;return/*#__PURE__*/React.createElement("g",{"data-sketch-draft":先||'none'},下見形&&/*#__PURE__*/React.createElement("polyline",{"data-sketch-shape-preview":形控.形,points:下見形.map(p=>数(p.x)+','+数(p.y)).join(' '),fill:"rgba(59,130,246,0.08)",stroke:"#3B82F6",strokeWidth:2*u,strokeDasharray:6*u+','+3*u}),形の始&&/*#__PURE__*/React.createElement("circle",{"data-sketch-shape-start":形控.形,cx:形の始.x,cy:形の始.y,r:4*u,fill:"#3B82F6",stroke:"#FFF",strokeWidth:1.5*u}),下見オフ&&/*#__PURE__*/React.createElement("polyline",{"data-sketch-offset-preview":下見オフ.length-1,points:下見オフ.map(p=>数(p.x)+','+数(p.y)).join(' '),fill:"rgba(124,58,237,0.10)",stroke:"#6D28D9",strokeWidth:3*u,strokeDasharray:7*u+','+4*u}),輪続.length>=2&&/*#__PURE__*/React.createElement("polyline",{"data-sketch-rubber":印&&先==='輪郭'?'輪郭':'',points:輪続.map(p=>数(p.x)+','+数(p.y)).join(' '),fill:"none",stroke:"#3B82F6",strokeWidth:2*u,strokeDasharray:6*u+','+3*u}),寸の図&&/*#__PURE__*/React.createElement("g",{"data-sketch-angle":(+寸の図.角).toFixed(1)},/*#__PURE__*/React.createElement("polyline",{points:寸の図.基準.map(p=>数(p.x)+','+数(p.y)).join(' '),fill:"none",stroke:"#64748B",strokeWidth:1*u,strokeDasharray:4*u+','+3*u}),寸の図.弧.length>=2&&/*#__PURE__*/React.createElement("polyline",{points:寸の図.弧.map(p=>数(p.x)+','+数(p.y)).join(' '),fill:"none",stroke:"#7C3AED",strokeWidth:1.5*u}),/*#__PURE__*/React.createElement("text",{x:寸の図.字.x,y:寸の図.字.y,fill:"#7C3AED",fontSize:11*u,fontWeight:700,textAnchor:"middle"},Math.round(寸の図.角*10)/10+'°')),点ら.map((p,i)=>/*#__PURE__*/React.createElement("g",{key:'sp'+i},/*#__PURE__*/React.createElement("circle",{cx:p.x,cy:p.y,r:4*u,fill:"#3B82F6",stroke:"#FFF",strokeWidth:1.5*u}),/*#__PURE__*/React.createElement("text",{x:p.x+7*u,y:p.y-7*u,fill:"#3B82F6",fontSize:11*u,fontWeight:700},i+1))),閉じ印&&点ら.length>0&&/*#__PURE__*/React.createElement("circle",{cx:点ら[0].x,cy:点ら[0].y,r:10*u,fill:"rgba(59,130,246,0.3)",stroke:"#3B82F6",strokeWidth:2.5*u}),控&&(()=>{const q=写像(控.終点);return q?/*#__PURE__*/React.createElement("circle",{"data-sketch-arc-end":"1",cx:q.x,cy:q.y,r:6*u,fill:"#FFF",stroke:"#3B82F6",strokeWidth:2*u}):null;})(),通続.length>=2&&/*#__PURE__*/React.createElement("polyline",{"data-sketch-rubber":印&&先==='通り'&&新?'通り':'',points:通続.map(p=>数(p.x)+','+数(p.y)).join(' '),fill:"none",stroke:"#EA580C",strokeWidth:3*u,strokeDasharray:10*u+','+5*u}),通ら.length>0&&/*#__PURE__*/React.createElement("g",{"data-cab-way":通ら.length},通ら.map((p,i)=>/*#__PURE__*/React.createElement("g",{key:'wp'+i},/*#__PURE__*/React.createElement("circle",{cx:p.x,cy:p.y,r:5*u,fill:"#EA580C",stroke:"#FFF",strokeWidth:1.5*u}),/*#__PURE__*/React.createElement("text",{x:p.x+8*u,y:p.y-8*u,fill:"#EA580C",fontSize:11*u,fontWeight:700},i+1))),通ら.length===1&&!(印&&先==='通り'&&新)&&/*#__PURE__*/React.createElement("text",{x:通ら[0].x+10*u,y:通ら[0].y+18*u,fill:"#EA580C",fontSize:11*u,fontWeight:700},"\u901A\u308A\u306E2\u70B9\u76EE\u3092\u30AF\u30EA\u30C3\u30AF")));};// ════ 輪郭を閉じる・2026-10-14 ユーザー裁定／Codex監査 01a135be ════
@@ -12377,7 +12399,15 @@ const _cabCanvasBegin=useCallback(canvas=>{const cab=cabRef.current;if(!canvas||
 // 【面の見た目は関数1つ・2026-11-25 段0-a】色・不透明度・線を1か所で決める。
 //   SVG の polygon と（段3の）WebGL の頂点色が**同じこれ**を呼ぶ。
 //   式を2か所に書くと「SVG と WebGL で色が違う」が必ず起きる（地面で実際に踏んだ）。
-const _cabFaceLook=useCallback((solid,brightness,光る)=>{const _isCsg=!!(solid&&solid._csg);const _滑=typeof bcIsSmoothSolid==='function'&&bcIsSmoothSolid(solid);const _csgHot=_isCsg?_bldPartHot({kind:'body',id:solid.id}):false;const _地色=_csgHot&&typeof bcHotFill==='function'?bcHotFill(solid.color||'#6B7A8D'):solid&&solid.color||'#6B7A8D';const _csgFill=_滑&&typeof csgShadeColor==='function'?csgShadeColor(_地色,brightness):_地色;return{滑:_滑,csg:_isCsg,fill:光る?'#F59E0B':_csgFill,fillOpacity:光る?0.75:solid&&solid._preview?brightness*0.38:_isCsg?1:_滑?0.9:brightness*0.9,stroke:光る?'#B45309':_滑?'none':'rgba(0,0,0,0.25)',strokeWidth:光る?1.5:_滑?0:0.5,shapeRendering:_滑?'crispEdges':undefined};},[_bldPartHot]);// 【平面も同じ並びに入れる・2026-12-04 ユーザー報告「オフセット平面の枠線が、作った図形より手前に表示されてる」】
+// 【中に何も無い建屋は不透明・2026-12-07 ユーザー報告「作ると後ろの図形が透ける」】
+//   建屋の殻を半透明にしているのは「中に置いた盤・機器・仕切りが見えないと使い物にならない」ため（下の不透明度の注記）。
+//   押し出しで作ったばかりの形や取り込んだ建物には中身が無いので、半透明にする理由が無く、後ろの建物が透けて見えるだけだった
+//   （Fusion のボディは不透明）。中身のある建屋の集合は allMapPos の後ろで作る（_中身のある建屋）。ここは読むだけ。
+//   中身の無い建屋は不透明にして、明るさは色に乗せる（曲面の立体と同じ csgShadeColor）。
+//   旗 window.__EMPTY_SHELL_OPAQUE = false で従来（全部の建屋が半透明）
+const _中身のある建屋Ref=useRef(null);const _空の殻か=solid=>{if(!solid||solid._csg||solid._preview||!solid.buildingId)return false;if(typeof window!=='undefined'&&window.__EMPTY_SHELL_OPAQUE===false)return false;const 有=_中身のある建屋Ref.current;if(!有)return false;// まだ数えていない間は従来どおり（半透明）
+return!有.集合.has(solid.buildingId);};const _cabFaceLook=useCallback((solid,brightness,光る)=>{const _isCsg=!!(solid&&solid._csg);const _滑=typeof bcIsSmoothSolid==='function'&&bcIsSmoothSolid(solid);const _空=_空の殻か(solid);const _csgHot=_isCsg?_bldPartHot({kind:'body',id:solid.id}):false;const _地色=_csgHot&&typeof bcHotFill==='function'?bcHotFill(solid.color||'#6B7A8D'):solid&&solid.color||'#6B7A8D';// 空の殻は「白地に 明るさ×0.9 の不透明度で重ねたときの色」をそのまま不透明に塗る（見た目の色は従来と同じ・後ろだけ透けない）
+const _空の色=()=>{const c=typeof sglParseColor==='function'?sglParseColor(_地色):null;if(!c)return _地色;const a=Math.max(0,Math.min(1,brightness*0.9)),m=v=>Math.round(v*a+255*(1-a));return'rgb('+m(c[0])+','+m(c[1])+','+m(c[2])+')';};const _csgFill=_空?_空の色():_滑&&typeof csgShadeColor==='function'?csgShadeColor(_地色,brightness):_地色;return{滑:_滑,csg:_isCsg,空:_空,fill:光る?'#F59E0B':_csgFill,fillOpacity:光る?0.75:solid&&solid._preview?brightness*0.38:_isCsg?1:_空?1:_滑?0.9:brightness*0.9,stroke:光る?'#B45309':_滑?'none':'rgba(0,0,0,0.25)',strokeWidth:光る?1.5:_滑?0:0.5,shapeRendering:_滑?'crispEdges':undefined};},[_bldPartHot]);// 【平面も同じ並びに入れる・2026-12-04 ユーザー報告「オフセット平面の枠線が、作った図形より手前に表示されてる」】
 //   平面ら＝[{ 鍵, 種:'plane'|'origin'|'sketch', 頂点:[{x,y,z(メートル)}], … }]（作業平面・原点の平面・スケッチの輪郭）。
 //   平面を、画面で重なる面ごとに前か後ろかで決めて、面の並びの正しい位置に差し込む（src/cabPlaneOrder.js）。平面が無ければ今までと同じ。
 //   返す列には { 平面: 元の項目, projected, depth, edges, 層 } の項目が混ざる（solid は null）。
@@ -12876,7 +12906,12 @@ const nearbyIconRef=useRef(null);// ドラッグ開始時に1回だけ計算す�
 const _dragGeomCache=useRef(null);const _cesiumOvUpdateRef=useRef(null);// side/elevドラッグ中Cesiumオーバーレイ更新関数
 const _elevSegsRef=useRef(null);// ドラッグ中フリーズ用キャッシュ
 const _sideSegsRef=useRef(null);const _elevNodesRef=useRef(null);const _sideNodesRef=useRef(null);const _cabNodesRef=useRef(null);const allMapPosRef=useRef(allMapPos);allMapPosRef.current=allMapPos;// 検査用の読み取り口（機器の地図位置。取り出し先が盤の横かを測る）。allMapPos の定義より後に置くこと
-useEffect(()=>{window.__allMapPosForCheck=JSON.parse(JSON.stringify(allMapPos||{}));},[allMapPos]);// ══ 表示に使うWireの通り道（唯一の組み立て）・2026-09-18 ══
+useEffect(()=>{window.__allMapPosForCheck=JSON.parse(JSON.stringify(allMapPos||{}));},[allMapPos]);// 中身のある建屋（＝殻を半透明のままにする建屋）の集合。読むのは _cabFaceLook の _空の殻か だけ（上の説明を見よ）。
+//   中身 … ①建物エディタで置いた物（仕切り・扉・機器＝buildingSolids2D はどれも建屋の番号を持つ）
+//          ②地図に置いた機器・盤のうち、建屋の外接箱（平面の範囲と高さ）の中にある物
+//   立体・機器・盤が変わったときだけ数え直す（取り込んだ建物が数千件でも外接箱の比べだけ）
+const _中身のある建屋=useMemo(()=>{const 有=new Set();for(const s of buildingSolids2D||[])if(s&&s.bId)有.add(s.bId);const mpp=typeof METERS_PER_PX==='number'&&METERS_PER_PX>0?METERS_PER_PX:0.1;const 点ら=[];for(const k in allMapPos||{}){const p=allMapPos[k];if(p&&isFinite(p.x)&&isFinite(p.y))点ら.push([p.x,p.y,(+p.z||0)*mpp]);}for(const pp of placedPanels||[])if(pp&&isFinite(pp.wx)&&isFinite(pp.wy))点ら.push([pp.wx,pp.wy,(Number.isFinite(pp.wz)?pp.wz:0)*mpp]);if(点ら.length){const 箱=new Map();// 建屋の番号 → [x0,y0,z0,x1,y1,z1]（建屋が立体を複数持つときは合わせる）
+for(const sd of solids||[]){if(!sd||!sd.buildingId||有.has(sd.buildingId)||!sd.faces)continue;let b=箱.get(sd.buildingId);if(!b)箱.set(sd.buildingId,b=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity]);for(const f of sd.faces)for(const v of f.vertices||[]){if(v.x<b[0])b[0]=v.x;if(v.y<b[1])b[1]=v.y;if((v.z||0)<b[2])b[2]=v.z||0;if(v.x>b[3])b[3]=v.x;if(v.y>b[4])b[4]=v.y;if((v.z||0)>b[5])b[5]=v.z||0;}}for(const[id,b]of 箱)for(const q of 点ら)if(q[0]>=b[0]&&q[0]<=b[3]&&q[1]>=b[1]&&q[1]<=b[4]&&q[2]>=b[2]-0.05&&q[2]<=b[5]+0.05){有.add(id);break;}}return{集合:有,印:[...有].sort().join(',')};},[buildingSolids2D,allMapPos,placedPanels,solids]);_中身のある建屋Ref.current=_中身のある建屋;useEffect(()=>{window.__filledBuildingsForCheck=()=>[..._中身のある建屋.集合];},[_中身のある建屋]);// ══ 表示に使うWireの通り道（唯一の組み立て）・2026-09-18 ══
 // [端 a, （aがボックスなら盤内経路）, ユーザーの折れ点, （bがボックスなら盤内経路）, 端 b]
 // 【台帳には書かない】盤内経路は毎回ここで足すだけ。segWp（ユーザーが置いた折れ点の台帳）に混ぜると
 //   折れ点の番号がずれて、追加・削除・ドラッグが別の点を触ってしまう（だから addWp 系はこの関数を通さない）。
@@ -13583,7 +13618,8 @@ const _cabAlwaysGPU=()=>_cabSolidsCanvasOn()&&!(typeof window!=='undefined'&&win
 const _planGroundElsRef=useRef(null);const _cabCamKey=()=>_camNow().join(',');// 【見た目の決めが「本当に」変わったか】_cabFaceLook は乗せている部品・選んだ部品（CSG の立体を光らせる）が変わるたびに作り直されるが、
 //   変わるのは CSG の立体の色だけ。関数が変わっただけで GPU の形（約2万面）や面の列を作り直さないよう、光っている CSG の立体の並びで比べる。
 //   （止まっている間も絵が描くようになったので、建物の中の部品にマウスを乗せるたびに作り直すと止まる）
-const _cabLookSig=()=>{const a=[];for(const L of[solids,csgSolids,sketchSolids,previewSolids])for(const sd of L||[])if(sd&&sd._csg&&_bldPartHot({kind:'body',id:sd.id}))a.push(sd.id);return a.join(',');};// マウスの下の面を探す面の列（カメラ・立体・見た目の決めが同じ間は使い回す）
+const _cabLookSig=()=>{const a=[];for(const L of[solids,csgSolids,sketchSolids,previewSolids])for(const sd of L||[])if(sd&&sd._csg&&_bldPartHot({kind:'body',id:sd.id}))a.push(sd.id);// 中身のある建屋が変わると殻の不透明度が変わる（_空の殻か）。描き方の控えを作り直すため印に入れる
+const _中=_中身のある建屋Ref.current;return a.join(',')+'#'+(_中?_中.印:'')+(typeof window!=='undefined'&&window.__EMPTY_SHELL_OPAQUE===false?'!':'');};// マウスの下の面を探す面の列（カメラ・立体・見た目の決めが同じ間は使い回す）
 //   【2026-11-30 ユーザー報告「回転・ドラッグの始まりにほんの少し固まる」】格子の索引を作るのをやめ、手前から順に外接矩形→多角形で探す
 //   （作る手間が建物約2,500件で約26ms → 0。探すのは手前から当たった所で止まるので1回1ms未満）。描く・束ねるの決めも向きで変わる面だけ
 const _cabPickKey=()=>[_cabCamKey(),_cabLookSig()];const _cabPickListFresh=()=>{const L0=cabPickListRef.current;if(!L0)return false;const[camKey,印]=_cabPickKey();const 立体ら=[solidsShown,csgSolidsShown,sketchSolids,previewSolids];return L0.camKey===camKey&&L0.lookSig===印&&L0.立体ら.every((a,k)=>a===立体ら[k]);};// 【面の列を小分けに作る・2026-12-07 ユーザー報告「（建物 12,707件で）移動開始が若干重い」】

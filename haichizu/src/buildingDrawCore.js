@@ -299,3 +299,43 @@ function bcCanHandleDeleteKey(el) {
   const tag = (t.tagName || '').toUpperCase();
   return !(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable);
 }
+
+// 【取り消し・やり直しのキーの読み方・2026-12-07 ユーザー報告「アンドゥリドゥができない」】
+//   旧: e.key === 'z' と小文字で比べていた。CapsLock がオンだと e.key は 'Z' になり Ctrl+Z が効かない。
+//   Shift を押しても 'Z' になるので、Ctrl+Shift+Z（やり直し）の枝は一度も通らなかった。
+//   単線結線図は 2026-10-18 に同じ件を直している（jsx/src/js/ui/shortcutKeys.js）。規則はそれと同じ:
+//   Ctrl+Z＝取り消し／Ctrl+Y・Ctrl+Shift+Z＝やり直し（Mac の ⌘ も同じ）。文字の変換中（IME）は何もしない。
+//   英字でない配列では物理キーの位置（e.code）で読む。
+//   旗 window.__BLD_HISTORY_KEYS_SHARED = false で従来（小文字の 'z' だけ）
+function bcHistoryActionOf(e) {
+  if (!e || e.isComposing) return null;
+  if (!(e.ctrlKey || e.metaKey)) return null;
+  if (typeof window !== 'undefined' && window.__BLD_HISTORY_KEYS_SHARED === false) {
+    if (e.key === 'z' && !e.shiftKey) return 'undo';
+    if (e.key === 'y' || (e.key === 'z' && e.shiftKey)) return 'redo';
+    return null;
+  }
+  const key = String(e.key || '');
+  let k = /^[a-z]$/i.test(key) ? key.toLowerCase() : '';
+  if (!k) { const code = String(e.code || ''); if (/^Key[A-Z]$/.test(code)) k = code.slice(3).toLowerCase(); }
+  if (k === 'z') return e.shiftKey ? 'redo' : 'undo';
+  if (k === 'y') return 'redo';
+  return null;
+}
+// 取り消し・やり直しのキーを欄に任せるか（＝文字を打てる欄でカーソルが点滅しているか）。
+//   チェック欄・スライダー・ボタン・選択欄・読み取り専用の欄には文字の取り消しが無いので、図を戻す。
+//   旧: bcCanHandleDeleteKey と同じ判定で、INPUT なら種類を問わず図の取り消しを止めていた
+//   （スライダーやチェック欄に焦点が残ると Ctrl+Z が黙って効かない）。単線結線図の isTextCaretTarget と同じ規則。
+const _BC_NO_TEXT_INPUT = new Set(['file', 'button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'image', 'hidden']);
+function bcFieldOwnsHistoryKey(el) {
+  const t = el || (typeof document !== 'undefined' ? document.activeElement : null);
+  if (!t || typeof t !== 'object') return false;
+  if (typeof document !== 'undefined' && (t === document.body || t === document.documentElement)) return false;
+  if (typeof window !== 'undefined' && window.__BLD_HISTORY_KEYS_SHARED === false) return !bcCanHandleDeleteKey(t);
+  if (t.isContentEditable) return true;
+  const tag = (t.tagName || '').toUpperCase();
+  if (tag === 'TEXTAREA') return !t.readOnly && !t.disabled;
+  if (tag !== 'INPUT') return false;
+  if (_BC_NO_TEXT_INPUT.has(String(t.type || 'text').toLowerCase())) return false;
+  return !t.readOnly && !t.disabled;
+}
