@@ -2053,6 +2053,13 @@ window.App = function App() {
   //   キャンセルは作った形を消すので開いた時点と同じになり、何も積まれない（やり直しの山も消さない）
   const bldCmdRef = useRef(null);
   const _設定窓をキャンセルRef = useRef(null);   // 開いている間の Ctrl+Z はキャンセルにする
+  // 【スケッチの取り消し・2026-12-07 ユーザー指示「どんな操作もアンドゥリドゥはできるべき」】
+  //   スケッチの状態（作図中か・平面・輪郭の点・閉じたか・通り・軸・断面の型・道具）を取り消しの帳簿に入れる。
+  //   今の値は毎回の描画で _スケッチの今Ref に置く。戻すのは _スケッチを戻すRef（setter を使うので毎回の描画で置き直す）
+  const _スケッチの今Ref = useRef(null);
+  const _スケッチを戻すRef = useRef(null);
+  const _窓がスケッチを持ったRef = useRef(false);   // 窓を閉じた段にスケッチの状態を添えた（同じ変化をスケッチの段で二重に積まない）
+  const _スケッチの取り消しが有効か = () => !(typeof window !== 'undefined' && window.__SKETCH_UNDO === false);
   const buildingsRef = useRef(buildings);
   buildingsRef.current = buildings;
 
@@ -2196,6 +2203,7 @@ window.App = function App() {
     if (!_コマンドは1段か()) return;
     bldCommitSnap();   // 開く前の変化は先に1段にしておく
     bldCmdRef.current = {
+      スケッチ: _スケッチの今Ref.current,   // 窓を開いた時のスケッチ（閉じる段に添える）
       前: _makeEntry(buildingsRef.current, solidsRef.current, bodiesRef.current, groundAreasRef.current, planesRef.current),
       中身: _記録の中身(buildingsRef.current, bodiesRef.current, groundAreasRef.current, planesRef.current),
       立体の中身: (o && o.立体も) ? JSON.stringify(solidsRef.current || []) : null,
@@ -2208,6 +2216,9 @@ window.App = function App() {
     const 立体が違う = s.立体の中身 != null && JSON.stringify(solidsRef.current || []) !== s.立体の中身;
     if (!立体が違う && !s.変わった) return;
     if (!立体が違う && _記録の中身(buildingsRef.current, bodiesRef.current, groundAreasRef.current, planesRef.current) === s.中身) return;
+    // 押し出しの OK などでスケッチを抜けた：この段を戻すとき、窓を開いた時のスケッチ（閉じた輪郭）にも戻す（Fusion と同じ＝押し出しを戻すと輪郭が残る）
+    if (_スケッチの取り消しが有効か() && s.スケッチ && JSON.stringify(s.スケッチ) !== JSON.stringify(_スケッチの今Ref.current)) {
+      s.前.スケッチ = s.スケッチ; _窓がスケッチを持ったRef.current = true; }
     bldUndoRef.current.push(s.前);
     if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
     bldRedoRef.current = [];
@@ -2219,10 +2230,19 @@ window.App = function App() {
     bldCommitSnap();
     if (bldUndoRef.current.length === 0) { _undoLog('UNDO_EMPTY', {}); return; }
     const raw = bldUndoRef.current.pop();
+    // スケッチだけの段（点を打つ・閉じる・オフセット・平面を選ぶ…）
+    if (raw && !Array.isArray(raw) && raw.スケッチ && !raw.bld) {
+      bldRedoRef.current.push({ スケッチ: _スケッチの今Ref.current });
+      if (_スケッチを戻すRef.current) _スケッチを戻すRef.current(raw.スケッチ);
+      _undoLog('UNDO_SKETCH', {}); return;
+    }
     const entry = _restoreEntry(raw);
     // 現在の状態（solids・立体を含む）をredoに保存（この後置き換わるので複製しない・_入れ替える前の控え）
-    bldRedoRef.current.push(_入れ替える前の控え(entry));
+    const _戻す前 = _入れ替える前の控え(entry);
+    if (entry.スケッチ) _戻す前.スケッチ = _スケッチの今Ref.current;
+    bldRedoRef.current.push(_戻す前);
     _控えを詰める(bldRedoRef.current);
+    if (entry.スケッチ && _スケッチを戻すRef.current) _スケッチを戻すRef.current(entry.スケッチ);
     _undoLog('UNDO', { restored: `${entry.bld.length}bld${entry.sol ? '+sol' : ''}` });
     bldIsUndoRedoRef.current = true;
     _solidSyncBlockedForRef.current = null;
@@ -2246,10 +2266,18 @@ window.App = function App() {
     bldCommitSnap();
     if (bldRedoRef.current.length === 0) { _undoLog('REDO_EMPTY', {}); return; }
     const raw = bldRedoRef.current.pop();
+    if (raw && !Array.isArray(raw) && raw.スケッチ && !raw.bld) {
+      bldUndoRef.current.push({ スケッチ: _スケッチの今Ref.current });
+      if (_スケッチを戻すRef.current) _スケッチを戻すRef.current(raw.スケッチ);
+      _undoLog('REDO_SKETCH', {}); return;
+    }
     const entry = _restoreEntry(raw);
     // 現在の状態（solids・立体を含む）をundoに保存（この後置き換わるので複製しない・_入れ替える前の控え）
-    bldUndoRef.current.push(_入れ替える前の控え(entry));
+    const _戻す前 = _入れ替える前の控え(entry);
+    if (entry.スケッチ) _戻す前.スケッチ = _スケッチの今Ref.current;
+    bldUndoRef.current.push(_戻す前);
     _控えを詰める(bldUndoRef.current);
+    if (entry.スケッチ && _スケッチを戻すRef.current) _スケッチを戻すRef.current(entry.スケッチ);
     _undoLog('REDO', { restored: `${entry.bld.length}bld${entry.sol ? '+sol' : ''}` });
     bldIsUndoRedoRef.current = true;
     _solidSyncBlockedForRef.current = null;
@@ -3846,6 +3874,8 @@ window.App = function App() {
   //   （輪郭を捨てる所が20か所以上あるので、場面を列挙して捨てる代わりに数で見る・advisor 条件）
   const [sketchSegTool, setSketchSegTool] = useState('line');
   const [arc3Pending, setArc3Pending] = useState(null);
+  // 長方形・円の道具の1点目の控え（長方形＝1つ目の角／円＝中心）。{ 形: 'rect'|'circle', 始: {x,y} }
+  const [形の控え, set形の控え] = useState(null);
   // 作図の数値の小窓（引っ張った後の高さ・角度、作図中の辺の長さ）。{x, y, kind, 中, …}
   //   説明は 引き抜く高さに丸める の上。kind:'length' は段1-a（作図中の寸法の数値入力）
   const [sketchNum, setSketchNum] = useState(null);
@@ -4118,6 +4148,7 @@ window.App = function App() {
     _作った物Ref.current = null; _作った印Ref.current = '';
     setPolyPoints([]); setPolyMousePos(null); setSketchDone(false); setSketchNum(null); setArc3Pending(null);
     set輪郭オフセット(null);   // 輪郭を捨てたらオフセットの窓も閉じる（古い輪郭で置き換えないように・段1-c）
+    set形の控え(null);
     // 【動詞を捨てるのは面を描く流れのときだけ・2026-10-24 advisor 指摘】
     //   〔✏ 輪郭を描く〕は「面を作ってから動詞を選ぶ」ので、面を捨てたら動詞も捨てる。
     //   決まった断面（矩形・円・タンク…）は逆で「動詞を先に選んでから図を押す」。
@@ -4172,7 +4203,8 @@ window.App = function App() {
   };
   // 打った点の下書きを出すか
   const 下書きを出すか = () => !!((polyPoints && polyPoints.length > 0)
-    || (sweepMode === 'path' && sweepWay && sweepWay.length > 0));
+    || (sweepMode === 'path' && sweepWay && sweepWay.length > 0)
+    || 有効な形の控え());   // 長方形・円の1点目を控えた後（下見を出す）
   // ════ 作図の下書き（窓ごとに書かない・2026-10-25）════
   //   旧は平面図・立面・3次元図で3通りに手書きされ、**通りの下書きは3次元図にしか無く**、
   //   その3次元図でも線が出るのは2点目からだった（1点目→マウスの点線が無い）。
@@ -4235,10 +4267,20 @@ window.App = function App() {
     const 下見オフ = (() => { if (!輪郭オフセット) return null; const r = 輪郭オフセットの結果();
       if (!r || !r.点ら || typeof sketchExpand !== 'function') return null;
       const e = sketchExpand(r.点ら, { closed: true }).map(写像); return e.length >= 3 ? e.concat([e[0]]) : null; })();
+    // 【形の道具の下見】1点目を控えた後、マウスまでの長方形・円を点線で出す（クリックと同じ 形の点ら を読む）
+    const 形控 = 有効な形の控え();
+    const 下見形 = (() => { if (!形控 || !候補) return null; const ps = 形の点ら(形控.形, 形控.始, 候補);
+      if (!ps) return null; const e = _展開(ps, true).map(写像); return e.length >= 3 ? e.concat([e[0]]) : null; })();
+    const 形の始 = 形控 ? 写像(形控.始) : null;
     return (<g data-sketch-draft={先 || 'none'}>
+      {下見形 && <polyline data-sketch-shape-preview={形控.形}
+        points={下見形.map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
+        fill="rgba(59,130,246,0.08)" stroke="#3B82F6" strokeWidth={2 * u} strokeDasharray={(6 * u) + ',' + (3 * u)} />}
+      {形の始 && <circle data-sketch-shape-start={形控.形} cx={形の始.x} cy={形の始.y} r={4 * u}
+        fill="#3B82F6" stroke="#FFF" strokeWidth={1.5 * u} />}
       {下見オフ && <polyline data-sketch-offset-preview={下見オフ.length - 1}
         points={下見オフ.map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
-        fill="none" stroke="#7C3AED" strokeWidth={2 * u} strokeDasharray={(5 * u) + ',' + (3 * u)} />}
+        fill="rgba(124,58,237,0.10)" stroke="#6D28D9" strokeWidth={3 * u} strokeDasharray={(7 * u) + ',' + (4 * u)} />}
       {輪続.length >= 2 && <polyline
         data-sketch-rubber={(印 && 先 === '輪郭') ? '輪郭' : ''}
         points={輪続.map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
@@ -4338,7 +4380,15 @@ window.App = function App() {
     arc3:    { 名: '◠ 3点円弧', 説明: '1回目で終点、2回目で円弧が通る点を決めます' },
     tangent: { 名: '◡ 接線円弧', 説明: '前の辺に滑らかにつながる円弧（2点目から使えます）',
                使える: () => polyPoints.length >= 2 },
+    // 【形の道具・2026-12-07 ユーザー報告「そもそも四角にならない」】Fusion の〔2点指定の長方形〕〔中心と直径で円〕。
+    //   1つの閉じた輪郭を丸ごと作る（区間の引き方ではない）ので、描きかけの輪郭の途中では使わない。
+    //   閉じた輪郭がある時は次の輪郭を始める（線のクリックと同じ）。旗 window.__SKETCH_SHAPE_TOOLS = false で出さない
+    rect:    { 名: '▭ 長方形', 説明: '対角の2点で長方形の輪郭を描きます', 形: true,
+               使える: () => polyPoints.length === 0 || sketchDone },
+    circle:  { 名: '◯ 円', 説明: '中心と、円の上の1点で円の輪郭を描きます', 形: true,
+               使える: () => polyPoints.length === 0 || sketchDone },
   };
+  const _形の道具が有効か = () => !(typeof window !== 'undefined' && window.__SKETCH_SHAPE_TOOLS === false);
   const _円弧の道具が有効か = () => !(typeof window !== 'undefined' && window.__SKETCH_ARC === false);
   // 道具の欄を出すか（〔✏ 輪郭を描く〕の間ずっと。面ができた後も消さずに押せなくする＝
   //   出たり消えたりするとツールバーが折り返して図が画面上でずれる・段1-a の L16 と同じ型）
@@ -4349,8 +4399,43 @@ window.App = function App() {
     if (!区間の道具を出すか() || sketchDone) return 'line';
     if (次のクリックの行き先() !== '輪郭') return 'line';
     const 行 = 区間の道具[sketchSegTool];
-    if (!行 || (行.使える && !行.使える())) return 'line';
+    if (!行 || 行.形 || (行.使える && !行.使える())) return 'line';
     return sketchSegTool;
+  };
+  // いま効いている形の道具（長方形・円）。輪郭が空か閉じた後で、行き先が輪郭／新しい輪郭のときだけ
+  const 形の道具 = () => {
+    if (!_形の道具が有効か() || !区間の道具を出すか()) return null;
+    const 行 = 区間の道具[sketchSegTool]; if (!行 || !行.形) return null;
+    const 先 = 次のクリックの行き先();
+    if ((先 === '輪郭' && (polyPoints || []).length === 0) || 先 === '新しい輪郭') return sketchSegTool;
+    return null;
+  };
+  const 有効な形の控え = () => (形の控え && 形の道具() === 形の控え.形 && (polyPoints || []).length === 0 && !sketchDone) ? 形の控え : null;
+  // 2点から輪郭の頂点を作る（下書きとクリックが同じこれを読む）。作れなければ null
+  const 形の点ら = (形, a, b) => {
+    if (!a || !b) return null;
+    if (形 === 'rect') {
+      if (Math.abs(b.x - a.x) < MINOR * 0.4 || Math.abs(b.y - a.y) < MINOR * 0.4) return null;
+      return [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }];
+    }
+    const r = Math.hypot(b.x - a.x, b.y - a.y); if (r < MINOR * 0.4) return null;
+    // 半円2つ（膨らみ 1＝中心角180°）。左→右、右→左 とも面の座標で u→v 回り
+    return [{ x: a.x - r, y: a.y, b: 1 }, { x: a.x + r, y: a.y, b: 1 }];
+  };
+  const 形の道具でクリック = (sp, 形) => {
+    const 控 = 有効な形の控え();
+    if (!控) {
+      if (sketchDone) 新しい輪郭を始める(null);
+      set形の控え({ 形, 始: { x: sp.x, y: sp.y } });
+      return '控えた';
+    }
+    const 点ら = 形の点ら(形, 控.始, sp);
+    if (!点ら) { _作図の案内(形 === 'rect' ? '幅か高さが0です。対角の角をクリックしてください'
+      : '半径が0です。中心から離れた点をクリックしてください'); return '作れない'; }
+    set形の控え(null);
+    _末尾は打ち込みRef.current = true;   // 閉じるときの「始点の近くの末尾点を落とす」（ダブルクリックの残り）を当てない
+    setPolyPoints(点ら); 輪郭を完成させる(null);
+    return '閉じた';
   };
   // 3点円弧の控え（控えたときの頂点の数と最後の頂点の位置が今と同じときだけ有効）。
   //   数だけだと、描き直して同じ数になったとき古い控えが生き返る
@@ -4445,6 +4530,7 @@ window.App = function App() {
     }
     if (先 === '通り') { 通りに点を足す(sp); return '通り'; }
     if (先 === '軸') { 回す軸を置く({ x: sp.x, y: sp.y }); return '軸'; }
+    { const 形 = 形の道具(); if (形 && (先 === '輪郭' || 先 === '新しい輪郭')) { 形の道具でクリック(sp, 形); return '形'; } }
     if (先 === '新しい輪郭') { 新しい輪郭を始める({ x: sp.x, y: sp.y }); return '新しい輪郭'; }
     if (先 === '輪郭') { 輪郭をクリックした(sp, 閉じるか); return '輪郭'; }
     if (先 === '置く') { if (置く) 置く(sp); return '置く'; }
@@ -5096,6 +5182,56 @@ window.App = function App() {
     }
     if (_開いている窓) コマンドを始める({ 立体も: _開いている窓.indexOf('pp-bld-') === 0 });
   }, [_開いている窓]);
+  // ── スケッチの状態を取り消しの帳簿に積む（#28・2026-12-07）──
+  //   変わったら「変わる前」を1段積む。窓（設定窓）が開いている間は積まず、閉じたとき窓を開く前と比べて1段
+  //   （押し出しの OK のように建屋も変わった段は、その段にスケッチを添える＝コマンドを閉じる）。
+  //   スケッチを抜ける変化（OK・スケッチを終了）は積まない。押している間は離してから。
+  //   旗 window.__SKETCH_UNDO = false で従来（スケッチは帳簿に入らない）
+  const _スケッチの控え = {
+    作図中: !!bldEditMode, 描き方: bldDrawMode, 平面: 作業平面 || null,
+    点: polyPoints || [], 閉: !!sketchDone, 通り: sweepWay || [], 軸: revolveAxis || null,
+    断面: sweepProfile,   // 道具（線・長方形…）の切り替えは積まない（Fusion でも取り消しの対象ではない）
+  };
+  const _スケッチの印 = JSON.stringify(_スケッチの控え);
+  _スケッチの今Ref.current = _スケッチの控え;
+  const _スケッチの前Ref = useRef(null);
+  const _スケッチを戻し中Ref = useRef(false);
+  const _スケッチで押している中Ref = useRef(false);
+  const [_スケッチの離した刻, set_スケッチの離した刻] = useState(0);
+  useEffect(() => {
+    const 押 = () => { _スケッチで押している中Ref.current = true; };
+    const 離 = () => { if (_スケッチで押している中Ref.current) { _スケッチで押している中Ref.current = false; set_スケッチの離した刻(t => t + 1); } };
+    window.addEventListener('mousedown', 押, true); window.addEventListener('mouseup', 離, true);
+    return () => { window.removeEventListener('mousedown', 押, true); window.removeEventListener('mouseup', 離, true); };
+  }, []);
+  _スケッチを戻すRef.current = (snap) => {
+    if (!snap) return;
+    if (JSON.stringify(snap) !== _スケッチの印) _スケッチを戻し中Ref.current = true;
+    _作った物Ref.current = null; _作った印Ref.current = '';
+    setBldEditMode(!!snap.作図中); setBldDrawMode(snap.描き方 || 'sweep');
+    set作業平面(snap.平面 || { kind: 'base', axis: 'plan' });
+    setPolyPoints(snap.点 || []); setSketchDone(!!snap.閉); setSweepWay(snap.通り || []); setRevolveAxis(snap.軸 || null);
+    setSweepProfile(snap.断面 || 'draw');
+    setSweepMode(null); setPolyMousePos(null); setSketchNum(null); setArc3Pending(null);
+    set輪郭オフセット(null); set形の控え(null);
+  };
+  useEffect(() => {
+    const 今印 = _スケッチの印, 前印 = _スケッチの前Ref.current;
+    if (前印 == null || !_スケッチの取り消しが有効か()) { _スケッチの前Ref.current = 今印; return; }
+    if (_スケッチを戻し中Ref.current) { _スケッチを戻し中Ref.current = false; _スケッチの前Ref.current = 今印; return; }
+    if (前印 === 今印) return;
+    if (bldCmdRef.current) return;               // 窓の間は積まない（閉じた時に窓を開く前と比べる）
+    if (_スケッチで押している中Ref.current) return; // 離してから（離した刻で走り直す）
+    if (_窓がスケッチを持ったRef.current) { _窓がスケッチを持ったRef.current = false; _スケッチの前Ref.current = 今印; return; }
+    const 前の値 = JSON.parse(前印), 今の値 = JSON.parse(今印);
+    _スケッチの前Ref.current = 今印;
+    if (!今の値.作図中) return;                    // スケッチを抜ける変化は積まない
+    bldCommitSnap();
+    bldUndoRef.current.push({ スケッチ: 前の値 });
+    if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
+    bldRedoRef.current = [];
+    _undoLog('SKETCH', {});
+  }, [_スケッチの印, _スケッチの離した刻]);
   // 設定窓に渡す状態と関数（src/fusionCommandDialog.jsx の c）
   const 設定窓の入力 = () => 設定窓を出すか() ? ({
     操作: sweepMode, 欄: 設定の欄を作る(),
@@ -20436,6 +20572,9 @@ window.App = function App() {
         ? 'できました。点を足すなら図をクリック、寸法は設定窓で。OK（Enter）で確定します'
         : '図をクリックして通りの点を置きます（2点から形になります。ダブルクリックで終わり）', 印 };
     }
+    { const 形 = 形の道具(); if (形 && !sketchDone) { const 控 = 有効な形の控え();
+      return { 文: 形 === 'rect' ? (控 ? '対角の角をクリックすると長方形の輪郭ができます' : '長方形の1つ目の角をクリックします（対角の2点で描きます）')
+        : (控 ? '円の上の点をクリックすると円の輪郭ができます（中心からの距離が半径）' : '円の中心をクリックします'), 印 }; } }
     if (!sketchDone) return { 文: '図をクリックして輪郭の点を置きます。' + 画面語.手順.輪郭を閉じる + '。右クリックで描き直し', 印 };
     if (!sweepMode) return { 文: '輪郭ができました。〔押し出し〕(E)・〔回転〕・〔スイープ〕・〔らせん〕を押します', 印 };
     if (sweepMode === 'revolve' && !(revolveAxis && revolveAxis.a)) return { 文: '回す軸の1点目を図でクリックしてください', 印 };
@@ -20458,10 +20597,13 @@ window.App = function App() {
       if (bldDrawMode !== 'sweep' || sweepProfile !== 'draw') { setSweepProfile('draw'); 輪郭を描き始める(); }
       setSketchSegTool(k); setArc3Pending(null);
     },
+    形の道具あり: _形の道具が有効か(),
     道具が使えるか: (k) => {
       const 行 = 区間の道具[k];
       if (!行) return { 可: false, 理由: '' };
-      if (!_円弧の道具が有効か()) return { 可: false, 理由: '円弧の道具は切ってあります' };
+      if (行.形 && !_形の道具が有効か()) return { 可: false, 理由: '長方形・円の道具は切ってあります' };
+      if (!行.形 && !_円弧の道具が有効か()) return { 可: false, 理由: '円弧の道具は切ってあります' };
+      if (行.形 && 行.使える && !行.使える()) return { 可: false, 理由: '描きかけの輪郭を閉じるか、右クリックで描き直してから使います' };
       if (行.使える && !行.使える()) return { 可: false, 理由: 行.説明 };
       return { 可: true, 理由: '' };
     },
@@ -24194,7 +24336,11 @@ window.App = function App() {
                   数値が読めるようにしただけでは、それを手で打ち直させることになる＝
                   「操作性が悪い」と言われた当のもの。押せばその高さが欄に入る。
                   札そのものは素通し（飾り）で、このボタンだけが入力を受ける */}
-              {bldEditMode && bldDrawMode === 'sweep' && (
+              {/* 【Fusion に無いので外す・2026-12-07 ユーザー裁定「fusion360 はどうなっているかで決める」】
+                  Fusion 360 にこのボタンは無い。棟の上に描くときは天の面を作業平面に選ぶ（〔スケッチを作成〕→ 天の面をクリック）。
+                  古い画面（旗 __CAB_OLD_ROW）か旗 window.__STACK_ON_BUTTON = true のときだけ出す */}
+              {bldEditMode && bldDrawMode === 'sweep'
+                && (古い行を3次元図に出すか() || (typeof window !== 'undefined' && window.__STACK_ON_BUTTON === true)) && (
                 <button data-bld-stack-on={selectedBld}
                   onClick={(e) => { e.stopPropagation(); setSweepBaseM(d.上); }}
                   title={'次に作る形を、この棟の天（' + d.上 + 'm）に載せます。'
