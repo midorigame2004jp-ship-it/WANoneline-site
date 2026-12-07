@@ -2111,15 +2111,31 @@ function gsiRingArea2(R) {
   return a;
 }
 
+// 【どの理由で断っても、打ち消すつなぎ方を試す・2026-12-07(2) ユーザー報告「直ってない。2つに分かれている」】
+//   海沿いの大きな建物（堅ろう建物 約2.7万m²＋約21.5万m² など・大分の臨海部で4組）は、境目で共有する点が1つだけ
+//   （片方の辺が境目の上を1本で通り過ぎ、もう片方は途中の点で折れる）で、下の簡単なつなぎ方は「1点だけ接している」で断る。
+//   打ち消すつなぎ方は、互いの頂点で辺を割ってから境目の辺を打ち消すので、この形も1つにできる（4組とも確認）。
+//   以前は「共有の区間が2か所以上」と最後の検査で落ちたときにしか試していなかった（＝早い段階の断りは素通り）。
+//   旗 globalThis.__GSI_STITCH_CANCEL_ALWAYS = false で従来（早い段階で断ったら試さない）＝陽性対照。
 function gsiMergeRingPair(A, B, ext) {
-  if (!Array.isArray(A) || !Array.isArray(B) || A.length < 3 || B.length < 3) return { 理由: '点が足りない' };
+  const s = _gsiMergeRingPairSimple(A, B);
+  if (s.輪) return s;
+  const 全部で = !(typeof globalThis !== 'undefined' && globalThis.__GSI_STITCH_CANCEL_ALWAYS === false);
+  if (s.早 && !全部で) return { 理由: s.理由 };
+  const c = gsiMergeRingPairCancel(A, B, ext);
+  if (c.輪) return c;
+  return { 理由: s.理由 + (c.理由 ? '（' + c.理由 + '）' : '') };
+}
+// 簡単なつなぎ方（境目で共有する点がひと続きの1か所だけの形）。早い段階で断ったものには 早: true を付ける
+function _gsiMergeRingPairSimple(A, B) {
+  if (!Array.isArray(A) || !Array.isArray(B) || A.length < 3 || B.length < 3) return { 理由: '点が足りない', 早: true };
   const 鍵 = (q) => q.x + ',' + q.y;
   // B の座標 → その座標が現れる位置の**全部**（③の修正。重複点があっても取りこぼさない）
   const 位 = new Map();
   B.forEach((q, i) => { const k = 鍵(q); if (!位.has(k)) 位.set(k, []); 位.get(k).push(i); });
   const inB = A.map(q => 位.has(鍵(q)));
-  if (!inB.some(v => v)) return { 理由: '共有点なし' };
-  if (inB.every(v => v)) return { 理由: 'A が丸ごと B の上' };
+  if (!inB.some(v => v)) return { 理由: '共有点なし', 早: true };
+  if (inB.every(v => v)) return { 理由: 'A が丸ごと B の上', 早: true };
   // A の中で「B にもある点」が連続する区間を**全部**拾う（輪なので回り込む）
   const 区 = [];
   for (let s0 = 0; s0 < A.length; s0++) {
@@ -2133,10 +2149,10 @@ function gsiMergeRingPair(A, B, ext) {
   //   1か所だけ捨てると輪が自分に触れる（＝自己交差）。2箱が0箱になるので触らない。
   //   【2026-12-07】境目の上に切り欠きがある建物（境目の線を2〜3か所で共有する）は、共有する辺を打ち消す作り方
   //   （gsiMergeRingPairCancel）でつなぐ。1つの輪にならなければ従来どおりつながない（fail-closed）。
-  if (区.length !== 1) { const c = gsiMergeRingPairCancel(A, B, ext); return c.輪 ? c : { 理由: '共有の区間が' + 区.length + 'か所' + (c.理由 ? '（' + c.理由 + '）' : '') }; }
+  if (区.length !== 1) return { 理由: '共有の区間が' + 区.length + 'か所' };
   const { 開, 長 } = 区[0];
-  if (長 < 2) return { 理由: '1点だけ接している' };
-  if (長 >= A.length || 長 >= B.length) return { 理由: '片方が片方に含まれる' };
+  if (長 < 2) return { 理由: '1点だけ接している', 早: true };
+  if (長 >= A.length || 長 >= B.length) return { 理由: '片方が片方に含まれる', 早: true };
   // 【共有列は一直線か】切断面はタイルの縁（直線）なので、共有列は必ず一直線に並ぶ。
   //   斜めの辺を共有する「隣り合う別の地物」をここで外せる（タイル番号でなく幾何で判る）。
   let 同x = true, 同y = true;
@@ -2145,7 +2161,7 @@ function gsiMergeRingPair(A, B, ext) {
     if (q.x !== r.x) 同x = false;
     if (q.y !== r.y) 同y = false;
   }
-  if (!同x && !同y) return { 理由: '共有列が一直線でない' };
+  if (!同x && !同y) return { 理由: '共有列が一直線でない', 早: true };
   // 外周の向きは揃っている（面積が正のものだけ採る）ので、共有列は B では**逆順**に現れる。
   //   A の共有列 a0..a_{L-1} に対し、B では a_{L-1} から順方向に並ぶ。向きは試さない（②の修正）。
   const a頭 = 開, a尾 = (開 + 長 - 1) % A.length;
@@ -2185,7 +2201,6 @@ function gsiMergeRingPair(A, B, ext) {
     if (整数 ? 面2 !== 和 : Math.abs(面2 - 和) > 1e-9 * 和) { 最後の理由 = '面積が合わない(' + 面2 + ' ≠ ' + 和 + ')'; continue; }
     return { 輪 };
   }
-  { const c = gsiMergeRingPairCancel(A, B, ext); if (c.輪) return c; }
   return { 理由: 最後の理由 };
 }
 // ══ 共有する辺を打ち消してつなぐ・2026-12-07 ユーザー報告「なんでこれ斜めで2つに分かれてるの」══
@@ -2196,7 +2211,7 @@ function gsiMergeRingPair(A, B, ext) {
 //   向きが逆の同じ辺（A の u→v と B の v→u）を打ち消し、残った辺をたどって輪にする（2つの多角形の和の外周）。
 // 【つなぐ条件（どれか外れたらつながない＝fail-closed）】
 //   打ち消した辺は全部、軸に平行でタイルの縁の上（境目で切った面）／残りの辺で各頂点から出る辺がちょうど1本／輪が1つだけ
-//   （穴ができる形は扱わない）／頂点の重なり・自己交差なし／面積が A＋B と一致（整数で厳密）。
+//   （穴ができる形は外周だけにする・2026-12-07(2)）／頂点の重なり・自己交差なし／面積が A＋B と一致（整数で厳密）。
 //   旗 globalThis.__GSI_STITCH_CANCEL = false で従来（つながない）
 function gsiMergeRingPairCancel(A, B, ext) {
   if (typeof globalThis !== 'undefined' && globalThis.__GSI_STITCH_CANCEL === false) return { 理由: '旗で切' };
@@ -2239,19 +2254,47 @@ function gsiMergeRingPairCancel(A, B, ext) {
   }
   if (!打消) return { 理由: '打ち消す辺なし' };
   const 残 = 辺ら.filter(e => !消.has(辺鍵(e.u, e.v)));
+  // 【穴ができる形は外周だけの1つにする・2026-12-07(2) ユーザー裁定「だめだろ一つにしろ」】
+  //   建物の中庭（穴）は、同じタイルの中の建物でも取り込みで埋めている（gsiLoadBuildings の「穴++」＝外周だけ採る）。
+  //   つなぐと穴ができる形（凹の字の口を相手がふさぐ）も同じく、外周だけの1つの建物にする。
+  //   残った辺は「外周（面積が正）1つ＋穴（面積が負）いくつか」の輪に分かれる。穴が外周と1点で接する形もあるので、
+  //   頂点から辺が2本出るときは、入ってきた向きから見て一番外周の内側へ曲がる辺へ進む（輪どうしを混ぜない）。
+  //   採る条件: 外周（正の輪）がちょうど1つ・どの輪も面積が0でない・外周＋穴（負）の面積の和が A＋B と一致（整数で厳密）。
+  //   旗 globalThis.__GSI_STITCH_FILL_HOLE = false で従来（輪が2つ以上ならつながない）＝陽性対照。
+  const 穴を埋める = !(typeof globalThis !== 'undefined' && globalThis.__GSI_STITCH_FILL_HOLE === false);
   const 出る = new Map();
-  for (const e of 残) { const k = 鍵(e.u); if (出る.has(k)) return { 理由: '頂点から出る辺が2本' }; 出る.set(k, e); }
-  // たどる
-  const 輪 = []; let e = 残[0]; const 済 = new Set();
-  while (e && !済.has(e)) { 済.add(e); 輪.push(e.u); e = 出る.get(鍵(e.v)); }
-  if (済.size !== 残.length) return { 理由: '輪が2つ以上' };
+  for (const e of 残) { const k = 鍵(e.u); const L = 出る.get(k); if (L) { if (!穴を埋める) return { 理由: '頂点から出る辺が2本' }; L.push(e); } else 出る.set(k, [e]); }
+  const 次 = (eIn) => {
+    const L = 出る.get(鍵(eIn.v)); if (!L) return null;
+    if (L.length === 1) return L[0];
+    const dx = eIn.v.x - eIn.u.x, dy = eIn.v.y - eIn.u.y;
+    let 最 = null, 最角 = -Infinity;
+    for (const f of L) { const fx = f.v.x - f.u.x, fy = f.v.y - f.u.y; const 角 = Math.atan2(dx * fy - dy * fx, dx * fx + dy * fy); if (角 > 最角) { 最角 = 角; 最 = f; } }
+    return 最;
+  };
+  // たどる（全部の輪）
+  const 済 = new Set(); const 輪ら = [];
+  for (const e0 of 残) {
+    if (済.has(e0)) continue;
+    const R = []; let e = e0;
+    while (e && !済.has(e)) { 済.add(e); R.push(e.u); e = 次(e); }
+    if (e !== e0) return { 理由: '輪にならない' };
+    輪ら.push(R);
+  }
+  if (輪ら.length > 1 && !穴を埋める) return { 理由: '輪が2つ以上' };
+  const 正 = 輪ら.filter(R => gsiRingArea2(R) > 0), 負 = 輪ら.filter(R => gsiRingArea2(R) < 0);
+  if (正.length + 負.length !== 輪ら.length) return { 理由: '面積0の輪がある' };
+  if (正.length !== 1) return { 理由: '外周が' + 正.length + 'つ' };
+  const 輪 = 正[0];
   if (輪.length < 3) return { 理由: 'つないだ輪が3点未満' };
   for (let i = 0; i < 輪.length; i++) { const q = 輪[i], r = 輪[(i + 1) % 輪.length]; if (q.x === r.x && q.y === r.y) return { 理由: '頂点が重なる' }; }
   if (typeof _gsiSelfCross === 'function' && _gsiSelfCross(輪)) return { 理由: '自己交差' };
-  const 面2 = gsiRingArea2(輪), 和 = Math.abs(gsiRingArea2(A)) + Math.abs(gsiRingArea2(B));
-  const 整数 = 輪.every(q => Number.isInteger(q.x) && Number.isInteger(q.y));
+  const 穴の面2 = 負.reduce((a, R) => a + gsiRingArea2(R), 0);   // 負
+  const 面2 = gsiRingArea2(輪) + 穴の面2, 和 = Math.abs(gsiRingArea2(A)) + Math.abs(gsiRingArea2(B));
+  const 整数 = 輪ら.every(R => R.every(q => Number.isInteger(q.x) && Number.isInteger(q.y)));
   if (!(面2 > 0)) return { 理由: '向きが反転した' };
   if (整数 ? 面2 !== 和 : Math.abs(面2 - 和) > 1e-9 * 和) return { 理由: '面積が合わない(' + 面2 + ' ≠ ' + 和 + ')' };
+  if (負.length) return { 輪, 打ち消した辺: 打消, 埋めた穴: 負.length };
   return { 輪, 打ち消した辺: 打消 };
 }
 // 切れた断片どうしをつなぐ。戻り: { items, つないだ, 試した, 理由 }
@@ -2312,14 +2355,38 @@ function gsiStitchCut(items) {
   const _点鍵 = (q) => q.x + ',' + q.y;
   const _索引に足す = (i) => { const P = 生[i] && 生[i]._生; if (!P) return; for (const q of P) { const k = _点鍵(q); let S = _点索引.get(k); if (!S) _点索引.set(k, S = new Set()); S.add(i); } };
   const _索引から外す = (i, P) => { if (!P) return; for (const q of P) { const S = _点索引.get(_点鍵(q)); if (S) S.delete(i); } };
+  // 【辺だけが重なる組も試す・2026-12-07(2)】境目の上で辺が重なっていても、共有する頂点が1つも無い組がある
+  //   （両側の断片が境目を別々の点で折れる）。点の索引だけでは相手に挙がらず、一度も試さずに2つのまま残る。
+  //   タイルの縁の上の辺（軸に平行で座標が ext の倍数）を線ごとに索引し、区間が重なる相手も試す。
+  //   旗 globalThis.__GSI_STITCH_EDGE_PAIRS = false で従来（点を共有する相手だけ）＝陽性対照。
+  const _辺でも = _索引で && !(typeof globalThis !== 'undefined' && globalThis.__GSI_STITCH_EDGE_PAIRS === false);
+  const _縁線索引 = new Map();   // 'x:座標' か 'y:座標' → Set(断片の番号)
+  const _縁の辺 = (P, e) => { const 出 = []; if (!P || !(e > 0)) return 出;
+    for (let k = 0; k < P.length; k++) { const u = P[k], v = P[(k + 1) % P.length];
+      if (u.x === v.x && u.y !== v.y && u.x % e === 0) 出.push(['x:' + u.x, Math.min(u.y, v.y), Math.max(u.y, v.y)]);
+      else if (u.y === v.y && u.x !== v.x && u.y % e === 0) 出.push(['y:' + u.y, Math.min(u.x, v.x), Math.max(u.x, v.x)]); }
+    return 出; };
+  const _縁に足す = (i) => { if (!_辺でも) return; for (const [k] of _縁の辺(生[i]._生, 生[i]._ext)) { let S = _縁線索引.get(k); if (!S) _縁線索引.set(k, S = new Set()); S.add(i); } };
+  const _縁から外す = (i, P, e) => { if (!_辺でも) return; for (const [k] of _縁の辺(P, e)) { const S = _縁線索引.get(k); if (S) S.delete(i); } };
   const _相手 = (i) => {
     if (!_索引で) return 順;
     const 集 = new Set();
     for (const q of 生[i]._生) { const S = _点索引.get(_点鍵(q)); if (S) for (const j of S) if (j !== i) 集.add(j); }
+    if (_辺でも) {
+      const 自 = _縁の辺(生[i]._生, 生[i]._ext);
+      for (const [k, lo, hi] of 自) {
+        const S = _縁線索引.get(k); if (!S) continue;
+        for (const j of S) {
+          if (j === i || 集.has(j) || !生[j]) continue;
+          if (_縁の辺(生[j]._生, 生[j]._ext).some(([k2, lo2, hi2]) => k2 === k && Math.min(hi, hi2) > Math.max(lo, lo2))) 集.add(j);
+        }
+      }
+    }
     return [...集].sort((x, y) => _順位.get(x) - _順位.get(y));
   };
-  if (_索引で) for (const i of 順) _索引に足す(i);
-  for (let 回 = 0; 回 < 4; 回++) {
+  if (_索引で) for (const i of 順) { _索引に足す(i); _縁に足す(i); }
+  let 埋めた穴 = 0;
+  for (let 回 = 0; 回 < 8; 回++) {
     let 変 = false;
     for (const i of 順) {
       const a = 生[i]; if (!a || !Array.isArray(a._生)) continue;
@@ -2343,11 +2410,12 @@ function gsiStitchCut(items) {
         // 【key は構成を全部持つ】融合後に新しい key だけにすると、取り込み済みの図で
         //   A・B の上に AB が重なる。どれか既存なら重複として弾けるようにする。
         const _ks = [...(a._keys || [a.key]), ...(b._keys || [b.key])];
-        if (_索引で) { _索引から外す(i, a._生); _索引から外す(j, b._生); }
+        if (_索引で) { _索引から外す(i, a._生); _索引から外す(j, b._生); _縁から外す(i, a._生, a._ext); _縁から外す(j, b._生, b._ext); }
         生[i] = { ...a, ring: ll, _生: r.輪, _keys: _ks, cut: _縁(r.輪, a._ext) };
         生[j] = null;
-        if (_索引で) _索引に足す(i);
+        if (_索引で) { _索引に足す(i); _縁に足す(i); }
         つないだ++; 変 = true; 数('つないだ');
+        if (r.埋めた穴) { 埋めた穴 += r.埋めた穴; 数('穴を埋めてつないだ'); }
         break;
       }
     }
@@ -2389,7 +2457,7 @@ function gsiStitchCut(items) {
       }
     }
   }
-  return { items: 生.filter(Boolean), つないだ, 試した, 理由, 枠で切った, 含まれて捨てた };
+  return { items: 生.filter(Boolean), つないだ, 試した, 理由, 枠で切った, 含まれて捨てた, 埋めた穴 };
 }
 // ══ 中心線を端点でつなぐ・2026-11-24 ══
 // 【なぜ】ベクトルタイルは1本の道路を、属性の変わり目やタイルの境目で**複数の地物**に分けて配信する。
@@ -2873,7 +2941,7 @@ async function gsiLoadBuildings(bounds, opts) {
     if (it && it._生) { delete it._生; delete it._z; delete it._ext; delete it._単位m; delete it._tx; delete it._ty; delete it._枠で切った; }
   }
   return { items: _縫.items, 穴, 範囲外, 余白, 切れ, つないだ: _縫.つないだ,
-    縫いの試行: _縫.試した || 0, 縫いの理由: _縫.理由 || {}, 枠で切った: _縫.枠で切った || 0, 含まれて捨てた: _縫.含まれて捨てた || 0,
+    縫いの試行: _縫.試した || 0, 縫いの理由: _縫.理由 || {}, 枠で切った: _縫.枠で切った || 0, 含まれて捨てた: _縫.含まれて捨てた || 0, 埋めた穴: _縫.埋めた穴 || 0,
     層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島, 短すぎる線,
     道路の芯線, トンネル, 鉄道のトンネル, 取らなかった鉄道 };
 }

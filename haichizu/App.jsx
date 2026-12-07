@@ -8331,6 +8331,8 @@ window.App = function App() {
         ['道路・水面の塗りを canvas 2D で（以前の描き方）', 旗('__GROUND_PAINT_GL', false)],
         ['動かしている間も細かい地形（5m）で描く', 旗('__TERRAIN_FINE_WHILE_MOVING', true)],
         ['並べ直しを1コマで済ませる（以前の描き方）', 旗('__CAB_GL_SORT_SPLIT', false)],
+        // 【2026-12-07】利用者のPC（AMD Radeon 780M）で、上の2つ（入れ物1つ 39fps・並べ直しを1コマで 36fps）が「そのまま」（31fps）より速かった。合わせたときを測る
+        ['入れ物1つ＋並べ直しを1コマで（上の2つを合わせる）', () => [...旗('__CAB_GL_IDX_RING', false)(), ...旗('__CAB_GL_SORT_SPLIT', false)()]],
         ['カメラの印だけ隠す（平面図・断面図）', () => [...document.querySelectorAll('[data-cam-marker]')]],
         ['平面図だけ隠す', 窓の('plan')],
         ['断面図だけ隠す', 窓の('elev')],
