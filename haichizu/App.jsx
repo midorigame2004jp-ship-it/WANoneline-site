@@ -11967,10 +11967,8 @@ window.App = function App() {
   //   旗 window.__CAB_PLANES_IN_ORDER = false で平面を列に入れない（従来＝上の層に重ねる）＝陽性対照。
   // 平面を差し込んだ並びの控え（カメラの向き・立体・平面が同じなら使い回す）
   const _平面の並びの控え = useRef(null);
-  const _cabFaceList = useCallback((drawSolids, 平面ら) => {
-    // 観測（製品は読まない）: カメラ移動で何回・何ms 走るか。WebGL 化で減るのはここではない
-    const _t0 = (typeof performance !== 'undefined') ? performance.now() : 0;
-    const allFaces = [];
+  // 面の投影の係数（_cabFaceList と、小分けに作る面の列 _cabPickJob が同じこれを使う・2026-12-07）
+  const _cabFaceProjCtx = () => {
     // 高さの換算（メートル→グリッドpx）は比例なので1回だけ求める（頂点ごとに呼ぶと重い・2026-11-28 実測で1割近く）
     const _zk = _bldZPx(1);
     // 投影の係数も1回だけ作る（proj は呼ぶたびに三角関数を4回計算する。式は makeProjector 1本で同じ）
@@ -11978,23 +11976,31 @@ window.App = function App() {
     const _速 = !(typeof window !== 'undefined' && window.__CAB_FACE_FAST_PROJ === false) && typeof makeProjector === 'function';
     const _c5 = _速 ? _camNow() : null;
     const _P = _速 ? makeProjector(_c5[0], _c5[1], _c5[2], _c5[3], _c5[4]) : null;
-    const _zm = _zk * (_mpp || 1);
-    (drawSolids || []).forEach(solid => {
-      if (!solid.faces) return;
-      solid.faces.filter(f => f.vertices && f.vertices.length >= 3).forEach(f => {
-        // 立体の頂点の z も blockToSolid に渡したメートル（proj はグリッドpx）
-        const projected = _速 ? f.vertices.map(v => _P(v.x, v.y, (v.z || 0) * _zm))
-          : f.vertices.map(v => proj(v.x, v.y, (v.z || 0) * _zk));
-        const depth = projected.reduce((s, q) => s + q.depth, 0) / projected.length;
-        // 画面上での回り方（符号付き面積）。裏を向いた三角形を落とすのに使う
-        let area2 = 0;
-        for (let i = 0; i < projected.length; i++) {
-          const a = projected[i], b = projected[(i + 1) % projected.length];
-          area2 += a.x * b.y - b.x * a.y;
-        }
-        allFaces.push({ face: f, solid, projected, depth, area2 });
-      });
+    return { _zk, _速, _P, _zm: _zk * (_mpp || 1), proj };
+  };
+  // 1つの立体の面を投影して out に足す（式は従来の _cabFaceList の中身そのもの）
+  const _cabFacesOfSolid = (solid, out, C) => {
+    if (!solid.faces) return;
+    solid.faces.filter(f => f.vertices && f.vertices.length >= 3).forEach(f => {
+      // 立体の頂点の z も blockToSolid に渡したメートル（proj はグリッドpx）
+      const projected = C._速 ? f.vertices.map(v => C._P(v.x, v.y, (v.z || 0) * C._zm))
+        : f.vertices.map(v => C.proj(v.x, v.y, (v.z || 0) * C._zk));
+      const depth = projected.reduce((s, q) => s + q.depth, 0) / projected.length;
+      // 画面上での回り方（符号付き面積）。裏を向いた三角形を落とすのに使う
+      let area2 = 0;
+      for (let i = 0; i < projected.length; i++) {
+        const a = projected[i], b = projected[(i + 1) % projected.length];
+        area2 += a.x * b.y - b.x * a.y;
+      }
+      out.push({ face: f, solid, projected, depth, area2 });
     });
+  };
+  const _cabFaceList = useCallback((drawSolids, 平面ら) => {
+    // 観測（製品は読まない）: カメラ移動で何回・何ms 走るか。WebGL 化で減るのはここではない
+    const _t0 = (typeof performance !== 'undefined') ? performance.now() : 0;
+    const allFaces = [];
+    const _C = _cabFaceProjCtx();
+    (drawSolids || []).forEach(solid => _cabFacesOfSolid(solid, allFaces, _C));
     // 奥から手前へソート（painter's algorithm）。JS の sort は安定
     allFaces.sort((a, b) => b.depth - a.depth);
     const { frontSign, solidSign } = _cabFaceSigns(allFaces);
@@ -18344,6 +18350,8 @@ window.App = function App() {
   if (!cabPickStoreRef.current) cabPickStoreRef.current = _makeStore({ key: null, cam: null });
   const cabPickStore = cabPickStoreRef.current;
   const cabPickListRef = useRef(null);
+  // 平面図の地面に塗る面（道路など）の部品の控え（面の列と見た目の旗が同じ間は作り直さない・2026-12-07）
+  const _planGroundElsRef = useRef(null);
   const _cabCamKey = () => _camNow().join(',');
   // 【見た目の決めが「本当に」変わったか】_cabFaceLook は乗せている部品・選んだ部品（CSG の立体を光らせる）が変わるたびに作り直されるが、
   //   変わるのは CSG の立体の色だけ。関数が変わっただけで GPU の形（約2万面）や面の列を作り直さないよう、光っている CSG の立体の並びで比べる。
@@ -18358,32 +18366,134 @@ window.App = function App() {
   const _cabPickListFresh = () => { const L0 = cabPickListRef.current; if (!L0) return false;
     const [camKey, 印] = _cabPickKey(); const 立体ら = [solidsShown, csgSolidsShown, sketchSolids, previewSolids];
     return L0.camKey === camKey && L0.lookSig === 印 && L0.立体ら.every((a, k) => a === 立体ら[k]); };
-  const _cabPickList = () => {
-    if (_cabPickListFresh()) return cabPickListRef.current;
+  // 【面の列を小分けに作る・2026-12-07 ユーザー報告「（建物 12,707件で）移動開始が若干重い」】
+  //   面の列は、カメラが止まってから（マウスを止めて 0.15秒・名前の隠れは 0.2秒後）一度に作っていた。建物 21,065件・面 約17万5千で
+  //   1回 約0.41秒（投影 0.22秒・外接矩形 0.18秒）画面が止まり、そのあいだに押した（つかみ直した）操作が待たされた。
+  //   → 作る仕事を「仕事の札」（_cabPickJob）にまとめ、止まっている間に約8ms ずつ進める（そのあいだに押す・動かすが通る）。
+  //     すぐ要る所（クリックの送り直し・検査の口）は、その札を最後までその場で進める（作り方は1つ・結果は従来と同じ）。
+  //     カメラ・立体・見た目の決めが変わった札は捨てる（古い列を作り続けない）。動かしている間・押している間は進めない。
+  //   並べ替えは塊ごとに並べてから2つずつ併せる（どちらも安定＝ JS の sort と同じ並び）。
+  //   旗 window.__CAB_PICK_SLICED = false で従来（止まったら一度に作る）
+  const _cabPickSlicedOn = () => !(typeof window !== 'undefined' && window.__CAB_PICK_SLICED === false);
+  const cabPickJobRef = useRef(null);
+  const _cabPickJobNew = () => {
     const [camKey, 印] = _cabPickKey();
     const 立体ら = [solidsShown, csgSolidsShown, sketchSolids, previewSolids];
-    const t0 = performance.now();
     const 全 = [...(solidsShown || []), ...((csgSolidsShown && csgSolidsShown.length) ? csgSolidsShown : []), ...(sketchSolids || []), ...(previewSolids || [])];
-    const { allFaces, frontSign, solidSign } = _cabFaceList(全);
-    const plan = _cabSolidsPlanFast(allFaces, frontSign, solidSign);
-    // 当たりの形: 描く面（円柱の側面は束ねた代表の面に、側面ぜんぶの形をつける）。後ろの番号ほど手前
-    const 当 = [], byKey = new Map();
-    allFaces.forEach((it, i) => {
-      let P;
-      if (plan.変わる(it)) { const d = plan.get(it); if (!d || d.飛ばす) return; P = d.円柱 ? d.円柱.flatMap(t => t.面ら.map(q => q.projected)) : [it.projected]; }
-      else P = [it.projected];
-      byKey.set(it.solid.id + '|' + it.face.id, it);
-      for (const p of P) {
-        if (!p || p.length < 3) continue;
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (const q of p) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; }
-        当.push({ i, it, p, x0, y0, x1, y1 });
+    return { camKey, lookSig: 印, 立体ら, 全, C: _cabFaceProjCtx(), 相: 0, si: 0, allFaces: [], 塊: 8192, 幅: 0, k: 0, 併: null,
+      当: [], byKey: new Map(), fi: 0, 働いたms: 0, 回: 0, 最長ms: 0 };
+  };
+  const _cabPickJobFor = (J) => { if (!J) return false; const [camKey, 印] = _cabPickKey(); const 立体ら = [solidsShown, csgSolidsShown, sketchSolids, previewSolids];
+    return J.camKey === camKey && J.lookSig === 印 && J.立体ら.every((a, k) => a === 立体ら[k]); };
+  // 札を budget ms だけ進める。最後まで進んだら面の列を置いて true
+  const _cabPickJobStep = (J, budget) => {
+    const t0 = performance.now(), 期限 = t0 + budget;
+    const 余り = () => performance.now() < 期限;
+    const 比 = (a, b) => b.depth - a.depth;
+    while (true) {
+      if (J.相 === 0) {   // 投影（立体ごと）
+        while (J.si < J.全.length) { _cabFacesOfSolid(J.全[J.si++], J.allFaces, J.C); if ((J.si & 63) === 0 && !余り()) break; }
+        if (J.si < J.全.length) break;
+        J.相 = 1; J.k = 0;
+      } else if (J.相 === 1) {   // 塊ごとに並べる（安定）
+        const A = J.allFaces, n = A.length;
+        while (J.k < n) { const e = Math.min(n, J.k + J.塊); const part = A.slice(J.k, e).sort(比); for (let q = 0; q < part.length; q++) A[J.k + q] = part[q]; J.k = e; if (!余り()) break; }
+        if (J.k < n) break;
+        J.相 = 2; J.幅 = J.塊; J.k = 0; J.併 = null;
+      } else if (J.相 === 2) {   // 隣り合う塊を2つずつ併せる（左を先に＝安定）
+        const n = J.allFaces.length;
+        if (J.幅 >= n) { J.相 = 3; continue; }
+        if (!J.併) J.併 = { 先: new Array(n), lo: 0 };
+        const 元 = J.allFaces, 先 = J.併.先;
+        while (J.併.lo < n) {
+          const lo = J.併.lo, mid = Math.min(n, lo + J.幅), hi = Math.min(n, lo + 2 * J.幅);
+          let i = lo, j = mid, o = lo;
+          while (i < mid && j < hi) 先[o++] = (比(元[i], 元[j]) <= 0) ? 元[i++] : 元[j++];
+          while (i < mid) 先[o++] = 元[i++];
+          while (j < hi) 先[o++] = 元[j++];
+          J.併.lo = hi;
+          if (!余り()) break;
+        }
+        if (J.併.lo < n) break;
+        J.allFaces = 先; J.幅 *= 2; J.併 = null;
+        if (!余り()) break;
+      } else if (J.相 === 3) {   // 裏面の符号・描く／束ねるの決め（どちらも1回で済む軽さ）
+        const sg = _cabFaceSigns(J.allFaces); J.frontSign = sg.frontSign; J.solidSign = sg.solidSign;
+        J.plan = _cabSolidsPlanFast(J.allFaces, J.frontSign, J.solidSign);
+        J.相 = 4; J.fi = 0;
+        if (!余り()) break;
+      } else if (J.相 === 4) {   // 当たりの形: 描く面（円柱の側面は束ねた代表の面に、側面ぜんぶの形をつける）。後ろの番号ほど手前
+        const A = J.allFaces, plan = J.plan;
+        while (J.fi < A.length) {
+          const i = J.fi++, it = A[i];
+          let P = null;
+          if (plan.変わる(it)) { const d = plan.get(it); if (d && !d.飛ばす) P = d.円柱 ? d.円柱.flatMap(t => t.面ら.map(q => q.projected)) : [it.projected]; }
+          else P = [it.projected];
+          if (P) {
+            J.byKey.set(it.solid.id + '|' + it.face.id, it);
+            for (const p of P) {
+              if (!p || p.length < 3) continue;
+              let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+              for (const q of p) { if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; }
+              J.当.push({ i, it, p, x0, y0, x1, y1 });
+            }
+          }
+          if ((J.fi & 1023) === 0 && !余り()) break;
+        }
+        if (J.fi < A.length) break;
+        J.相 = 5;
+      } else {   // 置く
+        const L = { camKey: J.camKey, 立体ら: J.立体ら, lookSig: J.lookSig, allFaces: J.allFaces, frontSign: J.frontSign, solidSign: J.solidSign, plan: J.plan, byKey: J.byKey, 当: J.当 };
+        cabPickListRef.current = L;
+        if (cabPickJobRef.current === J) cabPickJobRef.current = null;
+        break;
       }
-    });
-    const L = { camKey, 立体ら, lookSig: 印, allFaces, frontSign, solidSign, plan, byKey, 当 };
-    cabPickListRef.current = L;
-    if (typeof window !== 'undefined') window.__cabPickListMs = +(performance.now() - t0).toFixed(1);
-    return L;
+    }
+    const d = performance.now() - t0; J.働いたms += d; J.回++; if (d > J.最長ms) J.最長ms = d;
+    if (J.相 === 5 && typeof window !== 'undefined') {
+      window.__cabPickListMs = +J.働いたms.toFixed(1);
+      window.__cabPickListParts = { 面数: J.allFaces.length, 回: J.回, 最長ms: +J.最長ms.toFixed(1) };
+    }
+    return J.相 === 5;
+  };
+  const _cabPickList = () => {
+    if (_cabPickListFresh()) return cabPickListRef.current;
+    let J = cabPickJobRef.current;
+    if (!_cabPickJobFor(J)) J = cabPickJobRef.current = _cabPickJobNew();
+    _cabPickJobStep(J, Infinity);   // すぐ要る: その場で最後まで
+    return cabPickListRef.current;
+  };
+  // 止まっている間に小分けで作る。できたら then を呼ぶ（もう新しければすぐ呼ぶ）
+  const _cabPickListLater = (then) => {
+    if (!_cabPickSlicedOn()) { _cabPickList(); if (then) then(); return; }
+    if (_cabPickListFresh()) { if (then) then(); return; }
+    let J = cabPickJobRef.current;
+    if (!_cabPickJobFor(J)) J = cabPickJobRef.current = _cabPickJobNew();
+    if (then) (J.待つ || (J.待つ = [])).push(then);
+    if (J.予約) return;
+    const 進める = () => {
+      J.予約 = 0;
+      if (cabPickJobRef.current !== J) return;   // 別の札に替わった（その札が自分で進める）
+      const 今 = _cabPickFnsRef.current;
+      if (!今.jobFor(J) || (typeof window !== 'undefined' && window.__cabMoving)) { cabPickJobRef.current = null; return; }   // カメラ・立体が変わった: 捨てる
+      if (_cabOccBtnRef.current) { J.予約 = setTimeout(進める, 50); return; }   // 押している間は進めない（動かし始めを待たせない）
+      if (今.step(J, 8)) { const cbs = J.待つ || []; J.待つ = null; for (const f of cbs) { try { f(); } catch (e) { console.warn('[面の列]', e && e.message); } } }
+      else J.予約 = setTimeout(進める, 0);
+    };
+    J.予約 = setTimeout(進める, 0);
+  };
+  const _cabPickFnsRef = useRef(null);
+  _cabPickFnsRef.current = { jobFor: _cabPickJobFor, step: _cabPickJobStep, later: _cabPickListLater };
+  // 検査用（製品は読まない）: 小分けに作った面の列が、一度に作った列（_cabFaceList＝ JS の sort）と同じ並び・同じ当たりか
+  if (typeof window !== 'undefined') window.__cabPickSliceCheck = (budget) => {
+    const J = _cabPickJobNew(); J.塊 = 997;   // 塊を小さくして併せる段を何度も通す
+    let n = 0; const 元 = cabPickListRef.current;
+    while (!_cabPickJobStep(J, budget == null ? 2 : budget)) n++;
+    const 一度 = _cabFaceList(J.全);
+    let 違う並び = 0; for (let i = 0; i < 一度.allFaces.length; i++) { const a = 一度.allFaces[i], b = J.allFaces[i]; if (!b || a.face !== b.face || a.solid !== b.solid) 違う並び++; }
+    const L = cabPickListRef.current; cabPickListRef.current = 元;
+    return { 面: 一度.allFaces.length, 小分け面: J.allFaces.length, 違う並び, 区切り: n + 1, 当: L.当.length, 最長ms: +J.最長ms.toFixed(1),
+      符号同じ: 一度.frontSign === J.frontSign && 一度.solidSign.size === J.solidSign.size };
   };
   // 画面の座標 → 3次元図の座標（viewBox 0 0 CAB_W CAB_H・xMidYMid meet。_drawSolidsGL の sc と同じ）
   const _cabClientToCab = (cx, cy) => {
@@ -18433,9 +18543,10 @@ window.App = function App() {
     const 待つ = () => { _cabOccTimerRef.current = setTimeout(() => {
       if ((typeof window !== 'undefined' && window.__cabMoving) || _cabOccBtnRef.current) { 待つ(); return; }   // 回している・押している間は待つ
       _cabOccTimerRef.current = 0;
-      const 新 = _cabPickListFreshRef.current, 作 = _cabPickListRef2.current;
-      if (新 && 作 && !新()) 作();
-      cabOccStore.set({ v: cabOccStore.get().v + 1 });
+      // 面の列は小分けに作り、できてから名前の層を描き直す（一度に作ると約0.4秒止まる・2026-12-07）
+      const F = _cabPickFnsRef.current;
+      if (F && F.later) F.later(() => cabOccStore.set({ v: cabOccStore.get().v + 1 }));
+      else { const 新 = _cabPickListFreshRef.current, 作 = _cabPickListRef2.current; if (新 && 作 && !新()) 作(); cabOccStore.set({ v: cabOccStore.get().v + 1 }); }
     }, 200); };
     待つ();
   };
@@ -18548,8 +18659,12 @@ window.App = function App() {
     let 待ち = 0, 最後 = null;
     const あとで作る = () => { clearTimeout(待ち); 待ち = setTimeout(() => {
       if (!最後 || 最後.buttons || !_cabAlwaysGPU() || (typeof window !== 'undefined' && window.__cabMoving)) return;
-      _cabPickListRef2.current();
-      _cabSetPick(_cabPickAt(最後.x, 最後.y));
+      // 面の列は小分けに作る（一度に作ると約0.4秒止まり、その間に押した操作が待たされた・2026-12-07）。できた時にまだ止まっていれば探す
+      const 位置 = 最後;
+      _cabPickFnsRef.current.later(() => {
+        if (!最後 || 最後 !== 位置 || 最後.buttons || (typeof window !== 'undefined' && window.__cabMoving)) return;
+        _cabSetPick(_cabPickAt(最後.x, 最後.y));
+      });
     }, 150); };
     // 文書に付ける（3次元図の箱は後から作られることがあり、最初に付けると取りこぼす）。箱の中の操作だけを見る
     const 中 = (t) => { const el = cabRef.current; return !!(el && t && el.contains(t)); };
@@ -22188,7 +22303,14 @@ window.App = function App() {
               //   組（g）に一度だけかければ重なっても1枚の面に見える（3次元図の canvas と同じ考え方）。
               //   旗 window.__GROUND_AREA_GROUP_OPACITY = false で従来（面ごとに 0.55）。
               const _組で = !(typeof window !== 'undefined' && window.__GROUND_AREA_GROUP_OPACITY === false);
-              const _面 = groundAreasShown.map(a => {
+              // 【作った部品を使い回す・2026-12-07 ユーザー報告「（建物 12,707件で）移動開始が若干重い」】
+              //   画面全体を作り直すたび（乗せている建物が変わった・カメラを止めた等）に、道路の帯の形（実測 約5,400本・約0.07秒）を作り直していた。
+              //   面の列・1グリッドの実寸・見た目の旗が同じなら前の部品をそのまま使う（形も見た目も同じ）。旗 window.__PLAN_GROUND_MEMO = false で従来（毎回作る）
+              const _控え鍵 = [_mpp, _組で ? 1 : 0, (typeof window !== 'undefined' && window.__GROUND_AREA_SEAM_STROKE === false) ? 0 : 1,
+                (typeof window !== 'undefined' && window.__GROUND_AREA_HOLES === false) ? 0 : 1].join('|');
+              const _控 = _planGroundElsRef.current;
+              const _使う = !(typeof window !== 'undefined' && window.__PLAN_GROUND_MEMO === false) && _控 && _控.src === groundAreasShown && _控.鍵 === _控え鍵;
+              const _面 = _使う ? _控.els : groundAreasShown.map(a => {
                 if (!a) return null;
                 const _px = (_mpp || 0.1);
                 // 【形（輪）で持つ面＝交差点の角・2026-11-27】
@@ -22213,6 +22335,8 @@ window.App = function App() {
                     ? { stroke: a.color || '#9CA3AF', strokeWidth: 1, vectorEffect: 'non-scaling-stroke', strokeLinejoin: 'round' } : { stroke: 'none' }),
                   style: { pointerEvents: 'none' } });
               });
+              if (!_使う) _planGroundElsRef.current = { src: groundAreasShown, 鍵: _控え鍵, els: _面 };
+              if (typeof window !== 'undefined') { const _m = window.__planGroundMemo || (window.__planGroundMemo = { 使い回し: 0, 作った: 0 }); if (_使う) _m.使い回し++; else _m.作った++; }
               // 範囲の形が四角でないときは、形の外にはみ出した分を描かない（3次元図と同じ判定 _fieldPolyClip）
               const _形 = _fieldPolyClip();
               const _切り = _形 ? { clipPath: 'url(#ground-field-clip)' } : {};
@@ -26582,13 +26706,27 @@ window.App = function App() {
                 const _box = cabRef.current ? cabRef.current.getBoundingClientRect() : null;
                 const _vw = (_box && _box.width > 0) ? _box.width / _csc : CAB_W, _vh = (_box && _box.height > 0) ? _box.height / _csc : CAB_H;
                 const _vx0 = (CAB_W - _vw) / 2 - 80, _vx1 = (CAB_W + _vw) / 2 + 80, _vy0 = (CAB_H - _vh) / 2 - 40, _vy1 = (CAB_H + _vh) / 2 + 60;
+                // 【前ふるい・2026-12-07 ユーザー報告「（建物 12,707件で）移動開始が若干重い」】
+                //   名前の候補を作る仕事が、動かしている間も毎コマ全部の建物（実測 21,065件で1コマ約0.13秒）に走っていた。
+                //   揃える規則では「出せるか」は建物の大きさ×拡大率だけで決まる（向き・位置に依らない）ので、出せない建物（小さい・
+                //   「当てたら出す」のときの当てていない建物）は名前の位置を求めずに数えるだけにする。出す名前・並び・位置は同じ。
+                //   四隅の投影は揃える規則では使わないので求めない。旗 window.__BLD_NAME_PREFILTER = false で従来（全部の建物で位置を求める）
+                const _前 = _uni && !(typeof window !== 'undefined' && (window.__BLD_NAME_PREFILTER === false || window.__CAB_NAME_POS))
+                  && typeof pdcBldNameMinSize === 'function';
+                const _最小 = _前 ? pdcBldNameMinSize(_lm.fs) : 0;
+                let _入った = 0, _前で小 = 0;
+                const _dbg = typeof window !== 'undefined' && window.__CAB_NAME_DEBUG;
                 for (const g of _cabBldNameGeo()) {
+                  const _sz0 = _uni ? Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz : 0;
+                  const _外す = _前 && g.bid !== _hovBldIdNow && g.bid !== selectedBld && (_mode !== 1 || !(_sz0 >= _最小));
                   const z = _bldZPx(g.zTop);
                   const q = proj(g.cx, g.cy, z);
-                  if (typeof window !== 'undefined' && window.__CAB_NAME_DEBUG) (window.__cabNameDbg = window.__cabNameDbg || {})[g.bid] = [Math.round(q.x), Math.round(q.y), Math.round(_vx0), Math.round(_vx1), Math.round(_vy0), Math.round(_vy1)];
+                  if (_dbg) (window.__cabNameDbg = window.__cabNameDbg || {})[g.bid] = [Math.round(q.x), Math.round(q.y), Math.round(_vx0), Math.round(_vx1), Math.round(_vy0), Math.round(_vy1)];
                   if (!(q.x > _vx0 && q.x < _vx1 && q.y > _vy0 && q.y < _vy1)) continue;
+                  _入った++;
+                  if (_外す) { if (_mode === 1) _前で小++; continue; }
                   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-                  for (const [px, py] of [[g.x0, g.y0], [g.x1, g.y0], [g.x1, g.y1], [g.x0, g.y1]]) {
+                  if (!_uni || !_前) for (const [px, py] of [[g.x0, g.y0], [g.x1, g.y0], [g.x1, g.y1], [g.x0, g.y1]]) {
                     const r = proj(px, py, z); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
                   // 大きさ: 揃える規則では建物の実際の大きさ（外枠の長い辺・グリッド）×拡大率（図の座標/グリッド）＝向きで変わらない。
                   //   並べる順は大きい建物から、同じ大きさなら手前から（pdcBldNamePick の order・order2）
@@ -26600,14 +26738,16 @@ window.App = function App() {
                 // 旗 window.__BLD_NAME_OCCLUDE = false で隠れの判定をしない（陽性対照）
                 // 山で隠すとき（設定「山に隠れる物」）は、名前の付け根（屋根の真ん中）が手前の山に隠れた名前も出さない
                 const _山 = _cabHillActive(), _山の付け根 = new Map();
-                if (_山) for (const g of _cabBldNameGeo()) _山の付け根.set(g.bid, g);
-                const _隠れ = (typeof window !== 'undefined' && (window.__cabMoving || window.__BLD_NAME_OCCLUDE === false)) || !_cabOccReady() ? null
+                const _隠れ見ない = (typeof window !== 'undefined' && (window.__cabMoving || window.__BLD_NAME_OCCLUDE === false)) || !_cabOccReady();
+                // 付け根の表は隠れを見るときだけ作る（動かしている間は見ないのに、毎コマ全部の建物で作っていた・2026-12-07・旗は前ふるいと同じ）
+                if (_山 && (!_隠れ見ない || !_前)) for (const g of _cabBldNameGeo()) _山の付け根.set(g.bid, g);
+                const _隠れ = _隠れ見ない ? null
                   : (it) => { const b = _cabFrontBldAt(it.q.x, it.q.y); if (b != null && b !== it.id) return true;
                       if (_山) { const g = _山の付け根.get(it.id); if (g && _cabHillHidesPt(g.cx, g.cy, _bldZPx(g.zTop))) return true; }
                       return false; };
                 const _st = {};
-                const _出 = pdcBldNamePick(_候, { mode: _mode, hoverId: _hovBldIdNow, selectedId: selectedBld, fontPx: _lm.fs, padPx: 3 / _csc, hidden: _隠れ, stats: _st });
-                if (typeof window !== 'undefined') window.__cabBldNameStats = Object.assign(_st, { 画面に入った: _候.length, 例: _候.slice(0, 3).map(it => ({ id: it.id, size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1) })) });
+                const _出 = pdcBldNamePick(_候, { mode: _mode, hoverId: _hovBldIdNow, selectedId: selectedBld, fontPx: _lm.fs, padPx: 3 / _csc, hidden: _隠れ, stats: _st, prefilteredSmall: _前で小 });
+                if (typeof window !== 'undefined') window.__cabBldNameStats = Object.assign(_st, { 画面に入った: _前 ? _入った : _候.length, 前ふるい: _前 ? _前で小 : null, 例: _候.slice(0, 3).map(it => ({ id: it.id, size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1) })) });
                 // 検査用（旗 __CAB_NAME_POS のときだけ）: 候補ごとの置き場・大きさ・文字の幅（図の座標）
                 if (typeof window !== 'undefined' && window.__CAB_NAME_POS) window.__cabNameCand = _候.map(it => ({ id: it.id, label: it.label, x: +it.q.x.toFixed(1), y: +it.q.y.toFixed(1),
                   size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1), ref: +pdcLabelWidth(PDC_LABEL.NAME_REF, _lm.fs).toFixed(1), real: it.real, order: +(+it.order).toFixed(1) }));

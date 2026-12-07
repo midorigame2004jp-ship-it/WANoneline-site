@@ -1,4 +1,4 @@
-736735-pbdh1n
+737296-1y7b1aj
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;const INIT_BUILDINGS=[];// ===== src/snapGate.js =====
 // ================================================================
 // 吸い付きの一時解除ゲート（唯一の実装）
@@ -1701,8 +1701,11 @@ function pdcLabelWidth(text,fs){return Array.from(String(text||'')).reduce((w,ch
 //   → 出すかは「建物の実際の大きさ×今の拡大率」（size。呼ぶ側が向きによらない値で渡す）が基準の幅（PDC_LABEL.NAME_REF の幅）以上か、の1つ。
 //     同じ大きさの建物は名前に依らず同じ判定になり、違いが出るのは「重なり」「隠れ」のときだけ。並べる順は大きい建物から（同じなら order2）。
 //   旗 window.__BLD_NAME_UNIFORM = false で従来（名前ごとの文字の幅・order だけ）
-function pdcBldNameUniformOn(){return!(typeof window!=='undefined'&&window.__BLD_NAME_UNIFORM===false);}function pdcBldNamePick(items,o){o=o||{};const fs=o.fontPx||PDC_LABEL.SIZE_CSS,pad=o.padPx==null?3:o.padPx,max=o.max||400;const 揃=o.uniform==null?pdcBldNameUniformOn():!!o.uniform;const 基準=pdcLabelWidth(o.refLabel||PDC_LABEL.NAME_REF,fs);const 置いた=[],出=[];const 箱=it=>{const w=pdcLabelWidth(it.label,fs);return{x0:it.x-w/2-pad,x1:it.x+w/2+pad,y0:it.y-fs*0.6-pad,y1:it.y+fs*0.6+pad,w};};const 重なる=b=>{for(const a of 置いた)if(!(b.x1<a.x0||b.x0>a.x1||b.y1<a.y0||b.y0>a.y1))return true;return false;};const pin=[],候=[];for(const it of items||[]){if(!it||!it.label||!Number.isFinite(it.x)||!Number.isFinite(it.y))continue;const p=o.selectedId!=null&&it.id===o.selectedId||o.hoverId!=null&&it.id===o.hoverId;if(p)pin.push(it);else if(o.mode===1)候.push(it);}for(const it of pin){置いた.push(箱(it));出.push(Object.assign({},it,{pinned:true}));}候.sort((a,b)=>a.order-b.order||(揃?(a.order2||0)-(b.order2||0):0));const st=o.stats||null;// 観測（どの理由で出さなかったか）
-if(st){st.候補=候.length;st.小さい=0;st.重なり=0;st.隠れ=0;st.理由={};}for(const it of 候){if(出.length>=max)break;const b=箱(it);if(!(it.size>=(揃?基準:b.w))){if(st){st.小さい++;st.理由[it.id]='小さい';}continue;}// 建物が基準の幅ほどに写るまで寄っていない
+function pdcBldNameUniformOn(){return!(typeof window!=='undefined'&&window.__BLD_NAME_UNIFORM===false);}// 「寄ったら出す」の基準の幅（size がこれ以上の建物だけが候補）。pdcBldNamePick と、候補を作る側の前ふるい（2026-12-07）が同じこれを使う
+function pdcBldNameMinSize(fontPx,refLabel){return pdcLabelWidth(refLabel||PDC_LABEL.NAME_REF,fontPx||PDC_LABEL.SIZE_CSS);}function pdcBldNamePick(items,o){o=o||{};const fs=o.fontPx||PDC_LABEL.SIZE_CSS,pad=o.padPx==null?3:o.padPx,max=o.max||400;const 揃=o.uniform==null?pdcBldNameUniformOn():!!o.uniform;const 基準=pdcBldNameMinSize(fs,o.refLabel);const 置いた=[],出=[];const 箱=it=>{const w=pdcLabelWidth(it.label,fs);return{x0:it.x-w/2-pad,x1:it.x+w/2+pad,y0:it.y-fs*0.6-pad,y1:it.y+fs*0.6+pad,w};};const 重なる=b=>{for(const a of 置いた)if(!(b.x1<a.x0||b.x0>a.x1||b.y1<a.y0||b.y0>a.y1))return true;return false;};const pin=[],候=[],小=[];for(const it of items||[]){if(!it||!it.label||!Number.isFinite(it.x)||!Number.isFinite(it.y))continue;const p=o.selectedId!=null&&it.id===o.selectedId||o.hoverId!=null&&it.id===o.hoverId;// 揃える規則では「小さい」は並べる前に分かる（並べる数を減らす・2026-12-07。出す物・並び・理由は同じ）
+if(p)pin.push(it);else if(o.mode===1){if(揃&&!(it.size>=基準))小.push(it);else 候.push(it);}}for(const it of pin){置いた.push(箱(it));出.push(Object.assign({},it,{pinned:true}));}候.sort((a,b)=>a.order-b.order||(揃?(a.order2||0)-(b.order2||0):0));const st=o.stats||null;// 観測（どの理由で出さなかったか）
+if(st){st.候補=候.length+小.length+(o.prefilteredSmall||0);st.小さい=小.length+(o.prefilteredSmall||0);st.重なり=0;st.隠れ=0;st.理由={};for(const it of 小)st.理由[it.id]='小さい';}for(const it of 候){if(出.length>=max)break;if(揃&&!(it.size>=基準)){if(st){st.小さい++;st.理由[it.id]='小さい';}continue;}// 先に見る（箱は文字の幅を数えるので重い・結果は同じ）
+const b=箱(it);if(!(it.size>=(揃?基準:b.w))){if(st){st.小さい++;st.理由[it.id]='小さい';}continue;}// 建物が基準の幅ほどに写るまで寄っていない
 if(重なる(b)){if(st){st.重なり++;st.理由[it.id]='重なり';}continue;}// 先に置いた名前と重なる
 if(o.hidden&&o.hidden(it)){if(st){st.隠れ++;st.理由[it.id]='隠れ';}continue;}// 手前の建物に隠れている（重い判定なので最後）
 置いた.push(b);出.push(Object.assign({},it,{pinned:false}));}return 出;}// pt: view.proj で得たアイコン中心の2D点。opts: { alpha, isSel }
