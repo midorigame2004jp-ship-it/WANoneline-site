@@ -64,7 +64,8 @@ function FusionBrowser({ c }) {
                 onClick={(e) => { e.stopPropagation(); it.目(); }}
                 style={{ border: 'none', background: 'transparent', padding: 1, cursor: 'pointer', display: 'inline-flex' }}>
                 <FusionBrowserEye 見える={it.見える} /></button>
-              <span onClick={it.押す ? ((e) => { e.stopPropagation(); it.押す(); }) : undefined}
+              <span data-browser-name={it.鍵} data-pickable={it.押す ? '1' : '0'}
+                onClick={it.押す ? ((e) => { e.stopPropagation(); it.押す(); }) : undefined}
                 style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                   cursor: it.押す ? 'pointer' : 'default', color: it.見える ? '#1E293B' : '#94A3B8' }}>{it.名}</span>
               {it.消す && (<button data-browser-del={it.鍵} title="消す（Ctrl+Z で戻せます）"

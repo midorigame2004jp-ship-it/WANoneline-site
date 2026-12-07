@@ -18,19 +18,23 @@
 //   cmd は語彙表 BC_WORDS.コマンド の鍵（窓の見出しの名前）
 const FUSION_DIALOGS = {
   twist:   { cmd: 'solid.extrude', 絵: 'extrude',
-             欄: ['profile', 'start', 'direction', 'extent', 'distance', 'taper', 'twist', 'operation'] },
+             欄: ['profile', 'profW', 'profH', 'profCap', 'profT', 'baseZ', 'start', 'direction', 'extent', 'distance', 'taper', 'twist', 'operation'] },
   revolve: { cmd: 'solid.revolve', 絵: 'revolve',
-             欄: ['profile', 'axis', 'type', 'angle', 'turnDir', 'operation'] },
+             欄: ['profile', 'profW', 'profH', 'profCap', 'profT', 'baseZ', 'axis', 'type', 'angle', 'turnDir', 'operation'] },
+  // 断面の型の寸法（profW・profH・profCap・profT）は断面の型を選んだときだけ出る（欄の 隠す）。段U-5 で古い行から移した
   path:    { cmd: 'solid.sweep', 絵: 'sweep',
-             欄: ['profile', 'path', 'orient', 'roll', 'anchor', 'bulge', 'nextZ', 'operation'] },
+             欄: ['profile', 'profW', 'profH', 'profCap', 'profT', 'path', 'orient', 'roll', 'anchor', 'bulge', 'nextZ', 'pathZ', 'operation'] },
   helix:   { cmd: 'solid.coil', 絵: 'coil',
-             欄: ['profile', 'axis', 'turn', 'rise', 'taper', 'operation'] },
+             欄: ['profile', 'profW', 'profH', 'profCap', 'profT', 'baseZ', 'axis', 'turn', 'rise', 'taper', 'operation'] },
   // プレス/プル（形の面をクリックすると出る・2026-12-02）。面は1つだけ（いまの矢印と同じ）
   pushpull: { cmd: 'mod.presspull', 絵: 'presspull',
              欄: ['faces', 'offset'] },
   // オフセット平面（〔構築 ▾ オフセット平面〕・段U-4・2026-12-03）。元の平面か面を図でクリックし、距離を決める
   offsetPlane: { cmd: 'plane.offset', 絵: 'offplane',
              欄: ['plane', 'planeDist'] },
+  // 輪郭のオフセット（スケッチのタブ〔修正 ▾ オフセット〕・段1-c・2026-12-07）。閉じた輪郭を外か内へ同じ距離だけずらす
+  sketchOffset: { cmd: 'sk.offset', 絵: 'offset',
+             欄: ['outline', 'offsetDist'] },
 };
 if (typeof window !== 'undefined') window.__FUSION_DIALOGS = FUSION_DIALOGS;   // 検査用（製品は読まない）
 
@@ -82,9 +86,24 @@ function FusionCommandDialog({ c }) {
   const 行 = (k) => {
     const f = c.欄 && c.欄[k];
     if (!f || f.隠す) return null;
-    const 見出し = (<span style={{ flex: '0 0 92px', color: '#475569', fontSize: 11 }}>{fusionFieldName(k)}</span>);
+    // 見出しは語彙表の名前。断面の型によって意味が変わる欄（幅⇔直径など）は欄の 名 で上書きする
+    const 見出し = (<span style={{ flex: '0 0 92px', color: '#475569', fontSize: 11 }}>{f.名 || fusionFieldName(k)}</span>);
     let 中身 = null;
-    if (f.種 === '数') {
+    if (f.種 === '数の列') {
+      // 打った点の高さ（通りの点ごとに1つ）。点が無いときは案内の文だけ（段U-5 で古い行から移した）
+      const 列 = f.値 || [];
+      中身 = (<span style={{ display: 'inline-flex', flexWrap: 'wrap', alignItems: 'center', gap: 3, flex: 1, minWidth: 0 }}>
+        {列.length === 0 && <span data-fusion-field={k} style={{ fontSize: 11, color: '#94A3B8' }}>{f.空 || ''}</span>}
+        {列.map((v, i) => (<span key={i} style={{ display: 'inline-flex', alignItems: 'center', gap: 1 }}>
+          <span style={{ fontSize: 10, color: '#94A3B8' }}>{i + 1}</span>
+          {React.createElement(数の欄, { type: 'number', 'data-fusion-field': k, 'data-fusion-index': i, value: v,
+            step: f.刻み, min: f.最小, max: f.最大, title: f.説明 || '',
+            onChange: (e) => f.打つ(i, e.target.value), onKeyDown: 欄のキー,
+            style: { width: 46, fontSize: 11, padding: '1px 3px', border: '1px solid #CBD5E1', borderRadius: 3 } })}
+        </span>))}
+        {列.length > 0 && <span style={{ fontSize: 11, color: '#64748B' }}>{f.単位 || ''}</span>}
+      </span>);
+    } else if (f.種 === '数') {
       中身 = (<span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flex: 1 }}>
         {React.createElement(数の欄, { type: 'number', 'data-fusion-field': k, value: f.値,
           step: f.刻み, min: f.最小, max: f.最大, title: f.説明 || '',

@@ -1,4 +1,4 @@
-730548-1dpgcev
+736735-pbdh1n
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;const INIT_BUILDINGS=[];// ===== src/snapGate.js =====
 // ================================================================
 // 吸い付きの一時解除ゲート（唯一の実装）
@@ -383,7 +383,26 @@ if(Math.abs(th)*180/Math.PI>BC_SKETCH_ARC_MAX_DEG)return null;return Math.tan(th
 function sketchBulgeTangent(t,P,Q){if(!t||!P||!Q)return null;const dx=Q.x-P.x,dy=Q.y-P.y;if(!(Math.hypot(dx,dy)>1e-9))return null;const 外=t.x*dy-t.y*dx,内=t.x*dx+t.y*dy;if(Math.abs(外)<1e-12*Math.hypot(dx,dy)&&内>0)return 0;// まっすぐ前＝直線
 const th=2*Math.atan2(外,内);if(Math.abs(th)*180/Math.PI>BC_SKETCH_ARC_MAX_DEG)return null;return Math.tan(th/4);}// P→Q（膨らみ b）の区間の終点での進む向き（単位ベクトル）
 function sketchEndTangent(P,Q,b){if(!P||!Q)return null;const dx=Q.x-P.x,dy=Q.y-P.y,c=Math.hypot(dx,dy);if(!(c>1e-9))return null;const h=Number.isFinite(b)&&Math.abs(b)>=1e-9?2*Math.atan(b):0;// 中心角の半分
-const cs=Math.cos(h),sn=Math.sin(h);return{x:(dx*cs-dy*sn)/c,y:(dx*sn+dy*cs)/c};}// 断面の点列（グリッド）。x の芯 0・y の一番下 0
+const cs=Math.cos(h),sn=Math.sin(h);return{x:(dx*cs-dy*sn)/c,y:(dx*sn+dy*cs)/c};}// ════ 輪郭のオフセット（段1-c・2026-12-07）════
+//   閉じた輪郭（頂点ごとの膨らみ b つき）を、同じ距離 d だけ外（d>0）か内（d<0）へ平行にずらした輪郭を返す。
+//   円弧は**円弧のまま**ずらす（同じ中心で半径だけ変える＝中心角が同じなので膨らみも同じ。展開して折れ線にしない）。
+//   直線の角は、ずらした2本の直線の交点（角はとがったまま＝Fusion の角の形と同じ）。
+//   円弧が絡む角は、つながりが滑らか（接線が同じ）ならずらした点どうしがそのまま一致する。滑らかでなければ
+//   ずらした線（直線か円）どうしの交点のうち、元の角に近い方。交点が無ければ作らない。
+//   作らない（null と理由）：点が3つ未満・面にならない・円弧の半径が0以下になる・辺が裏返る（内へずらしすぎ）・
+//   ずらした輪郭が自分と交わる（L字・凹形の内側の角で線どうしが交わる）。呼ぶ側は輪郭を置き換えない（fail-closed）。
+//   点は作業平面の上の座標（グリッド）、d もグリッド。戻り値 { 点ら: [{x,y,b?}], 理由: null } か { 点ら: null, 理由 }
+function sketchOffset(pts,d){const src=(pts||[]).filter(p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y));const n=src.length;if(n<2)return{点ら:null,理由:'閉じた輪郭がありません'};if(!Number.isFinite(d)||Math.abs(d)<1e-9)return{点ら:src.map(p=>Object.assign({x:p.x,y:p.y},Number.isFinite(p.b)&&p.b?{b:p.b}:{})),理由:null};const 展=sketchExpand(src,{closed:true});if(展.length<3)return{点ら:null,理由:'面になっていません'};let A=0;for(let i=0;i<展.length;i++){const p=展[i],q=展[(i+1)%展.length];A+=p.x*q.y-q.x*p.y;}if(!(Math.abs(A)>1e-9))return{点ら:null,理由:'面になっていません'};const 向=A>0?1:-1;// 反時計回り（面の座標）なら +1。外向きの法線は進む向きの右（向=+1 のとき）
+// 区間ごとにずらした形を作る：直線 { 種:'線', a, b, t（単位の向き） }／円弧 { 種:'弧', cx, cy, r, 膨 }
+const 区=[];for(let i=0;i<n;i++){const P=src[i],Q=src[(i+1)%n];const dx=Q.x-P.x,dy=Q.y-P.y,L=Math.hypot(dx,dy);if(!(L>1e-9))return{点ら:null,理由:'同じ所に点が重なっています'};const a=_sketchArc(P,Q,P.b);if(a){// 反時計回りの輪郭で b>0 の円弧は中心が内側（外へふくらむ）＝外へずらすと半径が増える
+const s=向*(P.b>0?1:-1);const r2=a.r+s*d;if(!(r2>1e-6))return{点ら:null,理由:'円弧の半径より大きく内へずらすことはできません'};const k=r2/a.r;区.push({種:'弧',cx:a.cx,cy:a.cy,r:r2,膨:P.b,s:{x:a.cx+(P.x-a.cx)*k,y:a.cy+(P.y-a.cy)*k},e:{x:a.cx+(Q.x-a.cx)*k,y:a.cy+(Q.y-a.cy)*k}});}else{const tx=dx/L,ty=dy/L,nx=向*ty,ny=-向*tx;区.push({種:'線',t:{x:tx,y:ty},s:{x:P.x+nx*d,y:P.y+ny*d},e:{x:Q.x+nx*d,y:Q.y+ny*d}});}}// 角（i 番目の頂点＝区[i-1] の終わりと 区[i] の始まり）の新しい位置
+const 線と線=(A1,B1)=>{const den=A1.t.x*B1.t.y-A1.t.y*B1.t.x;if(Math.abs(den)<1e-12)return null;const wx=B1.s.x-A1.s.x,wy=B1.s.y-A1.s.y;const u=(wx*B1.t.y-wy*B1.t.x)/den;return{x:A1.s.x+A1.t.x*u,y:A1.s.y+A1.t.y*u};};const 線と円=(Ln,C)=>{const fx=Ln.s.x-C.cx,fy=Ln.s.y-C.cy;const bb=fx*Ln.t.x+fy*Ln.t.y,cc=fx*fx+fy*fy-C.r*C.r,D=bb*bb-cc;if(D<-1e-9)return[];const r=Math.sqrt(Math.max(0,D));return[-bb-r,-bb+r].map(u=>({x:Ln.s.x+Ln.t.x*u,y:Ln.s.y+Ln.t.y*u}));};const 円と円=(C1,C2)=>{const dx=C2.cx-C1.cx,dy=C2.cy-C1.cy,dd=Math.hypot(dx,dy);if(!(dd>1e-12)||dd>C1.r+C2.r+1e-9||dd<Math.abs(C1.r-C2.r)-1e-9)return[];const a=(C1.r*C1.r-C2.r*C2.r+dd*dd)/(2*dd),h=Math.sqrt(Math.max(0,C1.r*C1.r-a*a));const mx=C1.cx+dx*a/dd,my=C1.cy+dy*a/dd;return[{x:mx+dy*h/dd,y:my-dx*h/dd},{x:mx-dy*h/dd,y:my+dx*h/dd}];};const 新角=[];for(let i=0;i<n;i++){const 前=区[(i-1+n)%n],今=区[i];const E=前.e,S=今.s,目={x:(E.x+S.x)/2,y:(E.y+S.y)/2};if(Math.hypot(E.x-S.x,E.y-S.y)<1e-6*Math.max(1,Math.abs(d))){新角.push(目);continue;}// 滑らかなつながり
+let 候補=[];if(前.種==='線'&&今.種==='線'){const q=線と線(前,今);候補=q?[q]:[目];}else if(前.種==='線')候補=線と円(前,今);else if(今.種==='線')候補=線と円(今,前);else 候補=円と円(前,今);if(!候補.length)return{点ら:null,理由:'円弧とのつながりの所で、ずらした線どうしが交わりません'};候補.sort((p,q)=>Math.hypot(p.x-目.x,p.y-目.y)-Math.hypot(q.x-目.x,q.y-目.y));新角.push(候補[0]);}// 新しい輪郭：頂点＝新角。円弧は端が動いた分だけ中心角を測り直す（同じ回り・同じ中心）
+const 出=[];for(let i=0;i<n;i++){const 今=区[i],P=新角[i],Q=新角[(i+1)%n];const 元P=src[i],元Q=src[(i+1)%n];// 辺が裏返っていないか（内へずらしすぎると向きが逆になる）
+const 元dx=元Q.x-元P.x,元dy=元Q.y-元P.y,新dx=Q.x-P.x,新dy=Q.y-P.y;if(今.種==='線'){if(元dx*新dx+元dy*新dy<=1e-9)return{点ら:null,理由:'ずらしすぎて辺が裏返ります（細い所・凹んだ所が潰れるため。距離を小さくしてください）'};出.push({x:P.x,y:P.y});}else{const a0=Math.atan2(P.y-今.cy,P.x-今.cx),a1=Math.atan2(Q.y-今.cy,Q.x-今.cx);const T=2*Math.PI;let th=((a1-a0)%T+T)%T;// 反時計回りの角
+if(今.膨<0)th=th-T;// 元が時計回りなら時計回りの角
+const 元th=4*Math.atan(今.膨);if(Math.abs(th)<1e-9||Math.sign(th)!==Math.sign(元th)||Math.abs(th)*180/Math.PI>BC_SKETCH_ARC_MAX_DEG)return{点ら:null,理由:'ずらすと円弧が裏返ります（距離を小さくしてください）'};出.push({x:P.x,y:P.y,b:Math.tan(th/4)});}}// ずらした輪郭が自分と交わらないか（展開した折れ線で、隣り合わない辺どうしの交差を見る）
+const 新展=sketchExpand(出,{closed:true});let A2=0;for(let i=0;i<新展.length;i++){const p=新展[i],q=新展[(i+1)%新展.length];A2+=p.x*q.y-q.x*p.y;}if(Math.sign(A2)!==向||!(Math.abs(A2)>1e-9))return{点ら:null,理由:'内へずらしすぎて面が無くなります'};const m=新展.length;const 交わる=(p1,p2,p3,p4)=>{const d1=(p4.x-p3.x)*(p1.y-p3.y)-(p4.y-p3.y)*(p1.x-p3.x);const d2=(p4.x-p3.x)*(p2.y-p3.y)-(p4.y-p3.y)*(p2.x-p3.x);const d3=(p2.x-p1.x)*(p3.y-p1.y)-(p2.y-p1.y)*(p3.x-p1.x);const d4=(p2.x-p1.x)*(p4.y-p1.y)-(p2.y-p1.y)*(p4.x-p1.x);return d1*d2<-1e-12&&d3*d4<-1e-12;};for(let i=0;i<m;i++)for(let j=i+2;j<m;j++){if(i===0&&j===m-1)continue;if(交わる(新展[i],新展[(i+1)%m],新展[j],新展[(j+1)%m]))return{点ら:null,理由:'ずらすと線どうしが交わります（凹んだ所で重なるため作れません）'};}return{点ら:出,理由:null};}// 断面の点列（グリッド）。x の芯 0・y の一番下 0
 function profilePoints(pf){// 【任意の輪郭（スケッチ）・2026-10-06 ユーザー裁定】
 //   『平面作図 → もう1軸について引き抜き』が3DCADの主手順。平面に描いた点列を
 //   **そのまま断面として**渡す入口。表（BC_PROFILES）に行は足さない＝形の種類ではなく、

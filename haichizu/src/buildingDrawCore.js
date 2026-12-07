@@ -100,6 +100,10 @@ const BC_WORDS = {
     turnDir: '回る向き', path: '経路', orient: '向き', roll: '断面の向き', anchor: '通りに合わせる',
     bulge: '曲がり', nextZ: '次の点の高さ', turn: '回る角度', rise: '上がり',
     faces: '面', offset: '距離', plane: '平面', planeDist: '距離',
+    // 断面の型の寸法・打った点の高さ（段U-5 で古い行から移した）。見出しは型によって欄の 名 で上書きする
+    profW: '幅', profH: '高さ', profCap: '鏡板', profT: '板厚', pathZ: '打った点の高さ',
+    // 輪郭のオフセット（段1-c）
+    outline: '輪郭', offsetDist: '距離', baseZ: '下端の高さ',
     ok: 'OK', cancel: 'キャンセル',
   },
   // 設定窓の選択肢の名前（〔操作〕〔方向〕〔範囲〕〔種類〕〔向き〕〔回る向き〕）

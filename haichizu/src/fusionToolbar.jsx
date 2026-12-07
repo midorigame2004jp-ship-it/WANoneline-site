@@ -222,8 +222,11 @@ const FUSION_COMMANDS = [
       id: 'sk.profile.' + k, 名: 名, 選ばれている: c.描き方 === 'sweep' && c.断面 === k,
       押す: () => c.断面の型を選ぶ(k) })) },
   // ── スケッチ／修正 ──
-  { id: 'sk.offset', タブ: 'sketch', パネル: '修正', 表: true, 絵: 'offset', キー: 'O', 段: '段1-c',
-    説明: '輪郭を平行にずらします。犬走り・庇' },
+  // 【段1-c・2026-12-07】閉じた輪郭を外か内へ同じ距離だけずらす（設定窓で距離を決め、点線で下見して OK で置き換える）
+  { id: 'sk.offset', タブ: 'sketch', パネル: '修正', 表: true, 絵: 'offset', キー: 'O',
+    説明: '輪郭を平行にずらします（プラスで外・マイナスで内）。犬走り・庇・壁の内側の線',
+    使えるか: (c) => (c.輪郭オフセットが押せるか ? c.輪郭オフセットが押せるか() : { 可: false, 理由: '' }),
+    押す: (c) => { if (c.輪郭オフセットを始める) c.輪郭オフセットを始める(); } },
   { id: 'sk.trim', タブ: 'sketch', パネル: '修正', 表: true, 絵: 'trim', キー: 'T', 段: '段1-d',
     説明: 'はみ出た線を切ります' },
   { id: 'sk.extend', タブ: 'sketch', パネル: '修正', 表: true, 絵: 'extend', 段: '段1-d',
@@ -432,7 +435,9 @@ function FusionToolbar({ c }) {
       {/* 案内の1行（押したときの案内は4秒で消える／平面を選んでいる間はその案内・段U-2）。
           ツールバーの中に置く（下に重ねると古い行のボタンを隠す） */}
       <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minWidth: 0, padding: '0 8px' }}>
-        {(flash || c.平面を選んでいる) && (<div data-fusion-flash={flash ? 'msg' : 'plane'}
+        {/* 【段U-5・2026-12-07】平面を選んでいる間の案内は図の左下の1行（App の 案内の1行）が出すので、ここは押したときの知らせだけ。
+            左下の案内を出さない設定（c.左下に案内 が false）のときは従来どおりここに出す */}
+        {(flash || (c.平面を選んでいる && !c.左下に案内)) && (<div data-fusion-flash={flash ? 'msg' : 'plane'}
           style={{ background: '#1E293B', color: '#F8FAFC', fontSize: 12, padding: '5px 10px', borderRadius: 4,
             maxWidth: 520, lineHeight: 1.4 }}>
           {flash || 'スケッチを描く平面をクリックしてください（黄色の3平面か、形の平らな面）・Esc でやめる'}</div>)}

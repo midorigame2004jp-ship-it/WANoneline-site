@@ -3714,7 +3714,9 @@ window.App = function App() {
   //   （描いた輪郭を渡す先が無く、押せなくして理由を出していた）。
   //   回すが軸を revolveAxis に分けて持っているのと同じ形にする。
   const [sweepWay, setSweepWay] = useState([]);   // 通り（作業平面の中の点列。点ごとに z）
-  const [sweepBaseM, setSweepBaseM] = useState(4);  // 下端の高さ[m]
+  // 下端の高さ[m]。【初期値は 0・2026-12-07】旧は 4。〔スケッチを作成〕を通らない流れ（平面図の 🏗）では 0 に戻らず、
+  //   平面図には〔下端〕の欄も無いので、形が 4m に浮いた（検査 A の報告）。旗 window.__SWEEP_BASE_INIT_ZERO = false で従来
+  const [sweepBaseM, setSweepBaseM] = useState(() => (typeof window !== 'undefined' && window.__SWEEP_BASE_INIT_ZERO === false) ? 4 : 0);
   const [sweepUpright, setSweepUpright] = useState(true); // 断面を経路に立てるか
   // 【断面の置き方・2026-10-26 ユーザー要望】
   //   「その向きとか決められるようにしないとダメじゃないの？」
@@ -4046,6 +4048,8 @@ window.App = function App() {
   //   【refではなく依存配列で配る】毎回の値を読みたいので、この3つが変わるたび張り替える
   useEffect(() => { if (typeof window === 'undefined') return;
     window.__sketchForCheck = () => ({ 面: bldDrawView, 確定: sketchDone,
+      // 図の1単位が何メートルか（図の範囲から決まる。検査が長さを図の単位へ直すのに使う）
+      mpp: (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1,
       操作: sweepMode || null,
       閉じ閾px: 閉じるPX,
       軸: (revolveAxis && revolveAxis.a) ? {
@@ -4071,9 +4075,17 @@ window.App = function App() {
       マウス: polyMousePos ? { x: +polyMousePos.x.toFixed(3), y: +polyMousePos.y.toFixed(3) } : null,
       控え: (typeof 有効な控え === 'function' && 有効な控え())
         ? { x: +有効な控え().終点.x.toFixed(3), y: +有効な控え().終点.y.toFixed(3), 閉じる: !!有効な控え().閉じる } : null,
-      道具: (typeof 実効の道具 === 'function') ? 実効の道具() : 'line' }); },
+      道具: (typeof 実効の道具 === 'function') ? 実効の道具() : 'line',
+      // 【段U-5・2026-12-07】3次元図の古い行の数値欄を外したので、記録の値（メートル・度）を検査から直接読む。
+      //   作図中＝作図の状態か（3次元図の古い行が出ているか、で見ていた代わり）
+      作図中: !!bldEditMode, 描き方: bldDrawMode,
+      値: { 高さ: sweepRiseM, 回す角: sweepRevDeg, ひねり: sweepTwistDeg, 先細り: sweepR1, 回る角: sweepTurnDeg,
+            曲がり: sweepBulgeM, 次の高さ: sweepNextZ, 下端: sweepBaseM, 幅: sweepWM, 高: sweepHM, 厚: sweepTM,
+            断面の向き: sweepRollDeg, 合わせ: sweepAnchor, 回る向き: revolveDir } }); },
     [bldDrawView, 作業平面, sketchDone, polyPoints, sweepMode, revolveAxis, sweepWay, sweepProfile, sweepBaseM, sketchSolids,
-     輪郭の点列, 輪郭は面か, sketchSegTool, arc3Pending, bldDrawMode, polyMousePos]);
+     輪郭の点列, 輪郭は面か, sketchSegTool, arc3Pending, bldDrawMode, polyMousePos,
+     bldEditMode, sweepRiseM, sweepRevDeg, sweepTwistDeg, sweepR1, sweepTurnDeg, sweepBulgeM, sweepNextZ, sweepWM, sweepHM, sweepTM,
+     sweepRollDeg, sweepAnchor, revolveDir]);
 
   // 【下見（プレビュー）・2026-10-06 ユーザー報告】
   //   「矢印が伸びる一方で面は何も変わらないが。」
@@ -4120,6 +4132,7 @@ window.App = function App() {
     if (作った物も消す && 旧) setBuildings(prev => prev.filter(x => x.id !== 旧));
     _作った物Ref.current = null; _作った印Ref.current = '';
     setPolyPoints([]); setPolyMousePos(null); setSketchDone(false); setSketchNum(null); setArc3Pending(null);
+    set輪郭オフセット(null);   // 輪郭を捨てたらオフセットの窓も閉じる（古い輪郭で置き換えないように・段1-c）
     // 【動詞を捨てるのは面を描く流れのときだけ・2026-10-24 advisor 指摘】
     //   〔✏ 輪郭を描く〕は「面を作ってから動詞を選ぶ」ので、面を捨てたら動詞も捨てる。
     //   決まった断面（矩形・円・タンク…）は逆で「動詞を先に選んでから図を押す」。
@@ -4233,7 +4246,14 @@ window.App = function App() {
     const 窓は受ける = !窓 || !_クリックは一本か() || この窓でクリックを受けるか(窓);
     const 通続 = (印 && 先 === '通り' && 新 && 窓は受ける) ? 通ら.concat([印]) : 通ら;
     const 数 = (v) => (+v).toFixed(1);
+    // 【段1-c】輪郭のオフセットの下見（設定窓が開いている間だけ・紫の点線）
+    const 下見オフ = (() => { if (!輪郭オフセット) return null; const r = 輪郭オフセットの結果();
+      if (!r || !r.点ら || typeof sketchExpand !== 'function') return null;
+      const e = sketchExpand(r.点ら, { closed: true }).map(写像); return e.length >= 3 ? e.concat([e[0]]) : null; })();
     return (<g data-sketch-draft={先 || 'none'}>
+      {下見オフ && <polyline data-sketch-offset-preview={下見オフ.length - 1}
+        points={下見オフ.map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
+        fill="none" stroke="#7C3AED" strokeWidth={2 * u} strokeDasharray={(5 * u) + ',' + (3 * u)} />}
       {輪続.length >= 2 && <polyline
         data-sketch-rubber={(印 && 先 === '輪郭') ? '輪郭' : ''}
         points={輪続.map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
@@ -4431,6 +4451,8 @@ window.App = function App() {
   // 置く＝「置く」のときに呼ぶ窓の処理（平面図だけが渡す）。返り値は何をしたか（検査・呼ぶ側の後始末用）
   const 作図のクリック = (sp, 閉じるか, 窓, 置く) => {
     if (!(bldEditMode && bldDrawMode === 'sweep')) return null;
+    // 【オフセットの窓が開いている間は描かない・段1-c】描くと元の輪郭が変わり、OK で古い輪郭のずらしに戻ってしまう
+    if (輪郭オフセットの窓を出すか()) { _作図の案内('オフセットの設定窓を閉じてから描いてください（OK か キャンセル）'); return '受けない'; }
     const 先 = 次のクリックの行き先(); if (!先) return null;
     if (!この窓でクリックを受けるか(窓)) {
       if (窓 === 'cab' && 先 === '置く') return null;   // 従来どおり後ろの処理へ譲る
@@ -4771,7 +4793,7 @@ window.App = function App() {
         if (typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target)) return;
         e.preventDefault(); プレスプルを終える('ok'); return;
       }
-      if (!立体にできるか()) return;
+      if (!立体にできるか() && !_断面の型を置く中()) return;
       if (typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target)) return;
       e.preventDefault();
       // 設定窓が開いていれば OK と同じ（段U-3）。開いていなければ従来の〔✓ 終える〕
@@ -4825,7 +4847,19 @@ window.App = function App() {
   //   【陽性対照】window.__FUSION_DIALOG = false で出さない（古い行の〔✓ 終える〕だけ＝従来）
   const 設定窓を出すか = () => !(typeof window !== 'undefined'
       && (window.__FUSION_DIALOG === false || window.__FUSION_TOOLBAR === false))
-    && bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw' && sketchDone && !!sweepMode;
+    && bldEditMode && bldDrawMode === 'sweep' && !!sweepMode
+    // 【断面の型でも窓を出す・段U-5・2026-12-07】決まった断面（配管・H形鋼…）は〔スイープ〕で通りに沿わせて作る。
+    //   古い行（寸法の欄・〔✓ 終える〕）を外したので、寸法・通りの点の高さ・OK はこの窓が受け持つ。
+    //   旗 window.__DIALOG_FOR_PROFILE_TYPE = false で従来（図に描いた輪郭のときだけ）
+    && (sweepProfile === 'draw' ? sketchDone
+      : sweepMode === 'path' ? !(typeof window !== 'undefined' && window.__DIALOG_FOR_PROFILE_TYPE === false)
+      // 【断面の型を1クリックで置くときも窓を出す・2026-12-07】押し出し・回転・らせんの数値（高さ・ひねり・先細り・
+      //   回す角・回る角・上がり）と、置く高さ（下端）を打つ所が古い行ごと消えていた（検査 B・D の報告）。
+      //   数値は次に置く形に効く。OK で作図を終える・キャンセルでこの窓を開いてから置いた形を消す。
+      //   旗 window.__DIALOG_FOR_PROFILE_PLACE = false で従来（窓を出さない）
+      : !(typeof window !== 'undefined' && window.__DIALOG_FOR_PROFILE_PLACE === false));
+  // 断面の型を1クリックで置いている最中（設定窓が開いている）。OK・Enter・キャンセルの意味がこれで変わる
+  const _断面の型を置く中 = () => sweepProfile !== 'draw' && sweepMode !== 'path' && 設定窓を出すか();
   // 終えられない理由（古い〔✓ 終える〕の説明と設定窓の OK が同じ文を読む）
   const 終えられない理由 = () => 立体にできるか() ? ''
     : (!sweepMode ? '③操作を選ぶと形ができます。できてから終えられます'
@@ -4837,13 +4871,19 @@ window.App = function App() {
   // OK＝いまの形を残して作図の状態を抜ける（Fusion と同じ＝OK の後はソリッドのタブに戻る。
   //   次を描くときは〔スケッチを作成〕から）。古い〔✓ 終える〕は作図の状態に残る（段U-5で外す）
   const 設定窓のOK = () => {
-    if (!立体にできるか()) return;
+    if (!立体にできるか() && !_断面の型を置く中()) return;
     作図をやめる(false);
     setBldEditMode(false); setSelectedBld(null); setBldDraw(null);
   };
   // キャンセル＝作った形を消して窓を閉じる。スケッチ（閉じた輪郭）は残す（Fusion と同じ）。
   //   作った建屋の番号も戻す（次に作る建屋の名前が1つ飛ばないように）
   const 設定窓をキャンセル = () => {
+    // 断面の型を置いている最中：この窓を開いてから置いた形を消す（窓を開いた時点の建屋の一覧に無い物）
+    if (_断面の型を置く中() && bldCmdRef.current && bldCmdRef.current.前) {
+      const 前のid = new Set((bldCmdRef.current.前.bld || []).map(b => b.id));
+      setBuildings(prev => prev.filter(b => 前のid.has(b.id)));
+      setSelectedBld(p => (p && !前のid.has(p) ? null : p));
+    }
     const 旧 = _作った物Ref.current;
     if (旧) {
       setBuildings(prev => prev.filter(x => x.id !== 旧));
@@ -4861,6 +4901,20 @@ window.App = function App() {
   const [構築面の作成, set構築面の作成] = useState(null);
   const 構築面の番号Ref = useRef(0);
   const 構築面の窓を出すか = () => !!構築面の作成 && !設定窓を出すか();
+  // ════ 輪郭のオフセット・段1-c・2026-12-07 ════
+  //   スケッチのタブ〔修正 ▾ オフセット〕(O)。閉じた輪郭（原本＝頂点＋膨らみ）を外か内へ同じ距離だけずらす。
+  //   計算は solidModel の sketchOffset 1つ（円弧は円弧のまま・自分と交わる形は作らない）。設定窓で距離を打つと
+  //   図に点線で下見を出し、OK で輪郭を置き換える（キャンセル・Esc で何も変えない）。
+  //   { 番号, 距離m, 元: 始めたときの輪郭の原本 }。旗 window.__SKETCH_OFFSET = false で押しても何もしない（従来＝段の札だけ）
+  const [輪郭オフセット, set輪郭オフセット] = useState(null);
+  const 輪郭オフセットの番号Ref = useRef(0);
+  const 輪郭オフセットの窓を出すか = () => !!輪郭オフセット && !設定窓を出すか() && !構築面の作成;
+  const 輪郭オフセットの結果 = () => {
+    if (!輪郭オフセット || typeof sketchOffset !== 'function') return null;
+    const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+    return sketchOffset(輪郭オフセット.元, (+輪郭オフセット.距離m || 0) / mpp);
+  };
+
   //   元の平面か面を図で選んでいる最中（3次元図の面と基本の3平面・作業平面の四角がクリックを受ける）
   const 構築面の元を選んでいるか = () => !!構築面の作成 && !構築面の作成.元 && !設定窓を出すか();
 
@@ -5037,10 +5091,12 @@ window.App = function App() {
   }, [_窓あり]);
 
   _設定窓をキャンセルRef.current = 設定窓を出すか() ? 設定窓をキャンセル
-    : 構築面の窓を出すか() ? () => set構築面の作成(null) : () => プレスプルを終える('cancel');
+    : 構築面の窓を出すか() ? () => set構築面の作成(null)
+    : 輪郭オフセットの窓を出すか() ? () => set輪郭オフセット(null) : () => プレスプルを終える('cancel');
   // 開いている窓の名前（同じ種類の窓が続けて開いた＝別の面を選び直した、も閉じて開き直したと分かるように番号を入れる）
   const _開いている窓 = 設定窓を出すか() ? 'sketch'
     : 構築面の窓を出すか() ? 'op-' + 構築面の作成.番号
+    : 輪郭オフセットの窓を出すか() ? 'so-' + 輪郭オフセット.番号
     : (プレスプルの窓を出すか() ? 'pp-' + ppSess.種 + '-' + ppSess.番号 : '');
   const _設定窓が開いている = !!_開いている窓;
   const _開いていた窓Ref = useRef('');
@@ -5058,13 +5114,17 @@ window.App = function App() {
   // 設定窓に渡す状態と関数（src/fusionCommandDialog.jsx の c）
   const 設定窓の入力 = () => 設定窓を出すか() ? ({
     操作: sweepMode, 欄: 設定の欄を作る(),
-    OKの可否: 立体にできるか() ? { 可: true, 理由: '' } : { 可: false, 理由: 終えられない理由() },
+    OKの可否: (立体にできるか() || _断面の型を置く中()) ? { 可: true, 理由: '' } : { 可: false, 理由: 終えられない理由() },
     OK: 設定窓のOK, キャンセル: 設定窓をキャンセル,
   }) : 構築面の窓を出すか() ? ({
     操作: 'offsetPlane', 欄: 設定の欄を作る(),
     OKの可否: (構築面の作成 && 構築面の作成.元) ? { 可: true, 理由: '' }
       : { 可: false, 理由: '元にする平面か面を図でクリックしてください' },
     OK: () => 構築面を作る(), キャンセル: () => set構築面の作成(null),
+  }) : 輪郭オフセットの窓を出すか() ? ({
+    操作: 'sketchOffset', 欄: 設定の欄を作る(),
+    OKの可否: (() => { const r = 輪郭オフセットの結果(); return (r && r.点ら) ? { 可: true, 理由: '' } : { 可: false, 理由: (r && r.理由) || '距離を打ってください' }; })(),
+    OK: () => 輪郭オフセットを決める(), キャンセル: () => set輪郭オフセット(null),
   }) : ({
     操作: 'pushpull', 欄: 設定の欄を作る(),
     OKの可否: { 可: true, 理由: '' },
@@ -5198,16 +5258,44 @@ window.App = function App() {
     const 段2 = { 可: false, 段: '段2', 理由: '建屋との結合・切り取りは段2で入ります' };
     return {
       // ── 状態の表示 ──
-      profile: { 種: '表示', 良い: 面がそろったか(),
-        文: 面がそろったか() ? '1つ選択（閉じた輪郭）' : '未選択：スケッチで輪郭を閉じてください' },
+      profile: (sweepProfile !== 'draw')
+        ? { 種: '表示', 良い: true, 文: '断面の型：' + ((断面の型ら.find(r => r[0] === sweepProfile) || [])[1] || sweepProfile)
+            + (sweepMode !== 'path' ? '（平面図をクリックして置きます）' : '') }
+        : { 種: '表示', 良い: 面がそろったか(),
+            文: 面がそろったか() ? '1つ選択（閉じた輪郭）' : '未選択：スケッチで輪郭を閉じてください' },
+      // ── 断面の型の寸法（段U-5・古い行の〔②輪郭〕の寸法の欄から移した。書き手は古い行と同じ state）──
+      profW: 長さ(sweepWM, (x) => setSweepWM(範囲に(x, 0.02, 60)),
+        { 刻みm: 0.05, 最小m: 0.02, 最大m: 60, 隠す: sweepProfile === 'draw',
+          名: (sweepProfile === 'circle' || sweepProfile === 'capsule') ? '直径' : '幅' }),
+      profH: 長さ(sweepHM, (x) => setSweepHM(範囲に(x, 0.02, 60)),
+        { 刻みm: 0.05, 最小m: 0.02, 最大m: 60, 隠す: sweepProfile === 'draw' || sweepProfile === 'circle',
+          名: sweepProfile === 'hbeam' ? '成' : sweepProfile === 'capsule' ? '胴' : '高さ' }),
+      profCap: 長さ(sweepTM, (x) => setSweepTM(範囲に(x, 0, 20)),
+        { 刻みm: 0.1, 最小m: 0, 最大m: 20, 隠す: sweepProfile !== 'capsule', 説明: '上下の鏡板（丸み）の高さ' }),
+      profT: 長さ(sweepTM, (x) => setSweepTM(範囲に(x, 0.002, 0.1)),
+        { 刻みm: 0.002, 最小m: 0.002, 最大m: 0.1, 隠す: sweepProfile !== 'hbeam' }),
+      // ── 置く形の下端の高さ（断面の型を1クリックで置くとき・2026-12-07）。書き手は古い行の〔下端〕と同じ state ──
+      baseZ: 長さ(sweepBaseM, (x) => setSweepBaseM(範囲に(x, -50, 200)),
+        { 刻みm: 0.5, 最小m: -50, 最大m: 200, 隠す: !(sweepProfile !== 'draw' && sweepMode !== 'path'),
+          説明: '次に置く形の下端の高さ（地面からの高さ）。置いた後に変えても、置いた形は動きません' }),
+      // ── 打った点の高さ（段U-5・古い行の一覧から移した）。通りの点ごとに1つ、あとから直せる ──
+      pathZ: (() => { const u = 長さの単位();
+        return { 種: '数の列', 値: (sweepWay || []).map(p => 表示の長さ(Number.isFinite(p.z) ? p.z : 0)),
+          打つ: (i, s) => 数で打つ(s, (x) => { const v = 範囲に(x / u.倍, -50, 200);
+            setSweepWay(prev => prev.map((q, k) => (k === i ? { ...q, z: v } : q))); }),
+          単位: u.名, 刻み: 0.5 * u.倍, 最小: -50 * u.倍, 最大: 200 * u.倍,
+          空: '（通りの点を打つと出ます）', 説明: '打った点の高さ（下端からの差）。あとから直せます' }; })(),
       start: 選択('start.plane', [{ 鍵: 'start.plane' },
-        { 鍵: 'start.offset', 可: false, 段: 'U-4', 理由: 'オフセット平面（U-4）で入ります' }], () => {}),
+        // 【理由を今の作りに合わせる・2026-12-07】オフセット平面は U-4 で入った。押し出しの〔開始〕を離すのは後回し
+        { 鍵: 'start.offset', 可: false, 段: '後回し', 理由: '後回し。離した所から押し出すときは、構築のオフセット平面で平面を作ってそこに描きます' }], () => {}),
       direction: 選択('direction.one', [{ 鍵: 'direction.one' },
         { 鍵: 'direction.sym', 可: false, 段: '後回し', 理由: '後回し。反対側へは距離をマイナスにします' },
         { 鍵: 'direction.two', 可: false, 段: '後回し', 理由: '後回し' }], () => {}),
       extent: 選択('extent.dist', [{ 鍵: 'extent.dist' },
         { 鍵: 'extent.to', 可: false, 段: '後回し', 理由: '後回し' }], () => {}),
-      axis: (sweepMode === 'helix')
+      axis: (sweepProfile !== 'draw' && sweepMode !== 'path')
+        ? { 種: '表示', 良い: true, 文: '平面図でクリックした所が軸になります（置くたびに1つ作ります）' }
+        : (sweepMode === 'helix')
         ? { 種: '表示', 良い: true, 文: '輪郭の中心を通る軸（自動）' }
         : { 種: '表示', 良い: !!(回す軸.a && 回す軸.b),
             文: !回す軸.a ? '図で軸の1点目をクリックしてください'
@@ -5245,6 +5333,12 @@ window.App = function App() {
       planeDist: 長さ(構築面の作成 ? 構築面の作成.距離m : 0,
         (x) => set構築面の作成(p => p ? Object.assign({}, p, { 距離m: 範囲に(+(Math.round(x / 0.001) * 0.001).toFixed(4), -200, 200) }) : p),
         { 刻みm: 0.5, 最小m: -200, 最大m: 200, 説明: '元の平面からどれだけ離すか。面の表の向きが正、マイナスで裏側' }),
+      // ── 輪郭のオフセット（輪郭・距離）・段1-c ──
+      outline: { 種: '表示', 良い: !!(輪郭オフセット && 輪郭オフセット.元 && 輪郭オフセット.元.length >= 2),
+        文: 輪郭オフセット ? ('閉じた輪郭（頂点 ' + (輪郭オフセット.元 || []).length + '）') : '' },
+      offsetDist: 長さ(輪郭オフセット ? 輪郭オフセット.距離m : 0,
+        (x) => set輪郭オフセット(p => p ? Object.assign({}, p, { 距離m: 範囲に(+(Math.round(x / 0.001) * 0.001).toFixed(4), -100, 100) }) : p),
+        { 刻みm: 0.5, 最小m: -100, 最大m: 100, 説明: 'プラスで外へ、マイナスで内へずらします（点線が下見）' }),
       // ── プレス/プル（面・距離）──
       faces: { 種: '表示', 良い: !!ppSess, 文: プレスプルの面の名前(ppSess) },
       offset: 長さ(ppSess ? ppSess.距離m : 0, (x) => プレスプルの距離を書く(Math.round(x / 0.001) * 0.001),
@@ -19970,6 +20064,28 @@ window.App = function App() {
     }
     操作を選ぶ(k);
   };
+  // 【段1-c】輪郭のオフセットを始める／押せるか／決める（ツールバーの〔オフセット〕と O キーが呼ぶ）
+  const 輪郭オフセットが押せるか = () => {
+    if (typeof window !== 'undefined' && window.__SKETCH_OFFSET === false) return { 可: false, 段: '段1-c', まだ: true, 理由: '段1-c で入ります' };
+    if (!bldEditMode || bldDrawMode !== 'sweep' || sweepProfile !== 'draw') return { 可: false, 理由: '「スケッチを作成」で輪郭を描くと使えます' };
+    if (sweepMode) return { 可: false, 理由: '押し出しなどの設定窓を閉じてから使います' };
+    if (!sketchDone && !輪郭は面か) return { 可: false, 理由: '輪郭を閉じてから使います（始点をクリック）' };
+    return { 可: true, 理由: '' };
+  };
+  const 輪郭オフセットを始める = () => {
+    if (!輪郭オフセットが押せるか().可) return;
+    if (!sketchDone) 輪郭を完成させる();   // 閉じられる輪郭を描いている途中なら先に閉じる（押し出しと同じ）
+    if (ppSessRef.current) プレスプルを終える('ok');
+    set構築面の作成(null);
+    set輪郭オフセット({ 番号: ++輪郭オフセットの番号Ref.current, 距離m: 1,
+      元: (polyPoints || []).map(p => Object.assign({ x: p.x, y: p.y }, (Number.isFinite(p.b) && p.b) ? { b: p.b } : {})) });
+  };
+  //   OK＝輪郭をずらした形に置き換える（閉じたまま。続けて押し出しなどへ）
+  const 輪郭オフセットを決める = () => {
+    const r = 輪郭オフセットの結果(); if (!r || !r.点ら) return;
+    setPolyPoints(r.点ら.map(p => Object.assign({}, p))); setSketchDone(true);
+    set輪郭オフセット(null);
+  };
   const ツールバーで操作が押せるか = (k) => {
     if (bldDrawMode === 'sweep' && sweepProfile === 'draw' && !sketchDone && !輪郭は面か)
       return { 可: false, 理由: '閉じた輪郭がありません。スケッチで輪郭を描いて閉じてから押してください' };
@@ -20154,11 +20270,18 @@ window.App = function App() {
   const 作業平面を消す = (id) => setPlanes(prev => prev.filter(q => q.id !== id));
   const ブラウザの入力 = () => {
     const 目 = (鍵) => () => 見せる切替(鍵);
+    // 【平面を選ぶ最中はブラウザの行を押しても選べる・段U-5・2026-12-07】Fusion 360 と同じく、〔スケッチを作成〕の面選び・
+    //   オフセット平面の元選びの間は、ブラウザの原点の平面・作業平面の行を押すとその平面を選ぶ（図の四角を押したのと同じ）。
+    //   図で四角が建屋に隠れていても選べる。旗 window.__BROWSER_PICKS_PLANE = false で従来（押しても何もしない）
+    const 行で選べるか = _作業平面を選べるか() && !(typeof window !== 'undefined' && window.__BROWSER_PICKS_PLANE === false);
+    const 行で選ぶ = (rec) => () => { set平面候補(null);
+      if (平面を選んだ(rec) === '元') return;
+      if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); };
     const 原点 = ['plan', 'elev', 'side'].map(a => ({ 鍵: 'origin:' + a, 名: 作業平面の名[a],
-      見える: 見せるか('origin:' + a), 目: 目('origin:' + a), 押す: null,
+      見える: 見せるか('origin:' + a), 目: 目('origin:' + a), 押す: 行で選べるか ? 行で選ぶ({ kind: 'base', axis: a }) : null,
       説明: '原点の平面。目を開けると3次元図に出ます（スケッチを作成・オフセット平面の元にも選べます）' }));
     const 平面 = (planes || []).map(cp => ({ 鍵: 'plane:' + cp.id, 名: cp.label,
-      見える: 見せるか('plane:' + cp.id), 目: 目('plane:' + cp.id), 押す: null, 消す: () => 作業平面を消す(cp.id),
+      見える: 見せるか('plane:' + cp.id), 目: 目('plane:' + cp.id), 押す: 行で選べるか ? 行で選ぶ(構築面の記録(cp)) : null, 消す: () => 作業平面を消す(cp.id),
       説明: 作業平面の呼び名(cp.元) + ' から ' + 長さの文字(cp.距離m) + '。〔スケッチを作成〕で選ぶとこの平面に描けます' }));
     const ボディ = (bodies || []).map(b => ({ 鍵: 'body:' + b.id, 名: b.label || b.id,
       見える: 見せるか('body:' + b.id), 目: 目('body:' + b.id),
@@ -20183,12 +20306,53 @@ window.App = function App() {
       ],
     };
   };
+  // ════ 3次元図の古い作図の行と〔🏗 建屋〕を出すか・段U-5・2026-12-07 ════
+  //   新しいツールバー（U-1）・設定窓（U-3）・ブラウザ（U-4）・左下の案内の1行に移し終えたので、3次元図からは外す。
+  //   平面図など2Dの図の古い行は残す（外すかはユーザーの判断待ち）。
+  //   旗 window.__CAB_OLD_ROW = true で従来（古い行と 🏗 を出す）。新しいツールバーを切ったとき（__FUSION_TOOLBAR=false）も出す
+  const 古い行を3次元図に出すか = () => typeof window !== 'undefined'
+    && (window.__CAB_OLD_ROW === true || window.__FUSION_TOOLBAR === false);
+  // ════ 図の左下の案内の1行・段U-5・2026-12-07 ════
+  //   古い行の黄色い案内帯（〔次にすること〕）を、新しいツールバーの言葉で1行にした（Fusion 360 と同じく図の左下）。
+  //   詳しい説明はボタンにカーソルを当てたときに出る。印 data-bld-sweep-next は古い帯と同じ意味（draw・face・操作の鍵）。
+  //   返す値: { 文, 印 } か null（作図していないとき＝いつもの説明を出す）
+  const 案内の1行 = () => {
+    if (構築面の元を選んでいるか()) return { 文: 'オフセット平面の元にする平面か面を、図かブラウザでクリックしてください', 印: 'offset' };
+    if (!bldEditMode) return null;
+    if (輪郭オフセットの窓を出すか()) { const r = 輪郭オフセットの結果();
+      return { 文: (r && r.点ら) ? 'ずらした輪郭を点線で出しています。距離（プラスで外・マイナスで内）を変えて OK（Enter）で置き換えます'
+        : ('この距離ではずらせません：' + ((r && r.理由) || '')), 印: 'offset' }; }
+    if (面を選んでいる最中か() && 作業平面.作図を抜ける)
+      return { 文: '描く平面を選んでください（図の四角か、ブラウザの原点の平面・作業平面）。Esc でやめます', 印: 'pick' };
+    if (bldDrawMode === 'rect') return { 文: 'ドラッグで矩形を描きます', 印: 'rect' };
+    if (bldDrawMode === 'circle') return { 文: '中心から外へドラッグで円柱を描きます', 印: 'circle' };
+    if (bldDrawMode === 'poly') return { 文: 'クリックで頂点を足します。' + 画面語.手順.輪郭を閉じる, 印: 'poly' };
+    if (bldDrawMode !== 'sweep') return null;
+    const 印 = sweepMode || (sketchDone ? 'face' : 'draw');
+    if (sweepProfile !== 'draw') {
+      if (!sweepMode) return { 文: '断面の型を選びました。〔スイープ〕なら通りの点を図でクリック、〔押し出し〕〔回転〕〔らせん〕なら平面図をクリックして置きます', 印 };
+      if (sweepMode !== 'path') return { 文: '平面図をクリックして置きます（数値・下端の高さは設定窓で。何個でも置けます）。OK（Enter）で終わります', 印 };
+      return { 文: (sweepWay || []).length >= 2
+        ? 'できました。点を足すなら図をクリック、寸法は設定窓で。OK（Enter）で確定します'
+        : '図をクリックして通りの点を置きます（2点から形になります。ダブルクリックで終わり）', 印 };
+    }
+    if (!sketchDone) return { 文: '図をクリックして輪郭の点を置きます。' + 画面語.手順.輪郭を閉じる + '。右クリックで描き直し', 印 };
+    if (!sweepMode) return { 文: '輪郭ができました。〔押し出し〕(E)・〔回転〕・〔スイープ〕・〔らせん〕を押します', 印 };
+    if (sweepMode === 'revolve' && !(revolveAxis && revolveAxis.a)) return { 文: '回す軸の1点目を図でクリックしてください', 印 };
+    if (sweepMode === 'revolve' && !revolveAxis.b) return { 文: '軸の2点目をクリックしてください（2点を結んだ線が回す軸）', 印 };
+    if (sweepMode === 'path' && !((sweepWay || []).length >= 2)) return { 文: '図をクリックして通りの点を置きます（ダブルクリックで終わり）', 印 };
+    // 【軸が輪郭をまたぐときの知らせも案内に・2026-12-07】旧は設定窓の〔軸〕の欄にしか出ていなかった（検査 C の報告）
+    if (sweepMode === 'revolve' && 軸をまたぐか())
+      return { 文: '軸が輪郭の両側を通っています。回してできる形の外側（ガワ）を作ります（軸に向いた凹みは埋まります）。よければ OK（Enter）', 印 };
+    return { 文: 'できました。矢印を引くか設定窓で数値を変え、OK（Enter）で確定します。キャンセル（Esc）で消えます', 印 };
+  };
   const ツールバーの入力 = () => ({
     作図中: bldEditMode, 描き方: bldDrawMode, 操作: sweepMode, 面ができた: sketchDone,
     断面: sweepProfile, 道具: sketchSegTool, 選んだ建屋: selectedBld, 断面の型ら,
-    平面を選んでいる: 面を選んでいる最中か(),
+    平面を選んでいる: 面を選んでいる最中か(), 左下に案内: !古い行を3次元図に出すか(),
     スケッチ中: _スケッチ中か(), オフセット平面を始める,
     スケッチを始める, スケッチを終了, 操作を選ぶ: 操作を始める, 操作を選べるか: ツールバーで操作が押せるか,
+    輪郭オフセットを始める, 輪郭オフセットが押せるか,
     描き方を選ぶ: (k) => 描き方を選ぶ(k),
     道具を選ぶ: (k) => {
       if (bldDrawMode !== 'sweep' || sweepProfile !== 'draw') { setSweepProfile('draw'); 輪郭を描き始める(); }
@@ -20312,9 +20476,17 @@ window.App = function App() {
                 【JSXコメントは子の位置だけ】条件の直後には書けない（構文エラーになる） */}
             {bldDrawMode === 'sweep' && (
               <span data-bld-sweep-next={sweepMode || (sketchDone ? 'face' : 'draw')}
-                style={{ background: '#FEF3C7', border: '1px solid #FCD34D', borderRadius: 4,
-                  padding: '2px 8px', fontSize: 11, fontWeight: 700, color: '#92400E' }}>
-                → {sweepProfile !== 'draw'
+                title={(!古い行を3次元図に出すか() && 案内の1行()) ? 案内の1行().文 : undefined}
+                // 【1行・幅を固定・2026-12-07】文の長さで帯の幅が変わると後ろのボタンの折り返しが変わり、行の高さが変わって
+                //   点を打つたびに図が上下にずれ、同じ所を押しているつもりで別の点になる（検査 bld_sketch_click_route_live K1 で実測：
+                //   回す軸の1点目を押すと行が 87→99px になり、2点目が 144 ずれた）。全文は title に。旗 window.__PLAN_GUIDE_ONE_LINE = false で従来
+                style={Object.assign({ background: '#FEF3C7', border: '1px solid #FCD34D', borderRadius: 4,
+                  padding: '2px 8px', fontSize: 11, fontWeight: 700, color: '#92400E' },
+                  (!古い行を3次元図に出すか() && !(typeof window !== 'undefined' && window.__PLAN_GUIDE_ONE_LINE === false))
+                    ? { display: 'inline-block', width: 460, maxWidth: '100%', boxSizing: 'border-box', whiteSpace: 'nowrap', overflow: 'hidden',
+                        textOverflow: 'ellipsis', verticalAlign: 'middle', flexShrink: 0 } : {})}>
+                → {(!古い行を3次元図に出すか() && 案内の1行()) ? 案内の1行().文
+                    : sweepProfile !== 'draw'
                     ? (SWEEP_NEXT[sweepMode] || '③操作を選んでから図をクリックします')
                     : !sketchDone
                     ? ('①作業平面を選ぶ → 図をクリックして輪郭の点を置く → ' + 画面語.手順.輪郭を閉じる
@@ -21075,6 +21247,19 @@ window.App = function App() {
                 </div>
               )}
             </div>
+            {/* 【↶ ↷・段U-5・2026-12-07】Fusion 360 と同じくアプリのバーに元に戻す・やり直すを置く。
+                中身は Ctrl+Z / Ctrl+Y と同じ bldUndo / bldRedo（書き手は1つ。設定窓が開いている間の ↶ はキャンセルになるのも同じ）。
+                旗 window.__APP_UNDO_BUTTONS = false で出さない（従来） */}
+            {!(typeof window !== 'undefined' && window.__APP_UNDO_BUTTONS === false) && (
+              <div data-app-undo-group="1" style={{ display: 'flex', alignItems: 'center', height: '100%', marginLeft: 6, gap: 1 }}>
+                <button className="wanol-menubtn" data-app-undo="1" title="元に戻す（Ctrl+Z）"
+                  style={{ ...menuBtnStyle(false), fontSize: 13, padding: '0 7px' }}
+                  onClick={() => { setOpenMenu(null); bldUndo(); }}>↶</button>
+                <button className="wanol-menubtn" data-app-redo="1" title="やり直す（Ctrl+Y）"
+                  style={{ ...menuBtnStyle(false), fontSize: 13, padding: '0 7px' }}
+                  onClick={() => { setOpenMenu(null); bldRedo(); }}>↷</button>
+              </div>
+            )}
 
             {/* 【メニューを「上を通るだけで切り替える」のはマウスのときだけ・2026-11-30 スマホで ⚙ を押すとファイルのメニューが開いた】
                 タップの後にブラウザが出す「マウスが上に来た」の合図（座標 0,0 のファイルの上）で、開いたばかりの ⚙ がファイルに切り替わっていた。
@@ -21784,6 +21969,15 @@ window.App = function App() {
                 //   （〔✓ 作る〕は 2026-10-12 に廃止）。
                 //   【段1-b】面になるかは展開した形で見る（D 形は頂点2つ）
                 if (輪郭は面か) 輪郭を完成させる();
+                return;
+              }
+              // 【設定窓が開いている間のダブルクリックは OK・2026-12-07】
+              //   旧は「この通りはここまで」で通りを空にし、作った物を手放していた。設定窓は開いたまま
+              //   OK が押せなくなり、キャンセルしても手放した建屋が消えなかった（検査 C の報告）。
+              //   旗 window.__PATH_DBLCLICK_IS_OK = false で従来
+              if (sweepMode === 'path' && 設定窓を出すか() && !(typeof window !== 'undefined' && window.__PATH_DBLCLICK_IS_OK === false)) {
+                setPolyMousePos(null);
+                if (立体にできるか()) 設定窓のOK();
                 return;
               }
               if (sweepProfile === 'draw') {
@@ -23655,14 +23849,14 @@ window.App = function App() {
             )}
             {/* 【3次元図にも建屋の入口・2026-10-11 ユーザー指示】
                 state は平面図と同じ bldEditMode なので、どちらで押しても両方が開く */}
-            <button onClick={() => { setBldEditMode(m => !m); setSelectedBld(null);
+            {古い行を3次元図に出すか() && <button onClick={() => { setBldEditMode(m => !m); setSelectedBld(null);
               setBldDraw(null); setPolyPoints([]); setPolyMousePos(null); setSketchDone(false);
               if (cabSecMode) { setCabSecMode(false); setSecDrawing(null); } }}
               style={{ padding: "1px 6px", border: "none", borderRadius: 3, cursor: "pointer",
                 fontSize: 8, fontWeight: 600,
                 background: bldEditMode ? "#2563EB" : "rgba(255,255,255,0.15)", color: "#FFF" }}>
               {bldEditMode ? BC_WORDS.モード.建屋ON : BC_WORDS.モード.建屋}
-            </button>
+            </button>}
           </>
         }>
         <StoreScope store={camStore} useDerive={useCabCamDerived}
@@ -23676,7 +23870,8 @@ window.App = function App() {
           && <FusionToolbar c={ツールバーの入力()} />}
         {/* 【建屋のツール列・3次元図側・2026-10-11】平面図とまったく同じ関数を呼ぶ。
             カメラの値（camAz/camEl）は StoreScope の中にしか無いので、ここで引数に渡す */}
-        {bldEditMode && (
+        {/* 【段U-5・2026-12-07】3次元図では古い行を出さない（古い行を3次元図に出すか の説明を見よ） */}
+        {bldEditMode && 古い行を3次元図に出すか() && (
           <div style={{ padding: '3px 6px', background: '#F8FAFC',
             borderBottom: '1px solid #E2E8F0', display: 'flex', gap: 4, alignItems: 'center',
             flexShrink: 0, flexWrap: 'wrap' }}>
@@ -23699,6 +23894,14 @@ window.App = function App() {
           onDragOver={e => e.preventDefault()} onDrop={handleDrop("cab")}
           onMouseDown={e => { cabRef._clickDown = { x: e.clientX, y: e.clientY }; }}
           onDoubleClick={e => {
+            // 【通りを引いている間・設定窓が開いていれば OK・2026-12-07】平面図のダブルクリックと同じ
+            if (bldEditMode && bldDrawMode === 'sweep' && sweepMode === 'path' && 設定窓を出すか()
+                && !(typeof window !== 'undefined' && window.__PATH_DBLCLICK_IS_OK === false)
+                && !(e.target && e.target.closest && e.target.closest('[data-bld-sketch-handle]'))) {
+              e.preventDefault(); setPolyMousePos(null);
+              if (立体にできるか()) 設定窓のOK();
+              return;
+            }
             // 輪郭を確定（ここでは立体にしない。③操作を選んだその場で作られる）
             if (bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw'
                 && 輪郭は面か   // 段1-b
@@ -23737,6 +23940,12 @@ window.App = function App() {
             // 【沿わせるは決まった断面でも3次元図で描ける・2026-10-24】
             //   旧は『図に描く』のときだけ3次元図のクリックを受けていたので、
             //   断面を矩形などにすると3次元図で通りが引けなかった（平面図だけ）。
+            // 【作図の取っ手（押し出しの矢印・回す円のつまみ）を押しただけのクリックは、図のクリックにしない・2026-12-07】
+            //   面（data-bld-sketch-face）は onClick で止めていたが、取っ手には無く、掴み線を押すと
+            //   「新しい輪郭を始める」（今の形を確定）・回すなら「軸を置き直す」へ流れていた（検査 A の報告）。
+            //   旗 window.__SKETCH_HANDLE_CLICK_INERT = false で従来
+            if (!(typeof window !== 'undefined' && window.__SKETCH_HANDLE_CLICK_INERT === false)
+                && e.target && e.target.closest && e.target.closest('[data-bld-sketch-handle]')) return;
             // 【門も述語から・2026-11-21】旧の (draw || path) は「行き先が置く以外」と同じ意味の手書き
             if (bldEditMode && bldDrawMode === 'sweep' && !cabSecMode
                 && (_クリックは一本か() ? この窓でクリックを受けるか('cab')
@@ -24063,14 +24272,29 @@ window.App = function App() {
           {drawMode && <div style={{ position: "absolute", top: 30, left: "50%", transform: "translateX(-50%)", zIndex: 20, background: drawState ? "rgba(34,197,94,0.9)" : "rgba(34,197,94,0.7)", color: "#FFF", borderRadius: 6, padding: "3px 10px", fontSize: 8, fontWeight: 700 }}>
             {drawState ? `${drawState.sid} 作図中: クリック=直交折れ点追加 / ドラッグ=カメラ移動 / 右クリック=終了` : "対象の線をクリックして作図開始"}
           </div>}
-          <div style={{ position: "absolute", bottom: 4, left: 4, zIndex: 20, fontSize: 7, color: "#64748B", background: "rgba(255,255,255,0.7)", borderRadius: 4, padding: "2px 6px" }}>
-            右クリック=ルート選択 / ✏作図=直交スナップ連続作図
+          {/* 【案内の1行・段U-5・2026-12-07】作図の最中は、古い行の黄色い案内帯の代わりに次にすることを1行で出す
+              （案内の1行 の説明を見よ）。面を真横から見ていて描けないときは、その面が見える向きにするボタンも並べる。
+              作図していないときはいつもの説明。古い行を出す設定のとき（__CAB_OLD_ROW）は従来どおり */}
+          {(() => { const 案 = !古い行を3次元図に出すか() ? 案内の1行() : null;
+            const 正対 = !!案 && bldEditMode && bldDrawMode === 'sweep' && !!作業平面 && 作業平面.kind !== 'pick'
+              && !この向きで描けるか(作業平面, camAz, camEl);
+            return (
+          <div data-cab-guide={案 ? '1' : '0'} {...(案 ? { 'data-bld-sweep-next': 案.印 } : {})}
+            style={{ position: "absolute", bottom: 4, left: 4, zIndex: 20, fontSize: 案 ? 11 : 7, color: 案 ? "#1E293B" : "#64748B",
+              background: 案 ? "rgba(255,255,255,0.92)" : "rgba(255,255,255,0.7)", borderRadius: 4, padding: 案 ? "3px 8px" : "2px 6px",
+              border: 案 ? '1px solid #CBD5E1' : 'none', maxWidth: 'calc(100% - 140px)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {案 ? <span data-cab-guide-text>{案.文}</span> : '右クリック=ルート選択 / ✏作図=直交スナップ連続作図'}
+            {正対 && (<button data-cab-face-on
+              onClick={(e) => { e.stopPropagation(); 作業平面へ正対(作業平面); }}
+              title="いまは作業平面を真横から見ているので、面の上の点が決まりません。少し回すか、これを押すとその面が見える向きになります"
+              style={{ border: '1px solid #B45309', borderRadius: 4, padding: '1px 8px', cursor: 'pointer', fontSize: 10, fontWeight: 700,
+                background: '#FEF3C7', color: '#92400E' }}>⊙ 面が真横です（押すと見える向きに）</button>)}
             {terrain && <span style={{ marginLeft: 8, color: "#16A34A" }}>
               地形: {terrain.minElevation.toFixed(1)}m〜{terrain.maxElevation.toFixed(1)}m
               {/* 強調の倍率も出す（平らに見える・高く見えるのが強調のせいか分かるように・2026-12-02） */}
               ・高さ {terrainExag}倍{uiSettingValue(uiSettings, 'terrainExag') === 0 ? '（自動）' : ''}
             </span>}
-          </div>
+          </div>); })()}
           <svg viewBox={`0 0 ${CAB_W} ${CAB_H}`} preserveAspectRatio="xMidYMid meet" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
             {/* ground - 地形メッシュまたはフラット */}
             {(() => {
