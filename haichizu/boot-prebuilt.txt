@@ -1,4 +1,4 @@
-3579782-1nhmpbu
+3580957-vkqpge
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;// ===== models/equipmentMaster.js =====
 /**
  * equipmentMaster.js
@@ -8919,7 +8919,20 @@ function _bldPtsSame(a,b){if(a===b)return true;if(!a||!b||a.length!==b.length)re
 // 【失敗例の作図ボタン・2026-10-04】形ごとに個別実装してしまったもの。
 //   ツールバーから引っ込める対象をここ1か所で決める（ボタンごとに if を書かない）。
 //   'sector' 扇形 ／ 'stair' 螺旋階段 ／ 'helix' らせん ／ 'tank' タンク
-const BLD_LEGACY_TOOLS=['sector','stair','helix','tank'];const NEW_BLD_H_M=10;function _bldZMpp(){return typeof METERS_PER_PX==='number'&&METERS_PER_PX>0?METERS_PER_PX:0.1;}function _bldZUnitOn(){return!(typeof window!=='undefined'&&window.__BLD_Z_METERS===false);}function _bldZPx(zM){return _bldZUnitOn()?(zM||0)/_bldZMpp():zM||0;}function _bldZM(zPx){return _bldZUnitOn()?(zPx||0)*_bldZMpp():zPx||0;}// ── 地形（標高メッシュ）の高さの単位（2026-11-22 advisor監査）──
+const BLD_LEGACY_TOOLS=['sector','stair','helix','tank'];const NEW_BLD_H_M=10;// 【地図から取り込む建物の仮の高さ（種類ごと・メートル）・2026-12-07】
+//   ユーザー判断「（PLATEAU は全国の約2割なので）2割ならプラトーはやめる」。
+//   国土地理院の標高は地面だけで建物の高さは取れない・建物の地物にも高さは無い（§87）ので、
+//   地物の種類（普通建物＝3階未満か木造／堅ろう建物＝鉄筋コンクリート等で3階以上／高層建物）から仮の高さを置く。
+//   どれも実測ではないので _src.高さ未確定 は立てたまま（建物エディタで高さを打てば外れる）。
+//   表に無い種類（タンク・取り込み元が種類を持たない物）は従来どおり NEW_BLD_H_M。
+//   取り込み元が実測の高さ（it.height）を渡したときはそちらが先。
+//   旗 window.__IMPORT_HEIGHT_BY_KIND = false で従来（種類によらず一律 NEW_BLD_H_M）＝陽性対照。
+const IMPORT_KIND_HEIGHT_M={普通建物:7,// 2階建て相当
+堅ろう建物:12,// 3〜4階相当
+高層建物:30,// 10階程度
+普通無壁舎:4,// 屋根だけ（車庫・物置の屋根など）
+堅ろう無壁舎:6};// 取り込む建物1件の高さ（メートル）と、その決め方。高さを決める所はここ1つ（取り込み・検査が同じ物を呼ぶ）
+function importHeightOf(it){if(it&&typeof it.height==='number'&&it.height>0)return{高:it.height,決め方:'実測'};const 種=it&&it.種別;const 種類で=!(typeof window!=='undefined'&&window.__IMPORT_HEIGHT_BY_KIND===false);if(種類で&&種&&Object.prototype.hasOwnProperty.call(IMPORT_KIND_HEIGHT_M,種))return{高:IMPORT_KIND_HEIGHT_M[種],決め方:'種類の仮'};return{高:NEW_BLD_H_M,決め方:'一律の仮'};}function _bldZMpp(){return typeof METERS_PER_PX==='number'&&METERS_PER_PX>0?METERS_PER_PX:0.1;}function _bldZUnitOn(){return!(typeof window!=='undefined'&&window.__BLD_Z_METERS===false);}function _bldZPx(zM){return _bldZUnitOn()?(zM||0)/_bldZMpp():zM||0;}function _bldZM(zPx){return _bldZUnitOn()?(zPx||0)*_bldZMpp():zPx||0;}// ── 地形（標高メッシュ）の高さの単位（2026-11-22 advisor監査）──
 // 【従来】terrainToMesh の zScale が「1m = 1px × 強調倍率」。proj はグリッドpx を受けるので、
 //   1px = 0.1m の図面では実寸の 1/10 だった。強調倍率の既定 3 でも実寸の 0.3 倍。
 // 【いま】格子はメートルで持ち、描く入口で建屋と同じ換算 _bldZPx を1回通す。強調の既定は 1（実寸）。
@@ -9634,7 +9647,8 @@ let _この円=null;if(shape&&shape.type==='circle'&&it.種別==="タンク"&&!(
 if(!まとめない){既.delete(it.key);_まとめる.push({it,相手:同じ});continue;}}_この円={cx:shape.cx,cy:shape.cy,r:shape.r};タンクの円.push(_この円);}const 点=shape&&typeof blockShapePoints==="function"?blockShapePoints(shape):pts;c++;// 【高さがあれば使う・2026-11-23】取り込み元が高さ（m）を渡せばそれを使う。
 //   国土地理院のベクトルタイルには高さが無いので、そちらは仮の値のまま。
 //   どちらから来たかは _src.由来 に残す（取り込み元ごとに分岐を増やさない）。
-const 高=typeof it.height==="number"&&it.height>0?it.height:NEW_BLD_H_M;// 【地面の高さに乗せる（GL補正）・2026-11-26 ユーザー報告「すべて地下に建物があるかのよう」】
+// 【種類ごとの仮の高さ・2026-12-07】決めるのは importHeightOf 1つ（実測 → 種類の仮 → 一律の仮）
+const _高さ=importHeightOf(it);const 高=_高さ.高;// 【地面の高さに乗せる（GL補正）・2026-11-26 ユーザー報告「すべて地下に建物があるかのよう」】
 //   地面を作っていればその高さに置く。作っていなければ従来どおり 0（fail-closed）。
 //   ★見るのは **terrainDraw**（海抜基準・地面の上下を反映した、面と道路の塗りが見るのと同じ物）。
 //   ★強調倍率は**掛けない**（_gsiGroundZ の中のコメント＝ユーザー裁定 2026-11-26 を見よ）。
@@ -9642,7 +9656,7 @@ const 高=typeof it.height==="number"&&it.height>0?it.height:NEW_BLD_H_M;// 【�
 //     最小なら斜面で食い込むが浮かない。浮いて隙間が見えるより自然）。
 //   ★mToPx に 1 を渡す＝**メートル**で返る（建屋の z はメートル。換算を増やさない）。
 const _GL=_gsiGroundZ(点);const 高底=_GL.乗せた?_GL.z:0;const blk={points:点,zBottom:高底,zTop:高底+高,_src:{由来:it.由来||(it.ftCode!=null?"gsi-bvmap":"取込"),key:it.key,// 乗せた標高（m）と高さ。後から地面を作り直したとき「手で直していないか」を見分ける
-GL:_GL.乗せた?高底:null,高さm:高,ftCode:it.ftCode,種別:it.種別,高さ未確定:!(typeof it.height==="number"&&it.height>0),// 【points は結果、意図は別に持つ・SPEC §3.9】道路の中心線と幅員区分を残す。
+GL:_GL.乗せた?高底:null,高さm:高,ftCode:it.ftCode,種別:it.種別,高さ未確定:_高さ.決め方!=='実測',高さの決め方:_高さ.決め方,// 【points は結果、意図は別に持つ・SPEC §3.9】道路の中心線と幅員区分を残す。
 //   捨てると幅を直すときに輪郭から逆算することになる。
 //   平面図が掃引を描けるようになったら、ここから makeSweptBlock で作り直せる。
 ...(it.srcAdd||{})}};if(shape)blk.shape=shape;if(_この円)_この円.blk=blk;// 同じ円の切れ端をまとめる先
@@ -11337,7 +11351,7 @@ window.__bldCentroids=()=>(buildingsRef.current||[]).map(b=>{const bl=(b.blocks|
 const _面の観測=a=>({id:a.id,key:a.key,layer:a.layer,ftCode:a.ftCode,種別:a.種別,中心線:a.中心線||null,輪:a.輪||null,穴:a.穴||null,幅m:a.幅m,幅左m:a.幅左m||null,幅右m:a.幅右m||null,出所:a._src&&a._src.幅の出所,芯線:a.芯線||null,橋:!!a.橋,トンネル:!!a.トンネル,...(a.含む橋!=null?{含む橋:!!a.含む橋,含む通常:!!a.含む通常}:{}),...(Number.isFinite(a.橋の割合)?{橋の割合:a.橋の割合}:{})});// 地面に塗る面だけ（道路の芯＝高さの計算用で塗らないもの は含めない。2026-12-05: 含めると「塗る面の数」を数える検査が崩れた）
 window.__groundAreasForCheck=()=>(groundAreasRef.current||[]).filter(a=>!Array.isArray(a.芯線)).map(_面の観測);// 道路の芯も含めた全部
 window.__groundAreasAll=()=>(groundAreasRef.current||[]).map(_面の観測);window.__buildingsForCheck=()=>(buildingsRef.current||[]).map(b=>({id:b.id,label:b.label,color:b.color||null,取込色:b.取込色||null,棟:(b.blocks||[]).map(bl=>({形:bl.shape?bl.shape.type:'多角形',点:(bl.points||[]).length,shape:bl.shape?JSON.parse(JSON.stringify(bl.shape)):null,zBottom:bl.zBottom,zTop:bl.zTop,壁厚:bl.wallThicknessM||0,// 取り込み元（地面に乗せた標高・高さ）。検査が「地面に乗ったか」を見るのに使う
-取込:bl._src?{由来:bl._src.由来,key:bl._src.key||null,種別:bl._src.種別||null,いびつ:!!bl._src.いびつ,円に補正:!!bl._src.円に補正,形のまま:!!bl._src.形のまま,切れ端:Array.isArray(bl._src.切れ端)?bl._src.切れ端.slice():[],GL:bl._src.GL==null?null:+Number(bl._src.GL).toFixed(3),高さm:bl._src.高さm==null?null:+Number(bl._src.高さm).toFixed(3)}:null,// 上面の傾き（片流れ屋根・擁壁）・2026-10-03
+取込:bl._src?{由来:bl._src.由来,key:bl._src.key||null,種別:bl._src.種別||null,いびつ:!!bl._src.いびつ,円に補正:!!bl._src.円に補正,形のまま:!!bl._src.形のまま,切れ端:Array.isArray(bl._src.切れ端)?bl._src.切れ端.slice():[],GL:bl._src.GL==null?null:+Number(bl._src.GL).toFixed(3),高さm:bl._src.高さm==null?null:+Number(bl._src.高さm).toFixed(3),高さの決め方:bl._src.高さの決め方||null,高さ未確定:!!bl._src.高さ未確定}:null,// 上面の傾き（片流れ屋根・擁壁）・2026-10-03
 slope:bl.slope?JSON.parse(JSON.stringify(bl.slope)):null,軒:bl.slope&&typeof blockMinTopZ==='function'?+blockMinTopZ(bl).toFixed(3):null,棟:bl.slope&&typeof blockMaxTopZ==='function'?+blockMaxTopZ(bl).toFixed(3):null,掃引:bl.sweep?bl.sweep.path&&bl.sweep.path.kind:null,並べ:bl.pattern?bl.pattern.kind+'×'+bl.pattern.count:null,// 回したか（ドーム・タンク・球）・2026-10-04。形は sweep と同じ arc 経路なので、
 //   これが無いと検査から「回転体として作った物」を名指しできない
 回転体:!!bl._revolve,断面:bl._profile?bl._profile.kind||null:null})),階:(b.floors||[]).map(f=>({id:f.id,levelZ:f.levelZ,heightM:f.heightM,// 【抜く(void)・2026-10-04】床の吹き抜け。記録を足したらこの診断にも足すこと
