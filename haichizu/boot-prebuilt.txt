@@ -1,4 +1,4 @@
-3613683-nf8r0p
+3617492-1vh64nl
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;// ===== models/equipmentMaster.js =====
 /**
  * equipmentMaster.js
@@ -6451,12 +6451,14 @@ function gsiRingKey(p){return p.lat.toFixed(7)+'|'+p.lng.toFixed(7);}// ══ �
 // 輪を軸に平行な1本の線で切る（向 = +1 なら 値 以上を残す・-1 なら 値 以下を残す）。Sutherland–Hodgman の1辺ぶん。
 //   線との交点は「小さい方の端点から」計算する＝隣のタイルの断片で同じ辺を切っても同じ値になる。
 function gsiClipRingAxis(R,軸,値,向){const 内=q=>向>0?q[軸]>=値:q[軸]<=値;const 交=(p,q)=>{const[a,b]=p.x<q.x||p.x===q.x&&p.y<q.y?[p,q]:[q,p];const t=(値-a[軸])/(b[軸]-a[軸]);return 軸==='x'?{x:値,y:a.y+(b.y-a.y)*t}:{x:a.x+(b.x-a.x)*t,y:値};};const 出=[];for(let i=0;i<R.length;i++){const p=R[(i-1+R.length)%R.length],q=R[i];const pi=内(p),qi=内(q);if(qi){if(!pi)出.push(交(p,q));出.push(q);}else if(pi)出.push(交(p,q));}// 連続する同じ点を除く
-return 出.filter((q,k)=>{const r=出[(k-1+出.length)%出.length];return 出.length<2||q.x!==r.x||q.y!==r.y;});}function gsiRingArea2(R){if(!R||R.length<3)return 0;const ox=R[0].x,oy=R[0].y;let a=0;for(let i=0;i<R.length;i++){const q=R[i],r=R[(i+1)%R.length];a+=(q.x-ox)*(r.y-oy)-(r.x-ox)*(q.y-oy);}return a;}function gsiMergeRingPair(A,B){if(!Array.isArray(A)||!Array.isArray(B)||A.length<3||B.length<3)return{理由:'点が足りない'};const 鍵=q=>q.x+','+q.y;// B の座標 → その座標が現れる位置の**全部**（③の修正。重複点があっても取りこぼさない）
+return 出.filter((q,k)=>{const r=出[(k-1+出.length)%出.length];return 出.length<2||q.x!==r.x||q.y!==r.y;});}function gsiRingArea2(R){if(!R||R.length<3)return 0;const ox=R[0].x,oy=R[0].y;let a=0;for(let i=0;i<R.length;i++){const q=R[i],r=R[(i+1)%R.length];a+=(q.x-ox)*(r.y-oy)-(r.x-ox)*(q.y-oy);}return a;}function gsiMergeRingPair(A,B,ext){if(!Array.isArray(A)||!Array.isArray(B)||A.length<3||B.length<3)return{理由:'点が足りない'};const 鍵=q=>q.x+','+q.y;// B の座標 → その座標が現れる位置の**全部**（③の修正。重複点があっても取りこぼさない）
 const 位=new Map();B.forEach((q,i)=>{const k=鍵(q);if(!位.has(k))位.set(k,[]);位.get(k).push(i);});const inB=A.map(q=>位.has(鍵(q)));if(!inB.some(v=>v))return{理由:'共有点なし'};if(inB.every(v=>v))return{理由:'A が丸ごと B の上'};// A の中で「B にもある点」が連続する区間を**全部**拾う（輪なので回り込む）
 const 区=[];for(let s0=0;s0<A.length;s0++){if(!inB[s0])continue;if(inB[(s0-1+A.length)%A.length])continue;// 区間の先頭だけを見る
 let L=0;while(L<A.length&&inB[(s0+L)%A.length])L++;区.push({開:s0,長:L});}// 【区間が2か所以上なら融合しない】コの字が相手を挟む形・ロの字を閉じる最後の1片では、
 //   1か所だけ捨てると輪が自分に触れる（＝自己交差）。2箱が0箱になるので触らない。
-if(区.length!==1)return{理由:'共有の区間が'+区.length+'か所'};const{開,長}=区[0];if(長<2)return{理由:'1点だけ接している'};if(長>=A.length||長>=B.length)return{理由:'片方が片方に含まれる'};// 【共有列は一直線か】切断面はタイルの縁（直線）なので、共有列は必ず一直線に並ぶ。
+//   【2026-12-07】境目の上に切り欠きがある建物（境目の線を2〜3か所で共有する）は、共有する辺を打ち消す作り方
+//   （gsiMergeRingPairCancel）でつなぐ。1つの輪にならなければ従来どおりつながない（fail-closed）。
+if(区.length!==1){const c=gsiMergeRingPairCancel(A,B,ext);return c.輪?c:{理由:'共有の区間が'+区.length+'か所'+(c.理由?'（'+c.理由+'）':'')};}const{開,長}=区[0];if(長<2)return{理由:'1点だけ接している'};if(長>=A.length||長>=B.length)return{理由:'片方が片方に含まれる'};// 【共有列は一直線か】切断面はタイルの縁（直線）なので、共有列は必ず一直線に並ぶ。
 //   斜めの辺を共有する「隣り合う別の地物」をここで外せる（タイル番号でなく幾何で判る）。
 let 同x=true,同y=true;for(let k=1;k<長;k++){const q=A[(開+k)%A.length],r=A[(開+k-1)%A.length];if(q.x!==r.x)同x=false;if(q.y!==r.y)同y=false;}if(!同x&&!同y)return{理由:'共有列が一直線でない'};// 外周の向きは揃っている（面積が正のものだけ採る）ので、共有列は B では**逆順**に現れる。
 //   A の共有列 a0..a_{L-1} に対し、B では a_{L-1} から順方向に並ぶ。向きは試さない（②の修正）。
@@ -6465,7 +6467,21 @@ const 輪=[];for(let k=0;k<A.length;k++){const i=(a尾+k)%A.length;輪.push(A[i]
 let 退=false;for(let i=0;i<輪.length;i++){const q=輪[i],r=輪[(i+1)%輪.length];if(q.x===r.x&&q.y===r.y){退=true;break;}}if(退){最後の理由='頂点が重なる';continue;}if(typeof _gsiSelfCross==='function'&&_gsiSelfCross(輪)){最後の理由='自己交差';continue;}// 【面積は2倍面積の整数で厳密に比べる】共有部分は面積0なので、つないだ輪は A と B の和になる。
 //   重なり・向き違い・誤った区間のどれでも崩れる＝**一番強い検査**（監査）。許容誤差は置かない。
 const 面2=gsiRingArea2(輪),a2=gsiRingArea2(A),b2=gsiRingArea2(B);if(!(面2>0)){最後の理由='向きが反転した';continue;}// 枠で切った断片は境目の点が小数になり得る（gsiClipRingAxis）。そのときだけ相対1e-9 の誤差を許す
-const 和=Math.abs(a2)+Math.abs(b2),整数=輪.every(q=>Number.isInteger(q.x)&&Number.isInteger(q.y));if(整数?面2!==和:Math.abs(面2-和)>1e-9*和){最後の理由='面積が合わない('+面2+' ≠ '+和+')';continue;}return{輪};}return{理由:最後の理由};}// 切れた断片どうしをつなぐ。戻り: { items, つないだ, 試した, 理由 }
+const 和=Math.abs(a2)+Math.abs(b2),整数=輪.every(q=>Number.isInteger(q.x)&&Number.isInteger(q.y));if(整数?面2!==和:Math.abs(面2-和)>1e-9*和){最後の理由='面積が合わない('+面2+' ≠ '+和+')';continue;}return{輪};}{const c=gsiMergeRingPairCancel(A,B,ext);if(c.輪)return c;}return{理由:最後の理由};}// ══ 共有する辺を打ち消してつなぐ・2026-12-07 ユーザー報告「なんでこれ斜めで2つに分かれてるの」══
+// 【症状】日本製鉄大分の大きな建物（約10万m²）が、タイルの境目（経度 131.6491699＝z15 の x=28367 の縁）で2つの建物に分かれた。
+//   図面を範囲に合わせて回しているので、南北の境目が斜めの線に見える。
+// 【原因】境目の上に切り欠きがあり、2つの断片が境目の線を2〜3か所で共有する。gsiMergeRingPair は「共有する区間が1か所」の形しかつながない。
+// 【作り方】A・B（どちらも外周は正の向き・整数の通し座標）の辺を、相手の頂点が辺の途中にあればそこで割る。
+//   向きが逆の同じ辺（A の u→v と B の v→u）を打ち消し、残った辺をたどって輪にする（2つの多角形の和の外周）。
+// 【つなぐ条件（どれか外れたらつながない＝fail-closed）】
+//   打ち消した辺は全部、軸に平行でタイルの縁の上（境目で切った面）／残りの辺で各頂点から出る辺がちょうど1本／輪が1つだけ
+//   （穴ができる形は扱わない）／頂点の重なり・自己交差なし／面積が A＋B と一致（整数で厳密）。
+//   旗 globalThis.__GSI_STITCH_CANCEL = false で従来（つながない）
+function gsiMergeRingPairCancel(A,B,ext){if(typeof globalThis!=='undefined'&&globalThis.__GSI_STITCH_CANCEL===false)return{理由:'旗で切'};if(!Array.isArray(A)||!Array.isArray(B)||A.length<3||B.length<3)return{理由:'点が足りない'};if(!(gsiRingArea2(A)>0)||!(gsiRingArea2(B)>0))return{理由:'向きが正でない'};// 辺の途中にある相手の頂点で割る（一直線上で辺の中だけ・端点は除く）
+const 割る=(P,Q)=>{const 出=[];for(let i=0;i<P.length;i++){const u=P[i],v=P[(i+1)%P.length];出.push(u);const dx=v.x-u.x,dy=v.y-u.y,L2=dx*dx+dy*dy;if(!L2)continue;const 中=[];for(const q of Q){if((q.x-u.x)*dy-(q.y-u.y)*dx!==0)continue;// 一直線上でない
+const t=((q.x-u.x)*dx+(q.y-u.y)*dy)/L2;if(t>0&&t<1)中.push({t,q});}中.sort((a,b)=>a.t-b.t);for(const{q}of 中){const r=出[出.length-1];if(r.x!==q.x||r.y!==q.y)出.push({x:q.x,y:q.y});}}return 出;};const A2=割る(A,B),B2=割る(B,A);const 鍵=q=>q.x+','+q.y;const 辺鍵=(u,v)=>鍵(u)+'>'+鍵(v);const 辺ら=[];for(const P of[A2,B2])for(let i=0;i<P.length;i++){const u=P[i],v=P[(i+1)%P.length];if(u.x===v.x&&u.y===v.y)continue;辺ら.push({u,v});}const 数=new Map();for(const e of 辺ら){const k=辺鍵(e.u,e.v);数.set(k,(数.get(k)||0)+1);}for(const[k,n]of 数)if(n>1)return{理由:'同じ向きの辺が重なる'};const 消=new Set();let 打消=0;for(const e of 辺ら){if(!数.has(辺鍵(e.v,e.u)))continue;// 打ち消す辺は軸に平行で、タイルの縁の上（境目で切った面）だけ
+if(e.u.x!==e.v.x&&e.u.y!==e.v.y)return{理由:'打ち消す辺が斜め'};if(ext>0){const 縁=e.u.x===e.v.x?e.u.x%ext===0:e.u.y%ext===0;if(!縁)return{理由:'打ち消す辺がタイルの縁にない'};}消.add(辺鍵(e.u,e.v));打消++;}if(!打消)return{理由:'打ち消す辺なし'};const 残=辺ら.filter(e=>!消.has(辺鍵(e.u,e.v)));const 出る=new Map();for(const e of 残){const k=鍵(e.u);if(出る.has(k))return{理由:'頂点から出る辺が2本'};出る.set(k,e);}// たどる
+const 輪=[];let e=残[0];const 済=new Set();while(e&&!済.has(e)){済.add(e);輪.push(e.u);e=出る.get(鍵(e.v));}if(済.size!==残.length)return{理由:'輪が2つ以上'};if(輪.length<3)return{理由:'つないだ輪が3点未満'};for(let i=0;i<輪.length;i++){const q=輪[i],r=輪[(i+1)%輪.length];if(q.x===r.x&&q.y===r.y)return{理由:'頂点が重なる'};}if(typeof _gsiSelfCross==='function'&&_gsiSelfCross(輪))return{理由:'自己交差'};const 面2=gsiRingArea2(輪),和=Math.abs(gsiRingArea2(A))+Math.abs(gsiRingArea2(B));const 整数=輪.every(q=>Number.isInteger(q.x)&&Number.isInteger(q.y));if(!(面2>0))return{理由:'向きが反転した'};if(整数?面2!==和:Math.abs(面2-和)>1e-9*和)return{理由:'面積が合わない('+面2+' ≠ '+和+')'};return{輪,打ち消した辺:打消};}// 切れた断片どうしをつなぐ。戻り: { items, つないだ, 試した, 理由 }
 // 【突き合わせは間引き前の整数の通し座標】item の `_生` を使う。
 //   間引き（gsiThinRing）の後だと片方の点だけが落ちて共有列の端がずれる（実測 5点→4点）。
 // 【融合したら間引き直して緯度経度に戻す】ring の作り方を2通り持たない。
@@ -6487,7 +6503,7 @@ const _縁=(輪,ext)=>輪.some(q=>q.x%ext===0||q.y%ext===0);// 【点を共有�
 const _索引で=!(typeof globalThis!=='undefined'&&globalThis.__GSI_STITCH_INDEX===false);const _順位=new Map(順.map((i,k)=>[i,k]));const _点索引=new Map();// 'x,y' → Set(断片の番号)
 const _点鍵=q=>q.x+','+q.y;const _索引に足す=i=>{const P=生[i]&&生[i]._生;if(!P)return;for(const q of P){const k=_点鍵(q);let S=_点索引.get(k);if(!S)_点索引.set(k,S=new Set());S.add(i);}};const _索引から外す=(i,P)=>{if(!P)return;for(const q of P){const S=_点索引.get(_点鍵(q));if(S)S.delete(i);}};const _相手=i=>{if(!_索引で)return 順;const 集=new Set();for(const q of 生[i]._生){const S=_点索引.get(_点鍵(q));if(S)for(const j of S)if(j!==i)集.add(j);}return[...集].sort((x,y)=>_順位.get(x)-_順位.get(y));};if(_索引で)for(const i of 順)_索引に足す(i);for(let 回=0;回<4;回++){let 変=false;for(const i of 順){const a=生[i];if(!a||!Array.isArray(a._生))continue;for(const j of _相手(i)){if(j===i)continue;const b=生[j];if(!b||!Array.isArray(b._生))continue;// 同じレイヤ・同じ種別コードだけ（普通建物と無壁舎を融合しない＝ユーザー裁定の担保）
 if(a.layer!==b.layer||a.ftCode!==b.ftCode)continue;// 同じ z・同じ ext・**別のタイル**だけ（同じタイル内の隣接は融合しない）
-if(a._z!==b._z||a._ext!==b._ext)continue;if(a._tx===b._tx&&a._ty===b._ty)continue;試した++;const r=gsiMergeRingPair(a._生,b._生);if(!r.輪){数(r.理由||'不明');continue;}const 細=gsiThinRing(r.輪,a._単位m||1);if(細.length<3){数('間引きで3点未満');continue;}// 融合を取り消す（監査）
+if(a._z!==b._z||a._ext!==b._ext)continue;if(a._tx===b._tx&&a._ty===b._ty)continue;試した++;const r=gsiMergeRingPair(a._生,b._生,a._ext);if(!r.輪){数(r.理由||'不明');continue;}const 細=gsiThinRing(r.輪,a._単位m||1);if(細.length<3){数('間引きで3点未満');continue;}// 融合を取り消す（監査）
 const ll=細.map(q=>({lat:gsiTileYToLat(q.y/a._ext,a._z),lng:gsiTileXToLng(q.x/a._ext,a._z)}));// 【key は構成を全部持つ】融合後に新しい key だけにすると、取り込み済みの図で
 //   A・B の上に AB が重なる。どれか既存なら重複として弾けるようにする。
 const _ks=[...(a._keys||[a.key]),...(b._keys||[b.key])];if(_索引で){_索引から外す(i,a._生);_索引から外す(j,b._生);}生[i]={...a,ring:ll,_生:r.輪,_keys:_ks,cut:_縁(r.輪,a._ext)};生[j]=null;if(_索引で)_索引に足す(i);つないだ++;変=true;数('つないだ');break;}}if(!変)break;}// 【隣のタイルの完全な形に丸ごと含まれる断片は捨てる・2026-11-27】
