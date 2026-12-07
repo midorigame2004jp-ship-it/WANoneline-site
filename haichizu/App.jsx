@@ -473,28 +473,13 @@ function _bldPtsSame(a, b) {
 //   'sector' 扇形 ／ 'stair' 螺旋階段 ／ 'helix' らせん ／ 'tank' タンク
 const BLD_LEGACY_TOOLS = ['sector', 'stair', 'helix', 'tank'];
 const NEW_BLD_H_M = 10;
-// 【地図から取り込む建物の仮の高さ（種類ごと・メートル）・2026-12-07】
-//   ユーザー判断「（PLATEAU は全国の約2割なので）2割ならプラトーはやめる」。
-//   国土地理院の標高は地面だけで建物の高さは取れない・建物の地物にも高さは無い（§87）ので、
-//   地物の種類（普通建物＝3階未満か木造／堅ろう建物＝鉄筋コンクリート等で3階以上／高層建物）から仮の高さを置く。
-//   どれも実測ではないので _src.高さ未確定 は立てたまま（建物エディタで高さを打てば外れる）。
-//   表に無い種類（タンク・取り込み元が種類を持たない物）は従来どおり NEW_BLD_H_M。
-//   取り込み元が実測の高さ（it.height）を渡したときはそちらが先。
-//   旗 window.__IMPORT_HEIGHT_BY_KIND = false で従来（種類によらず一律 NEW_BLD_H_M）＝陽性対照。
-const IMPORT_KIND_HEIGHT_M = {
-  普通建物: 7,       // 2階建て相当
-  堅ろう建物: 12,    // 3〜4階相当
-  高層建物: 30,      // 10階程度
-  普通無壁舎: 4,     // 屋根だけ（車庫・物置の屋根など）
-  堅ろう無壁舎: 6,
-};
-// 取り込む建物1件の高さ（メートル）と、その決め方。高さを決める所はここ1つ（取り込み・検査が同じ物を呼ぶ）
+// 【地図から取り込む建物の高さ・2026-12-07 ユーザー裁定「建物によって差はつけない。10mとする」】
+//   国土地理院の標高は地面だけ・建物の地物にも高さは無い（§87）。PLATEAU は全国の約2割なので使わない（同日の判断）。
+//   種類（普通・堅ろう・高層・無壁舎）で仮の高さを変える案も試したが、裁定で**種類によらず一律 NEW_BLD_H_M**。
+//   取り込み元が実測の高さ（it.height）を渡したときだけそちらを使う。どちらも _src.高さの決め方 に残す。
+//   高さを決めるのはここ1つ（取り込み・検査が同じ物を呼ぶ）。
 function importHeightOf(it) {
   if (it && typeof it.height === 'number' && it.height > 0) return { 高: it.height, 決め方: '実測' };
-  const 種 = it && it.種別;
-  const 種類で = !(typeof window !== 'undefined' && window.__IMPORT_HEIGHT_BY_KIND === false);
-  if (種類で && 種 && Object.prototype.hasOwnProperty.call(IMPORT_KIND_HEIGHT_M, 種))
-    return { 高: IMPORT_KIND_HEIGHT_M[種], 決め方: '種類の仮' };
   return { 高: NEW_BLD_H_M, 決め方: '一律の仮' };
 }
 function _bldZMpp() {
@@ -2850,7 +2835,7 @@ window.App = function App() {
       // 【高さがあれば使う・2026-11-23】取り込み元が高さ（m）を渡せばそれを使う。
       //   国土地理院のベクトルタイルには高さが無いので、そちらは仮の値のまま。
       //   どちらから来たかは _src.由来 に残す（取り込み元ごとに分岐を増やさない）。
-      // 【種類ごとの仮の高さ・2026-12-07】決めるのは importHeightOf 1つ（実測 → 種類の仮 → 一律の仮）
+      // 【高さ・2026-12-07】決めるのは importHeightOf 1つ（実測があればそれ・無ければ一律 NEW_BLD_H_M）
       const _高さ = importHeightOf(it);
       const 高 = _高さ.高;
       // 【地面の高さに乗せる（GL補正）・2026-11-26 ユーザー報告「すべて地下に建物があるかのよう」】

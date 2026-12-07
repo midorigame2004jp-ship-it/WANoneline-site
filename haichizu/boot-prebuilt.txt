@@ -1,4 +1,4 @@
-3604934-10jznmb
+3604331-1quy5j8
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;// ===== models/equipmentMaster.js =====
 /**
  * equipmentMaster.js
@@ -8945,20 +8945,12 @@ function _bldPtsSame(a,b){if(a===b)return true;if(!a||!b||a.length!==b.length)re
 // 【失敗例の作図ボタン・2026-10-04】形ごとに個別実装してしまったもの。
 //   ツールバーから引っ込める対象をここ1か所で決める（ボタンごとに if を書かない）。
 //   'sector' 扇形 ／ 'stair' 螺旋階段 ／ 'helix' らせん ／ 'tank' タンク
-const BLD_LEGACY_TOOLS=['sector','stair','helix','tank'];const NEW_BLD_H_M=10;// 【地図から取り込む建物の仮の高さ（種類ごと・メートル）・2026-12-07】
-//   ユーザー判断「（PLATEAU は全国の約2割なので）2割ならプラトーはやめる」。
-//   国土地理院の標高は地面だけで建物の高さは取れない・建物の地物にも高さは無い（§87）ので、
-//   地物の種類（普通建物＝3階未満か木造／堅ろう建物＝鉄筋コンクリート等で3階以上／高層建物）から仮の高さを置く。
-//   どれも実測ではないので _src.高さ未確定 は立てたまま（建物エディタで高さを打てば外れる）。
-//   表に無い種類（タンク・取り込み元が種類を持たない物）は従来どおり NEW_BLD_H_M。
-//   取り込み元が実測の高さ（it.height）を渡したときはそちらが先。
-//   旗 window.__IMPORT_HEIGHT_BY_KIND = false で従来（種類によらず一律 NEW_BLD_H_M）＝陽性対照。
-const IMPORT_KIND_HEIGHT_M={普通建物:7,// 2階建て相当
-堅ろう建物:12,// 3〜4階相当
-高層建物:30,// 10階程度
-普通無壁舎:4,// 屋根だけ（車庫・物置の屋根など）
-堅ろう無壁舎:6};// 取り込む建物1件の高さ（メートル）と、その決め方。高さを決める所はここ1つ（取り込み・検査が同じ物を呼ぶ）
-function importHeightOf(it){if(it&&typeof it.height==='number'&&it.height>0)return{高:it.height,決め方:'実測'};const 種=it&&it.種別;const 種類で=!(typeof window!=='undefined'&&window.__IMPORT_HEIGHT_BY_KIND===false);if(種類で&&種&&Object.prototype.hasOwnProperty.call(IMPORT_KIND_HEIGHT_M,種))return{高:IMPORT_KIND_HEIGHT_M[種],決め方:'種類の仮'};return{高:NEW_BLD_H_M,決め方:'一律の仮'};}function _bldZMpp(){return typeof METERS_PER_PX==='number'&&METERS_PER_PX>0?METERS_PER_PX:0.1;}function _bldZUnitOn(){return!(typeof window!=='undefined'&&window.__BLD_Z_METERS===false);}function _bldZPx(zM){return _bldZUnitOn()?(zM||0)/_bldZMpp():zM||0;}function _bldZM(zPx){return _bldZUnitOn()?(zPx||0)*_bldZMpp():zPx||0;}// ── 地形（標高メッシュ）の高さの単位（2026-11-22 advisor監査）──
+const BLD_LEGACY_TOOLS=['sector','stair','helix','tank'];const NEW_BLD_H_M=10;// 【地図から取り込む建物の高さ・2026-12-07 ユーザー裁定「建物によって差はつけない。10mとする」】
+//   国土地理院の標高は地面だけ・建物の地物にも高さは無い（§87）。PLATEAU は全国の約2割なので使わない（同日の判断）。
+//   種類（普通・堅ろう・高層・無壁舎）で仮の高さを変える案も試したが、裁定で**種類によらず一律 NEW_BLD_H_M**。
+//   取り込み元が実測の高さ（it.height）を渡したときだけそちらを使う。どちらも _src.高さの決め方 に残す。
+//   高さを決めるのはここ1つ（取り込み・検査が同じ物を呼ぶ）。
+function importHeightOf(it){if(it&&typeof it.height==='number'&&it.height>0)return{高:it.height,決め方:'実測'};return{高:NEW_BLD_H_M,決め方:'一律の仮'};}function _bldZMpp(){return typeof METERS_PER_PX==='number'&&METERS_PER_PX>0?METERS_PER_PX:0.1;}function _bldZUnitOn(){return!(typeof window!=='undefined'&&window.__BLD_Z_METERS===false);}function _bldZPx(zM){return _bldZUnitOn()?(zM||0)/_bldZMpp():zM||0;}function _bldZM(zPx){return _bldZUnitOn()?(zPx||0)*_bldZMpp():zPx||0;}// ── 地形（標高メッシュ）の高さの単位（2026-11-22 advisor監査）──
 // 【従来】terrainToMesh の zScale が「1m = 1px × 強調倍率」。proj はグリッドpx を受けるので、
 //   1px = 0.1m の図面では実寸の 1/10 だった。強調倍率の既定 3 でも実寸の 0.3 倍。
 // 【いま】格子はメートルで持ち、描く入口で建屋と同じ換算 _bldZPx を1回通す。強調の既定は 1（実寸）。
@@ -9673,7 +9665,7 @@ let _この円=null;if(shape&&shape.type==='circle'&&it.種別==="タンク"&&!(
 if(!まとめない){既.delete(it.key);_まとめる.push({it,相手:同じ});continue;}}_この円={cx:shape.cx,cy:shape.cy,r:shape.r};タンクの円.push(_この円);}const 点=shape&&typeof blockShapePoints==="function"?blockShapePoints(shape):pts;c++;// 【高さがあれば使う・2026-11-23】取り込み元が高さ（m）を渡せばそれを使う。
 //   国土地理院のベクトルタイルには高さが無いので、そちらは仮の値のまま。
 //   どちらから来たかは _src.由来 に残す（取り込み元ごとに分岐を増やさない）。
-// 【種類ごとの仮の高さ・2026-12-07】決めるのは importHeightOf 1つ（実測 → 種類の仮 → 一律の仮）
+// 【高さ・2026-12-07】決めるのは importHeightOf 1つ（実測があればそれ・無ければ一律 NEW_BLD_H_M）
 const _高さ=importHeightOf(it);const 高=_高さ.高;// 【地面の高さに乗せる（GL補正）・2026-11-26 ユーザー報告「すべて地下に建物があるかのよう」】
 //   地面を作っていればその高さに置く。作っていなければ従来どおり 0（fail-closed）。
 //   ★見るのは **terrainDraw**（海抜基準・地面の上下を反映した、面と道路の塗りが見るのと同じ物）。
