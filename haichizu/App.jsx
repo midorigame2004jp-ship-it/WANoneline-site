@@ -1675,14 +1675,57 @@ window.App = function App() {
   const [segWp, setSegWp] = useState({});
   const [wpZ, setWpZ] = useState({});       // セグメント折れ点のZ値
   // 建屋データ（複数ブロック対応）
-  const [buildings, setBuildings] = useState(INIT_BUILDINGS);
+  // 【引いている間は仮の形を重ねて見せる・2026-12-08 ユーザー指示「作図中はその図だけ仮想で動くような処理にできないのか？
+  //   単線結線図のグループ枠をつかんで移動するときも接続をリアルタイムにせず仮置き移動しmouseup時に正式移動としていた」】
+  //   押し出し（回す）の矢印を引くたびに建屋の記録を書き換えると、記録→立体の作り直し→描き直しで画面全体を3〜4回作り直していた
+  //   （実測: 建物 3,708件で矢印の1歩 中央 約106ms）。引いている間は記録（buildings本・solids本）を書かず、
+  //   仮の形（仮の建屋＝その建屋の新しい記録と立体）を**記録の外側に重ねて**全部の図（3次元図・平面図・断面図・側面図）へ見せ、
+  //   離したときに同じ記録を1回だけ書く。読み手（図・寸法・取っ手）は重ねた buildings / solids を読む。
+  //   記録そのもの（buildingsRef・solidsRef・取り消しの記録・立体の作り直し）は buildings本 / solids本 を読む＝仮の形は保存・取り消しに入らない。
+  //   旗 window.__SKETCH_DRAG_VIRTUAL = false で従来（引くたびに記録を書く）＝陽性対照
+  const [buildings本, setBuildings] = useState(INIT_BUILDINGS);
+  const [仮の建屋, set仮の建屋] = useState(null);   // { bid, base: 元の記録, bld: 仮の記録, blocks, 印, 立体: [], 立体の番: Map(ブロック番号→立体の列) }
+  // 仮の形を重ねてよいのは、記録のその建屋がまだ「仮を作った元」か「仮をそのまま書いた物」のときだけ（ほかで変わっていたら記録が勝つ）
+  const _仮を重ねるか = (本) => { if (!仮の建屋) return -1;
+    const i = (本 || []).findIndex(b => b && b.id === 仮の建屋.bid); if (i < 0) return -1;
+    const x = 本[i]; return (x === 仮の建屋.base || x === 仮の建屋.bld) ? i : -1; };
+  const buildings = useMemo(() => {
+    const i = _仮を重ねるか(buildings本); if (i < 0 || buildings本[i] === 仮の建屋.bld) return buildings本;
+    const a = buildings本.slice(); a[i] = 仮の建屋.bld; return a;
+  }, [buildings本, 仮の建屋]);
+  // 検査用（製品は読まない）: 図に見えている建屋（仮の形を重ねた物）と仮の形そのもの
+  const 見る建屋Ref = useRef(buildings); 見る建屋Ref.current = buildings;
+  const 仮の建屋Ref = useRef(仮の建屋); 仮の建屋Ref.current = 仮の建屋;
   const bldCounter = useRef(INIT_BUILDINGS.length);
   const [siteBaseElev, setSiteBaseElev] = useState(null); // 3Dビューから取得した地表標高
-  const flatBlocks = useMemo(() => flattenBuildings(buildings), [buildings]);
+  // 【建物ごとに控える・2026-12-08】押し出しの矢印を引くと建屋1件の記録が変わるたびに、全部の建物（3,708件）を平らにし直していた。
+  //   平らにした結果は建屋の記録（同じオブジェクト）だけから決まるので、建屋ごとに控えてつなぐ（並び・中身は同じ）。
+  //   旗 window.__FLAT_BLOCKS_MEMO = false で従来（毎回全部）
+  const _平らの控え = useRef(new WeakMap());
+  const flatBlocks = useMemo(() => {
+    if (typeof window !== 'undefined' && window.__FLAT_BLOCKS_MEMO === false) return flattenBuildings(buildings);
+    const out = [];
+    for (const bld of (buildings || [])) {
+      let a = _平らの控え.current.get(bld);
+      if (!a) { a = flattenBuildings([bld]); _平らの控え.current.set(bld, a); }
+      for (const q of a) out.push(q);
+    }
+    return out;
+  }, [buildings]);
   // 面ベースソリッドモデル: state管理。buildings変更時に再生成、pushpull時に直接更新
-  const [solids, setSolids] = useState(() => buildingsToSolids(INIT_BUILDINGS));
-  const solidsRef = useRef(solids);
-  solidsRef.current = solids;
+  const [solids本, setSolids] = useState(() => buildingsToSolids(INIT_BUILDINGS));
+  const solidsRef = useRef(solids本);
+  solidsRef.current = solids本;
+  // 図が読む立体（引いている間はその建屋の立体を仮の形の立体に差し替える。並びは元の位置のまま＝GPU の形の使い回しが効く）
+  const solids = useMemo(() => {
+    if (_仮を重ねるか(buildings本) < 0 || !仮の建屋.立体) return solids本;
+    const 仮 = 仮の建屋.立体; if (仮.length && (solids本 || []).includes(仮[0])) return solids本;   // もう記録の立体になっている
+    const out = []; let 入れた = false;
+    for (const sd of (solids本 || [])) { if (sd && sd.buildingId === 仮の建屋.bid) { if (!入れた) { for (const q of 仮) out.push(q); 入れた = true; } } else out.push(sd); }
+    if (!入れた) for (const q of 仮) out.push(q);
+    return out;
+  }, [solids本, 仮の建屋, buildings本]);
+  const 見る立体Ref = useRef(solids); 見る立体Ref.current = solids;   // 検査用（製品は読まない）: 図に見えている立体
   // 【棟の大きさ・2026-10-28 ユーザー指摘】
   //   「寸法を合わせる処理も寸法を見ることもできないだろ」
   //   作った物の大きさ・下端・上端が読めないと、次の形をどこへ合わせるか決められない。
@@ -1696,7 +1739,11 @@ window.App = function App() {
   //   変わるたびに、全部の建物（3,708件）の頂点をなめ直していた。立体は不変更新なので、立体ごとの外接箱を控えて合わせる（結果は同じ）。
   //   旗 window.__VIEW_SOLID_MEMO = false で従来（毎回全部なめる）
   const _立体の箱の控え = useRef(new WeakMap());
-  const ブロックの箱 = useMemo(() => {
+  // 【引いている間は1件だけ差し替える・2026-12-08】押し出しの矢印を引いている間（仮の形を重ねている間）は、
+  //   記録の立体（solids本）から作った物を使い回し、引いている建屋の分だけ仮の立体から作って差し替える（全部をなめ直さない）。
+  //   結果の中身は全部から作り直したときと同じ（並びだけ違う）。旗 window.__VIRTUAL_VIEW_PATCH = false で従来（重ねた立体ぜんぶから作る）
+  const _仮だけ差し替えるか = () => !(typeof window !== 'undefined' && window.__VIRTUAL_VIEW_PATCH === false) && !!仮の建屋 && _仮を重ねるか(buildings本) >= 0;
+  const _箱を作る = (立体ら) => {
     const 箱 = {};
     const _控える = !(typeof window !== 'undefined' && window.__VIEW_SOLID_MEMO === false);
     const 一つ = (sd) => {
@@ -1713,7 +1760,7 @@ window.App = function App() {
       if (_控える) _立体の箱の控え.current.set(sd, e);
       return e;
     };
-    (solids || []).forEach(sd => {
+    (立体ら || []).forEach(sd => {
       const bid = sd && sd.buildingId; if (!bid) return;
       const k = bid + '|' + (sd.blockIdx != null ? sd.blockIdx : 0);
       const b = 一つ(sd); if (!b.有) return;
@@ -1724,7 +1771,15 @@ window.App = function App() {
       if (b.z0 < e.z0) e.z0 = b.z0; if (b.z1 > e.z1) e.z1 = b.z1;
     });
     return 箱;
-  }, [solids]);
+  };
+  const ブロックの箱本 = useMemo(() => _箱を作る(solids本), [solids本]);
+  const ブロックの箱 = useMemo(() => {
+    if (solids === solids本) return ブロックの箱本;
+    if (!_仮だけ差し替えるか()) return _箱を作る(solids);
+    const bid = 仮の建屋.bid, 箱 = {};
+    for (const k in ブロックの箱本) if (ブロックの箱本[k].bid !== bid) 箱[k] = ブロックの箱本[k];
+    return Object.assign(箱, _箱を作る(仮の建屋.立体));
+  }, [ブロックの箱本, solids, solids本, 仮の建屋]);
   // ══ 2D の図面も3次元図と同じ立体から作る・2026-12-05 ══
   //   ユーザー裁定「3次元図と断面図や側面図・平面図・矢視図は常に矛盾があってはならない。どれかの図面で作ったときにほかの図面にも合うように生成しろ」。
   //   2D の図面は建屋の記録（底面 points × 下端〜上端）の四角で描いていた。置く（_place）・倒す・並べる・回す・掃引・上面の傾き・押し引きで
@@ -1742,20 +1797,20 @@ window.App = function App() {
     if (c && c.blk === blk) return c.r;
     const r = vsIsPlainPrism(a, blk); _四角どおりの控え.current.set(a[0], { blk, r }); return r;
   };
-  const _図の形 = useMemo(() => {
+  const _図の形を作る = (立体ら, 建屋ら, 箱ら) => {
     const 建屋 = new Map(), ブロック = new Map(), 平面ずれ = new Set();
     if ((typeof window !== 'undefined' && window.__VIEW_FROM_SOLID === false) || typeof vsIsPlainPrism !== 'function') return { 建屋, ブロック, 平面ずれ };
     const 組 = new Map();
-    for (const sd of (solids || [])) { if (!sd || !sd.buildingId) continue;
+    for (const sd of (立体ら || [])) { if (!sd || !sd.buildingId) continue;
       const k = sd.buildingId + '|' + (sd.blockIdx != null ? sd.blockIdx : 0); let a = 組.get(k); if (!a) 組.set(k, a = []); a.push(sd); }
-    for (const b of (buildings || [])) {
+    for (const b of (建屋ら || [])) {
       let 違う = false;
       (b.blocks || []).forEach((blk, bi) => {
         const k = b.id + '|' + bi, a = 組.get(k);
         if (!a || !a.length || _四角どおりか(a, blk)) return;
         違う = true; ブロック.set(k, a);
         // 底面の輪郭（points）が上から見た外形どおりでない（回す・倒す・掃引など）＝平面図の頂点の印を出さない
-        const e = ブロックの箱[k], pts = (blk.points || []).filter(q => q && q.x != null);
+        const e = 箱ら[k], pts = (blk.points || []).filter(q => q && q.x != null);
         if (e && pts.length >= 3) { const xs = pts.map(q => q.x), ys = pts.map(q => q.y);
           if (Math.abs(Math.min(...xs) - e.x0) > 0.5 || Math.abs(Math.max(...xs) - e.x1) > 0.5
             || Math.abs(Math.min(...ys) - e.y0) > 0.5 || Math.abs(Math.max(...ys) - e.y1) > 0.5) 平面ずれ.add(k); }
@@ -1763,8 +1818,35 @@ window.App = function App() {
       if (違う) { const 全 = []; (b.blocks || []).forEach((_, bi) => { const a = 組.get(b.id + '|' + bi); if (a) 全.push(...a); }); 建屋.set(b.id, 全); }
     }
     return { 建屋, ブロック, 平面ずれ };
-  }, [solids, buildings, ブロックの箱]);
+  };
+  const _図の形本 = useMemo(() => _図の形を作る(solids本, buildings本, ブロックの箱本), [solids本, buildings本, ブロックの箱本]);
+  const _図の形 = useMemo(() => {
+    if (solids === solids本 && buildings === buildings本) return _図の形本;
+    if (!_仮だけ差し替えるか()) return _図の形を作る(solids, buildings, ブロックの箱);
+    // 引いている建屋の分だけ仮の立体から作り、記録から作った物に差し替える（ほかの建屋の外形の控えはそのまま効く）
+    const bid = 仮の建屋.bid, 頭 = bid + '|';
+    const 一 = _図の形を作る(仮の建屋.立体, [仮の建屋.bld], ブロックの箱);
+    const 建屋 = new Map(_図の形本.建屋); 建屋.delete(bid); for (const [k, v] of 一.建屋) 建屋.set(k, v);
+    const ブロック = new Map(); for (const [k, v] of _図の形本.ブロック) if (!k.startsWith(頭)) ブロック.set(k, v);
+    for (const [k, v] of 一.ブロック) ブロック.set(k, v);
+    const 平面ずれ = new Set(); for (const k of _図の形本.平面ずれ) if (!k.startsWith(頭)) 平面ずれ.add(k);
+    for (const k of 一.平面ずれ) 平面ずれ.add(k);
+    return { 建屋, ブロック, 平面ずれ };
+  }, [_図の形本, solids, solids本, buildings, buildings本, 仮の建屋, ブロックの箱]);
   if (typeof window !== 'undefined') window.__viewFromSolidForCheck = () => ({ 建屋: [..._図の形.建屋.keys()], ブロック: _図の形.ブロック.size });   // 検査用（製品は読まない）
+  // 検査用（製品は読まない）: 1件だけ差し替えた外接箱・図の形が、重ねた立体ぜんぶから作り直した物と同じか
+  if (typeof window !== 'undefined') window.__virtualPatchEqForCheck = () => {
+    const 違い = [];
+    const 全箱 = _箱を作る(solids), ks1 = Object.keys(ブロックの箱).sort(), ks2 = Object.keys(全箱).sort();
+    if (ks1.join(',') !== ks2.join(',')) 違い.push('外接箱の鍵 ' + ks1.length + '/' + ks2.length);
+    else for (const k of ks1) { const a = ブロックの箱[k], b = 全箱[k]; if (['x0', 'x1', 'y0', 'y1', 'z0', 'z1'].some(q => a[q] !== b[q])) { 違い.push('外接箱 ' + k); break; } }
+    const 全形 = _図の形を作る(solids, buildings, 全箱);
+    const 同じMap = (A, B) => A.size === B.size && [...A.keys()].every(k => { const x = A.get(k), y = B.get(k); return Array.isArray(x) && Array.isArray(y) && x.length === y.length && x.every((q, i) => q === y[i]); });
+    if (!同じMap(_図の形.建屋, 全形.建屋)) 違い.push('図の形の建屋');
+    if (!同じMap(_図の形.ブロック, 全形.ブロック)) 違い.push('図の形のブロック');
+    if ([..._図の形.平面ずれ].sort().join(',') !== [...全形.平面ずれ].sort().join(',')) 違い.push('平面ずれ');
+    return { 同じ: 違い.length === 0, 違い, 差し替え: solids !== solids本, 外接箱: ks1.length, 図の形の建屋: _図の形.建屋.size };
+  };
   //   その向きから見た外形（建屋ごと）。向き: 'plan'（上から・x,y）／'elev'（断面図・x と高さ）／'side'（側面図・y と高さ）
   //   立体が変わらなければ作り直さない（立体の列ごとに控える）。四角どおりの建屋は null（呼ぶ側は今まで通り）
   const _外形の控え = useRef(new WeakMap());
@@ -1839,9 +1921,28 @@ window.App = function App() {
     }
     return out;
   };
+  // 【読まれた建屋の分だけ作る・2026-12-08】読み手は選んだ建屋の札だけ（棟の大きさ[selectedBld]）なのに、外接箱が変わるたびに
+  //   全部の建物（3,708件）の大きさの文字を作っていた（押し出しの矢印1歩で約5ms）。読まれたときにその建屋の分だけ作って控える。
+  //   旗 window.__BLD_SIZE_LAZY = false で従来（全部作る）
   const 棟の大きさ = useMemo(() => {
-    const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0)
-      ? METERS_PER_PX : 0.1;
+    const mpp0 = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+    if (!(typeof window !== 'undefined' && window.__BLD_SIZE_LAZY === false) && typeof Proxy === 'function') {
+      const 控え = new Map();
+      const 一件 = (bid) => {
+        let e = null;
+        for (const k in ブロックの箱) { const b = ブロックの箱[k]; if (!b || b.bid !== bid) continue;
+          if (!e) e = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity };
+          e.x0 = Math.min(e.x0, b.x0); e.x1 = Math.max(e.x1, b.x1);
+          e.y0 = Math.min(e.y0, b.y0); e.y1 = Math.max(e.y1, b.y1);
+          e.z0 = Math.min(e.z0, b.z0); e.z1 = Math.max(e.z1, b.z1); }
+        if (!e || !Number.isFinite(e.x0) || !Number.isFinite(e.z0)) return undefined;
+        return { 横: +((e.x1 - e.x0) * mpp0).toFixed(2), 奥: +((e.y1 - e.y0) * mpp0).toFixed(2),
+                 高: +(e.z1 - e.z0).toFixed(2), 下: +e.z0.toFixed(2), 上: +e.z1.toFixed(2) };
+      };
+      return new Proxy({}, { get: (t, bid) => { if (typeof bid !== 'string') return undefined;
+        if (!控え.has(bid)) 控え.set(bid, 一件(bid)); return 控え.get(bid); } });
+    }
+    const mpp = mpp0;
     const 箱 = {};
     Object.keys(ブロックの箱).forEach(k => { const b = ブロックの箱[k];
       const e = 箱[b.bid] || (箱[b.bid] = { x0: Infinity, x1: -Infinity,
@@ -1885,7 +1986,7 @@ window.App = function App() {
   // pushPullRect直接更新時: buildingsが変わるまで同期をブロック
   const _solidSyncBlockedForRef = useRef(null); // ブロック中のbuildings参照
   const _立体の控えRef = useRef(null);   // 建屋の記録（オブジェクト）→ ブロック番号 → 作った立体（変わっていない建屋は作り直さない）
-  const _prevBuildingsRef = useRef(buildings);
+  const _prevBuildingsRef = useRef(buildings本);
   // ══ ソリッドを作り直すべき変更か・2026-09-04 ══
   // 【症状】機器を1フレーム動かすたびに [SOLID_SYNC] が出て、建物のソリッドを丸ごと作り直していた。
   // 【原因】buildings の**参照が変わったか**だけで判定していた。機器・壁・扉の編集も
@@ -1906,21 +2007,21 @@ window.App = function App() {
     return true;
   };
   useEffect(() => {
-    if (_solidSyncBlockedForRef.current === buildings) return; // ブロック中
+    if (_solidSyncBlockedForRef.current === buildings本) return; // ブロック中
     if (ppDragRef.current) return; // pushpullドラッグ中はsolids再生成禁止
     // プレス/プルの設定窓が開いている間も同じ（下見を記録へ書き戻すたびに作り直すと、
     //   削り出した形では高さの差を2回当ててしまう）。閉じたときに「立体はいまの記録と合っている」と印を付ける
     if (ppSessRef.current && ppSessRef.current.種 === 'bld') return;
-    if (_prevBuildingsRef.current !== buildings) {
+    if (_prevBuildingsRef.current !== buildings本) {
       const prevBuildings = _prevBuildingsRef.current;
       // 【形に関係ない変更なら作り直さない】機器・壁・扉・階の編集はここで抜ける。
       // 参照だけ進めておけば、次に本当に形が変わったとき正しく比較できる
-      if (_solidInputsSame(prevBuildings, buildings)) {
-        _prevBuildingsRef.current = buildings;
+      if (_solidInputsSame(prevBuildings, buildings本)) {
+        _prevBuildingsRef.current = buildings本;
         return;
       }
-      console.warn('[SOLID_SYNC] buildings変更検出 → solids再生成', { blocked: false, bldCount: buildings?.length });
-      _prevBuildingsRef.current = buildings;
+      console.warn('[SOLID_SYNC] buildings変更検出 → solids再生成', { blocked: false, bldCount: buildings本?.length });
+      _prevBuildingsRef.current = buildings本;
       _solidSyncBlockedForRef.current = null;
 
       // 削り出し済みSolid (face数 > 期待値) は再生成せずzTop/zBottomデルタだけ適用
@@ -1959,7 +2060,7 @@ window.App = function App() {
       // 【探すのは表で・2026-11-30】建物ごとに立体の列・前の建物の列を頭から探していたので、建物の数の2乗の手間（約2,500件で約600万回）
       const _既存 = new Map((solidsRef.current || []).map(s => [s.id, s]));
       const _前の建物 = new Map((prevBuildings || []).map(b => [b.id, b]));
-      buildings.forEach(bld => {
+      buildings本.forEach(bld => {
         bld.blocks.forEach((blk, bi) => {
           const expectedId = bld.id + '_' + bi;
           const existing = _既存.get(expectedId);
@@ -2001,9 +2102,9 @@ window.App = function App() {
   });
   // CesiumMapから呼べるSolid直接更新関数（buildings同期をブロックする）
   const setSolidsDirect = useCallback((newSolids) => {
-    _solidSyncBlockedForRef.current = buildings;
+    _solidSyncBlockedForRef.current = buildings本;
     setSolids(newSolids);
-  }, [buildings]);
+  }, [buildings本]);
 
   // ══ CSG立体（bodies）・2026-09-26 ══
   // 【ここに置く理由】下の undo/redo が bodies も見るので、**宣言が先**でないと
@@ -2085,7 +2186,7 @@ window.App = function App() {
     合計MB: +(bldUndoRef.current.reduce((t, e) => t + ((e && e.大きさ) || 0), 0) / 1048576).toFixed(3),
     最後MB: +(((bldUndoRef.current[bldUndoRef.current.length - 1] || {}).大きさ || 0) / 1048576).toFixed(3) });
   const bldRedoRef = useRef([]);
-  const bldPrevRef = useRef({ bld: buildings, bodies: [], planes: [] });
+  const bldPrevRef = useRef({ bld: buildings本, bodies: [], planes: [] });
   const bldSnapRef = useRef(null);
   const bldTimerRef = useRef(null);
   const bldIsUndoRedoRef = useRef(false);
@@ -2120,8 +2221,8 @@ window.App = function App() {
   const _スケッチを戻すRef = useRef(null);
   const _窓がスケッチを持ったRef = useRef(false);   // 窓を閉じた段にスケッチの状態を添えた（同じ変化をスケッチの段で二重に積まない）
   const _スケッチの取り消しが有効か = () => !(typeof window !== 'undefined' && window.__SKETCH_UNDO === false);
-  const buildingsRef = useRef(buildings);
-  buildingsRef.current = buildings;
+  const buildingsRef = useRef(buildings本);
+  buildingsRef.current = buildings本;   // 記録そのもの（仮の形は入れない）
 
   // undo/redoエントリ: { bld: buildings[], sol: solids[]|null }
   // sol=null → buildings復元時にsolidsを自動再生成, sol有り → solidsも復元
@@ -2224,13 +2325,13 @@ window.App = function App() {
   const _時間で区切る = () => { if (押下中Ref.current && !(typeof window !== 'undefined' && window.__UNDO_DRAG_ONE_STEP === false)) return; bldCommitSnap(); };
   useEffect(() => {
     const prev = bldPrevRef.current;
-    bldPrevRef.current = { bld: buildings, bodies, areas: groundAreas, planes };
+    bldPrevRef.current = { bld: buildings本, bodies, areas: groundAreas, planes };
     if (bldIsUndoRedoRef.current) {
       bldIsUndoRedoRef.current = false;
       bldSnapRef.current = null;
       return;
     }
-    if (prev.bld === buildings && prev.bodies === bodies && prev.areas === groundAreas && prev.planes === planes) return;
+    if (prev.bld === buildings本 && prev.bodies === bodies && prev.areas === groundAreas && prev.planes === planes) return;
     // 【設定窓が開いている間は積まない・段U-3】下見の作り直しのたびに1段ずつ積むと、
     //   OK の後に Ctrl+Z を何回も押さないと消えない。OK で閉じたときに1段だけ積む（コマンドを閉じる）
     if (bldCmdRef.current) { bldCmdRef.current.変わった = true; return; }
@@ -2250,7 +2351,7 @@ window.App = function App() {
       bldTimerRef.current = setTimeout(_時間で区切る, 200);
     }
     bldRedoRef.current = [];
-  }, [buildings, bodies, groundAreas, planes, bldCommitSnap]);
+  }, [buildings本, bodies, groundAreas, planes, bldCommitSnap]);
 
   // ── コマンド（設定窓）の1段・段U-3 ──
   //   開いた瞬間に控えを撮り、閉じたときに「開いた時点と違えば」その控えを1段だけ積む。
@@ -3146,13 +3247,17 @@ window.App = function App() {
 
   // 【ブロックと建屋化を分ける・2026-10-12】作り直し（操作や数値を変えたとき）が
   //   同じ道を通るようにするため。引き抜きが先にこの形になっていたのに揃えた。
+  // 【引いている値で上書きして作る・2026-12-08】矢印を引いている間の仮の形（_仮を作るRef）は、まだ画面の状態に入っていない値
+  //   （引いている高さ・回す角）で作る。作り方を2つ書かないために、作る関数がこの上書きを読む（ふだんは空＝状態の値をそのまま使う）
+  const _上書きRef = useRef(null);
+  const _上書き = (k, v) => { const o = _上書きRef.current; return (o && o[k] != null) ? o[k] : v; };
   const 回すブロック = (軸, 輪郭, 下端M, 置く) => {
     if (!軸 || typeof makeRevolveBlock !== 'function') return null;
     const 断面 = 断面を作る(輪郭); if (!断面) return null;
     // 置く＝正準（鉛直軸）で作った回転体を、実際の軸（3Dの点と向き）へ合わせる
     const blk = makeRevolveBlock(断面,
       (下端M != null ? 下端M : sweepBaseM),
-      { at: { x: 軸.x, y: 軸.y }, sweepDeg: sweepRevDeg, place: 置く || null });
+      { at: { x: 軸.x, y: 軸.y }, sweepDeg: _上書き('sweepRevDeg', sweepRevDeg), place: 置く || null });
     if (!blk) return null;
     return Object.assign({ points: blk.points, zBottom: blk.zBottom, zTop: blk.zTop,
       sweep: blk.sweep }, _作図の入力(blk), { _label: '回転体' });
@@ -3190,7 +3295,8 @@ window.App = function App() {
     //   作り直し（寸法の打ち直し）も同じ関数を通る
     if (!軸 || typeof makeTwistBlock !== 'function') return null;
     const 断面 = 断面を作る(輪郭); if (!断面) return null;
-    const 高さ = Math.abs(sweepRiseM) > 1e-6 ? sweepRiseM : 4;
+    const _引く高さ = _上書き('sweepRiseM', sweepRiseM);
+    const 高さ = Math.abs(_引く高さ) > 1e-6 ? _引く高さ : 4;
     const zB = (下端M != null ? 下端M : (sweepBaseM || 0));
     // 【作業平面に垂直へ置く・2026-10-24 ユーザー裁定】
     //   正準では必ず真上(+z)へ引き抜く（makeLineSweep の契約は変えない）。
@@ -4987,6 +5093,43 @@ window.App = function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+  // 矢印のハンドルを引っ張っている状態（下の「3次元図のハンドルを引っ張る」の受け口）。作り直しの useEffect の依存に入れるのでここで宣言する
+  const [sketchDrag, setSketchDrag] = useState(null);
+  // 【作り直しの印と作り方は1か所・2026-12-08】記録を書く作り直し（下の useEffect）と、引いている間の仮の形（_仮を作るRef）が同じ式を通る
+  // 【通りと曲がり量も印に入れる・2026-10-19】入れないと、通りに点を足しても
+  //   曲がりを変えても『同じ入力』とみなされて作り直されない
+  const _作り直しの印 = () => JSON.stringify([sweepMode, sweepBaseM, _上書き('sweepRiseM', sweepRiseM), sweepTwistDeg, sweepR1,
+      revolveDir, _上書き('sweepRevDeg', sweepRevDeg), sweepTurnDeg, sweepUpright, bldDrawView, 作業平面,
+      polyPoints, revolveAxis, sweepWay, sweepBulgeM]);
+  // 【段1-b】立体へは展開した点を渡し（回す側らが鏡映・切断するので膨らみを持ち込まない）、
+  //   原本（膨らみ付きの頂点と作業平面）を棟に記録する。読み手はまだ無い（作った後に輪郭を直す段で使う。
+  //   円弧の側面に貼った機器の面の付け替えにも要る・advisor 監査）。名前は立体の目印 _sketch と紛れないように別
+  const _作り直しのブロックら = () => {
+    const _原本を添える = (b) => (sweepProfile === 'draw' && polyPoints.length)
+      ? Object.assign({}, b, { _sketchSrc: { pts: polyPoints.map(p => Object.assign({}, p)), 面: 作業平面 } }) : b;
+    return 輪郭のブロックら(輪郭の点列 || []).map(_原本を添える);
+  };
+  // 引いている値で仮の形を作る（記録は書かない）。毎回の描画で最新の作り方を控え、矢印を動かす処理（sketchDrag の mousemove）から呼ぶ。
+  //   高さ・回す角と仮の形を同じ1回の更新で入れるので、1歩で画面の作り直しは1回（記録→立体の作り直しの2回が無くなる）
+  const _仮を書いたRef = useRef(null);
+  const _仮を作るRef = useRef(null);
+  _仮を作るRef.current = (上書き) => {
+    if (typeof window !== 'undefined' && window.__SKETCH_DRAG_VIRTUAL === false) return null;
+    const bid = _作った物Ref.current; if (!bid) return null;
+    if (!(bldEditMode && bldDrawMode === 'sweep') || !立体にできるか() || typeof blockSolidsOf !== 'function') return null;
+    const base = (buildingsRef.current || []).find(x => x && x.id === bid); if (!base) return null;
+    _上書きRef.current = 上書き;
+    try {
+      const bs = _作り直しのブロックら(); if (!bs.length) return null;
+      const 印 = _作り直しの印();
+      const blocks = bs.map(_ブロックだけ);
+      const bld = Object.assign({}, base, { blocks });
+      const 立体 = [], 立体の番 = new Map();
+      blocks.forEach((blk, bi) => { const a = blockSolidsOf(bld, blk, bi) || []; 立体の番.set(bi, a); for (const q of a) 立体.push(q); });
+      return { bid, base, bld, blocks, 印, 立体, 立体の番 };
+    } catch (e) { console.warn('[仮の形] 作れなかった（従来どおり記録を書く）', e); return null; }
+    finally { _上書きRef.current = null; }
+  };
   useEffect(() => {
     // 【門は述語1つ・2026-10-24】ここに同じ条件を手書きしていたので、
     //   述語だけ直しても作り直しが走らない、が起きていた（advisor 指摘）
@@ -4997,18 +5140,26 @@ window.App = function App() {
         { 操作: sweepMode || null, 面: bldDrawView, 点: polyPoints.length, できた: false };
       return;
     }
-    // 【通りと曲がり量も印に入れる・2026-10-19】入れないと、通りに点を足しても
-    //   曲がりを変えても『同じ入力』とみなされて作り直されない
-    const 印 = JSON.stringify([sweepMode, sweepBaseM, sweepRiseM, sweepTwistDeg, sweepR1,
-      revolveDir, sweepRevDeg, sweepTurnDeg, sweepUpright, bldDrawView, 作業平面,
-      polyPoints, revolveAxis, sweepWay, sweepBulgeM]);
+    // 【引いている間は記録を書かない・2026-12-08】仮の形（仮の建屋）が全部の図に見せている。離したとき（sketchDrag が空になった）に下で書く
+    if (sketchDrag && 仮の建屋 && !(typeof window !== 'undefined' && window.__SKETCH_DRAG_VIRTUAL === false)) return;
+    const 印 = _作り直しの印();
     if (印 === _作った印Ref.current) return;
-    // 【段1-b】立体へは展開した点を渡し（回す側らが鏡映・切断するので膨らみを持ち込まない）、
-    //   原本（膨らみ付きの頂点と作業平面）を棟に記録する。読み手はまだ無い（作った後に輪郭を直す段で使う。
-    //   円弧の側面に貼った機器の面の付け替えにも要る・advisor 監査）。名前は立体の目印 _sketch と紛れないように別
-    const _原本を添える = (b) => (sweepProfile === 'draw' && polyPoints.length)
-      ? Object.assign({}, b, { _sketchSrc: { pts: polyPoints.map(p => Object.assign({}, p)), 面: 作業平面 } }) : b;
-    const bs = 輪郭のブロックら(輪郭の点列 || []).map(_原本を添える);
+    // 【離したら仮の形をそのまま書く・2026-12-08】引いている間に見せた記録・立体と同じ物を書く（作り直さない＝形が跳ねない・
+    //   立体の作り直しは控えた立体を使い回す）。入力が仮を作った後に変わっていたら（印が違う）ふつうに作り直す
+    {
+      const 旧0 = _作った物Ref.current, 仮 = 仮の建屋;
+      if (旧0 && 仮 && 仮.bid === 旧0 && 仮.印 === 印) {
+        if (typeof window !== 'undefined') window.__REBUILD_LAST =
+          { 操作: sweepMode, 面: bldDrawView, 点: polyPoints.length, できた: true, 側: 仮.blocks.length, 仮を書いた: true };
+        _作った印Ref.current = 印;
+        if (!_立体の控えRef.current) _立体の控えRef.current = new WeakMap();
+        _立体の控えRef.current.set(仮.bld, new Map(仮.立体の番));
+        _仮を書いたRef.current = { 仮, solids本 };
+        setBuildings(prev => prev.map(x => x.id !== 旧0 ? x : (x === 仮.base ? 仮.bld : Object.assign({}, x, { blocks: 仮.blocks }))));
+        return;
+      }
+    }
+    const bs = _作り直しのブロックら();
     // 跡を残す（作り直しが走ったか・どの操作でブロックが作れなかったかを検査から見る）
     //   側 … 軸で割れた数（1＝片側だけ／2＝軸が輪郭の中を通っていて両側ぶん作った）
     if (typeof window !== 'undefined') window.__REBUILD_LAST =
@@ -5022,7 +5173,18 @@ window.App = function App() {
     else _作った物Ref.current = finishBldOutlineBlocks(bs) || null;   // ＝finishDrawnProfile と同じ道（原本を添えた bs を渡す）
   }, [bldEditMode, bldDrawMode, sweepProfile, sketchDone, polyPoints, bldDrawView, 作業平面,
       sweepMode, sweepBaseM, sweepRiseM, sweepTwistDeg, sweepR1, sweepRevDeg, revolveDir,
-      sweepTurnDeg, sweepUpright, revolveAxis, sweepWay, sweepBulgeM]);
+      sweepTurnDeg, sweepUpright, revolveAxis, sweepWay, sweepBulgeM, sketchDrag, 仮の建屋]);
+  // 【仮の形を外す・2026-12-08】書いた後は、立体の作り直し（solids本）が追いついたら外す（先に外すと1コマだけ古い形が出る）。
+  //   書かずに引き終わった（取り消し・作れなかった）・記録のその建屋がほかで変わったときもすぐ外す
+  useEffect(() => {
+    if (!仮の建屋) { _仮を書いたRef.current = null; return; }
+    const c = _仮を書いたRef.current;
+    if (c && c.仮 === 仮の建屋) {
+      if (solids本 !== c.solids本 || _仮を重ねるか(buildings本) < 0) { _仮を書いたRef.current = null; set仮の建屋(null); }
+      return;
+    }
+    if (!sketchDrag || _仮を重ねるか(buildings本) < 0) set仮の建屋(null);
+  }, [仮の建屋, solids本, buildings本, sketchDrag]);
 
   // ════ 設定窓（押し出し・回転・スイープ・らせん）・段U-3・2026-12-02 ════
   //   出す条件は述語1つ（窓の描画・取り消しの1段・Esc が同じこれを読む）。
@@ -5388,7 +5550,7 @@ window.App = function App() {
   //   受け口（押す→動かす→離す）は1つ。**換算だけ操作別**にする（Codex）：
   //     extrude … 軸方向への射影距離 → 高さ[m]
   //     revolve … 軸まわりの角度差   → 回す角度[°]
-  const [sketchDrag, setSketchDrag] = useState(null);
+  //   ※ sketchDrag の宣言は上（作り直しの useEffect より前・2026-12-08。依存に入れるため）
   // 【client座標 → 3次元図の座標・1か所に・2026-10-15】3か所で同じ3行を書いていた
   const _cab画面へ = (ev) => {
     const r = cabRef.current && cabRef.current.getBoundingClientRect(); if (!r) return null;
@@ -5707,7 +5869,11 @@ window.App = function App() {
         //   作図中も回せるようにしたので、斜めから引けば射影がそのまま正しい。
         const d = (mx * sketchDrag.dux + my * sketchDrag.duy) / sketchDrag.len2;  // グリッド
         const v = sketchDrag.v0 + d * sketchDrag.mpp;
-        setSweepRiseM(引き抜く高さに丸める(v, sketchDrag.v0));
+        const 高 = 引き抜く高さに丸める(v, sketchDrag.v0);
+        // 仮の形を同じ更新で入れる（記録は離したときに書く・2026-12-08）。作れなければ従来どおり（作り直しの useEffect が記録を書く）
+        const 仮 = _仮を作るRef.current ? _仮を作るRef.current({ sweepRiseM: 高 }) : null;
+        setSweepRiseM(高);
+        set仮の建屋(仮);   // 作れなかった歩は仮を外す（古い仮の形が残らない・作り直しの useEffect が記録を書く）
       } else {
         // 【面の上の角を積み上げる】a0 との差だけだと1回のドラッグで180°しか変えられない。
         //   直前との差を ±180 に畳んで足し込み、**積み上げた側**をクランプする
@@ -5727,7 +5893,10 @@ window.App = function App() {
         const 累 = Math.max(5 - sketchDrag.v0, Math.min(360 - sketchDrag.v0,
           _回す累Ref.current.累 + d));
         _回す累Ref.current.累 = 累;
-        setSweepRevDeg(Math.round(sketchDrag.v0 + 累));
+        const 角 = Math.round(sketchDrag.v0 + 累);
+        const 仮 = _仮を作るRef.current ? _仮を作るRef.current({ sweepRevDeg: 角 }) : null;
+        setSweepRevDeg(角);
+        set仮の建屋(仮);
       }
     };
     const 離す = () => { setSketchDrag(null);
@@ -8726,7 +8895,7 @@ window.App = function App() {
       return { 面: M.quads.length, zpx: [lo, hi], zScale: M.zScale };
     };
     // 建屋の重心（グリッド座標）。地面の高さと突き合わせるのに要る
-    window.__bldCentroids = () => (buildingsRef.current || []).map(b => {
+    window.__bldCentroids = () => (見る建屋Ref.current || []).map(b => {
       const bl = (b.blocks || [])[0]; if (!bl || !bl.points || !bl.points.length) return null;
       let x = 0, y = 0; for (const q of bl.points) { x += q.x; y += q.y; }
       return { id: b.id, label: b.label, x: x / bl.points.length, y: y / bl.points.length,
@@ -8743,7 +8912,9 @@ window.App = function App() {
     window.__groundAreasForCheck = () => (groundAreasRef.current || []).filter(a => !Array.isArray(a.芯線)).map(_面の観測);
     // 道路の芯も含めた全部
     window.__groundAreasAll = () => (groundAreasRef.current || []).map(_面の観測);
-    window.__buildingsForCheck = () => (buildingsRef.current || []).map(b => ({
+    // 【図に見えている建屋を読む・2026-12-08】押し出しの矢印を引いている間は記録を書かず仮の形を重ねて見せるので、
+    //   「引いている間の形」を測る検査は図の方（見る建屋Ref）を読む。記録そのものは __sketchVirtualForCheck の 記録
+    window.__buildingsForCheck = () => (見る建屋Ref.current || []).map(b => ({
       id: b.id, label: b.label, color: b.color || null, 取込色: b.取込色 || null,
       棟: (b.blocks || []).map(bl => ({
         形: bl.shape ? bl.shape.type : '多角形', 点: (bl.points || []).length,
@@ -8925,7 +9096,7 @@ window.App = function App() {
       return id;
     };
     // 立体（面の集合）を読む。形が本当に経路に沿っているかを頂点で見る
-    window.__solidsForCheck = () => (solidsRef.current || []).map(sd => {
+    window.__solidsForCheck = () => (見る立体Ref.current || []).map(sd => {
       const zs = (sd.faces || []).flatMap(f => (f.vertices || []).map(v => v.z));
       return { id: sd.id, buildingId: sd.buildingId, 面数: (sd.faces || []).length, color: sd.color || null,
                掃引: !!sd._sweep, 経路: sd._sweep && sd._sweep.path && sd._sweep.path.kind || null,
@@ -8934,8 +9105,16 @@ window.App = function App() {
                zMax: zs.length ? Math.max.apply(null, zs) : null };
     });
     // 1つの立体の面を頂点つきで読む（らせんが本当に回っているかを見る）
+    // 引いている間の仮の形も見る（下の __solidsForCheck と同じく図の方）
+    window.__sketchVirtualForCheck = (bid) => {
+      const 本 = (buildingsRef.current || []).find(b => b && b.id === bid), 見 = (見る建屋Ref.current || []).find(b => b && b.id === bid);
+      const 仮 = 仮の建屋Ref.current;
+      const 上端 = (L) => { let z = -Infinity; for (const sd of (L || [])) if (sd && sd.buildingId === bid) for (const f of (sd.faces || [])) for (const v of (f.vertices || [])) if (v.z > z) z = v.z; return Number.isFinite(z) ? +z.toFixed(3) : null; };
+      return { 記録: 本 ? JSON.stringify(本.blocks) : null, 図: 見 ? JSON.stringify(見.blocks) : null, 仮: !!仮, 仮の建屋: 仮 ? 仮.bid : null,
+        記録の立体の上端: 上端(solidsRef.current), 図の立体の上端: 上端(見る立体Ref.current) };
+    };
     window.__solidFacesForCheck = (sid) => {
-      const sd = (solidsRef.current || []).find(x => x.id === sid);
+      const sd = (見る立体Ref.current || []).find(x => x.id === sid);
       if (!sd) return null;
       return (sd.faces || []).map(f => ({ id: f.id, type: f.type,
         辺: f._edgeIdx != null ? f._edgeIdx : null, 段: f._segIdx != null ? f._segIdx : null,
@@ -10459,6 +10638,18 @@ window.App = function App() {
   if (typeof window !== 'undefined') window.__roadZAt = (x, y, 余白m, 種の条件) => {
     if (!roadNet) return null; const r = roadNet.引く(x, y, (余白m == null ? 1 : 余白m) / (roadNet.mpp || 0.1), 種の条件); return r;
   };
+  // 【地面の作り直しは地面に関係する設定が変わったときだけ・2026-12-08 ユーザー報告「建物の名前の表示方法変更したらある一定時間固まる」】
+  //   この useMemo と 3次元図の地面の描き手（_drawTerrainCanvas）は設定全体（uiSettings）を依存に入れていたので、
+  //   建物の名前の表示など**地面と関係ない設定**を1つ変えただけで、道路の高さに地面を合わせる処理（terrainConformRoads）と
+  //   地面・道路の塗りの描き直しが毎回走っていた（実測: 犬飼の橋の図で1回 約0.2〜0.3秒。広い範囲ほど長い）。
+  //   依存は「実際に読む設定」だけにする。_makeTerrainDraw が読むのは terrainDatum・terrainLift、
+  //   _drawTerrainCanvas が読むのは terrainBands・terrainPalette・terrainShade・cabHillHide・terrainCellM（_terrainDiv 経由）。
+  //   ★新しい設定を読ませるときは下の鍵にも足すこと（足さないとその設定を変えても地面が描き直されない）。
+  //   旗 window.__TERRAIN_DEPS_NARROW = false で従来（設定全体）＝陽性対照
+  const _地形の設定を絞る = !(typeof window !== 'undefined' && window.__TERRAIN_DEPS_NARROW === false);
+  const _地形の設定鍵 = _地形の設定を絞る ? ['terrainDatum', 'terrainLift'].map(k => uiSettingValue(uiSettings, k)).join('|') : uiSettings;
+  const _地面の絵の設定鍵 = _地形の設定を絞る
+    ? ['terrainBands', 'terrainPalette', 'terrainShade', 'cabHillHide', 'terrainCellM'].map(k => uiSettingValue(uiSettings, k)).join('|') : uiSettings;
   const terrainDraw = useMemo(() => {
     const d = _makeTerrainDraw(terrain, uiSettings);
     if (!d || !roadNet || !_道路に地面を合わせる || typeof terrainConformRoads !== 'function') return d;
@@ -10485,7 +10676,7 @@ window.App = function App() {
     try { 合 = terrainConformRoads(d, TW, TH, roadNet, { 面ら, 縁の外の升目: _縁の外 }); } catch (e) { console.warn('[道路の高さ] 地面を合わせられなかった', e); }
     if (typeof window !== 'undefined') window.__roadConformInfo = 合 ? 合.道路で均した : { 見送り: true };
     return 合 || d;
-  }, [terrain, uiSettings, _makeTerrainDraw, roadNet, railNet, groundAreas, _道路に地面を合わせる, _塗りを地面に乗せる, _鉄道で地面を合わせる, _mppの今]);
+  }, [terrain, _地形の設定鍵, _makeTerrainDraw, roadNet, railNet, groundAreas, _道路に地面を合わせる, _塗りを地面に乗せる, _鉄道で地面を合わせる, _mppの今]);
 
   // 【1m が何グリッドpx か・2026-11-24 ユーザー報告「取り込み範囲を小さくすると
   //   地面の高さも大きくなって 1m の箱と地面の 1m が合わない」】
@@ -13170,7 +13361,7 @@ window.App = function App() {
         回: ((window.__terrainCanvasInfo || {}).回 || 0) + 1,
       };
     }
-  }, [terrainMesh, terrainDraw, groundAreasShown, uiSettings, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls, roadNet, railNet]);
+  }, [terrainMesh, terrainDraw, groundAreasShown, _地面の絵の設定鍵, proj, _cabCanvasBegin, cabSvgScale, terrainContours, terrainWalls, roadNet, railNet]);
 
   // ── 描き直しの予約（配電盤 canvas の _usePanelCanvasEffect と同じ形）──
   // 【カメラの購読箱の中で呼ぶ・2026-11-23 ユーザー報告「3次元図でスクロールしてもサイズが変わらない」】
