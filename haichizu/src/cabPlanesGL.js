@@ -140,7 +140,11 @@ function cpgDraw(G, P, ats, mat, cw, ch, dpr, sc, occ) {
     const s = P.範囲[k * 2], e = P.範囲[k * 2 + 1];
     if (e <= s) continue;
     if (今 !== '平') { 平面へ(); 今 = '平'; }
+    // 平面は半透明なので奥行きを書かない（書くと、並べ順で後に塗る後ろの建物が消える・2026-12-08 建物は奥行きを書くようにした）
+    const 書いていた = gl.getParameter(gl.DEPTH_WRITEMASK);
+    gl.depthMask(false);
     gl.drawElements(gl.TRIANGLES, e - s, gl.UNSIGNED_SHORT, s * 2); 数 += e - s;
+    gl.depthMask(書いていた);
   }
   建物を(前, 全);
   return 数;

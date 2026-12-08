@@ -575,9 +575,21 @@ function solidsGLDepthBegin(G, occ) {
   const gl = G.gl;
   const 使う = !!(occ && occ.matT && occ.matB && G.occ && G.occ.頂点 > 0 && G.奥行きあり);
   G.隠す = 使う;
+  // 【不透明な面は奥行きで前後を決める・2026-12-08 ユーザー報告「面の表示順序が狂っている…canvasでよくある事象」】
+  //   建物は奥から手前へ並べて塗る（画家の方法）。大きな面と小さな建物が重なる・食い込むと前後を取り違える（原理的に解けない）。
+  //   半透明の殻では目立たなかったが、中身の無い建屋を不透明にしたので見えるようになった。
+  //   山で隠さないときも奥行きの入れ物を使い、建物の面は奥行きを比べて**書き込む**（手前の面だけが残る）。
+  //   半透明の面は並べ順（奥→手前）のまま重ねるので、ほぼ従来どおりに見える。旗 window.__GL_OPAQUE_DEPTH = false で従来（奥行きを使わない）
+  const 深 = !(typeof window !== 'undefined' && window.__GL_OPAQUE_DEPTH === false) && G.奥行きあり;
   if (!使う) {
-    gl.disable(gl.DEPTH_TEST);
-    if (G.uDepth) { gl.useProgram(G.prog); gl.uniform1f(G.uDepth, 0); }
+    if (!深) {
+      gl.disable(gl.DEPTH_TEST);
+      if (G.uDepth) { gl.useProgram(G.prog); gl.uniform1f(G.uDepth, 0); }
+      return false;
+    }
+    gl.clearDepth(1); gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+    gl.useProgram(G.prog); if (G.uDepth) gl.uniform1f(G.uDepth, 1);
     return false;
   }
   gl.clearDepth(1);
@@ -598,8 +610,8 @@ function solidsGLDepthBegin(G, occ) {
   gl.drawArrays(gl.TRIANGLES, 0, G.occ.頂点);
   gl.disableVertexAttribArray(G.occ.aPos);
   gl.colorMask(true, true, true, true);
-  // 建物: 奥行きを比べるが書かない（半透明の重なりは並べ順のまま）
-  gl.depthMask(false);
+  // 建物: 奥行きを比べて書く（不透明な面の前後を奥行きで決める・上の説明）。旗が切れていれば従来（比べるが書かない）
+  gl.depthMask(深);
   gl.depthFunc(gl.LEQUAL);
   gl.useProgram(G.prog);
   gl.uniform1f(G.uDepth, 1);

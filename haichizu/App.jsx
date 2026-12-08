@@ -4427,6 +4427,12 @@ window.App = function App() {
   //   （立面は CSS zoom の中なので 1/倍率 を渡す）。軸の赤線は別概念なので各窓に残す。
   //   【陽性対照】window.__SKETCH_PREVIEW_UNIFIED = false で旧＝通りにゴム紐が出ない
   //   窓＝この下書きを描く窓（省略可）。その窓が受けない行き先（断面図の通り）へはゴム紐を伸ばさない
+  // 【下書きの線は画面上いつも同じ太さ・2026-12-08 ユーザー報告「拡大状況によっては線が細くて見えない」】
+  //   平面図は倍率、3次元図は窓の縮尺（図の座標→画面）で線が細くなっていた（断面図だけ倍率で割っていた）。
+  //   単位＝その窓の「画面1画素が図の何単位か」。少し太め（1.25倍）にして、広い地図を引いても見えるようにする。
+  //   旗 window.__SKETCH_LINE_SCREEN = false で従来（平面図・3次元図は 1）
+  const _下書きの線の単位 = (画面1画素, 従来) => (typeof window !== 'undefined' && window.__SKETCH_LINE_SCREEN === false)
+    ? 従来 : 画面1画素 * 1.25;
   const 作図の下書き = (写像, 単位, 閉じるか, 窓) => {
     const u = 単位 || 1;
     const 新 = !(typeof window !== 'undefined'
@@ -4492,7 +4498,14 @@ window.App = function App() {
     const 下見形 = (() => { if (!形控 || !候補) return null; const ps = 形の点ら(形控.形, 形控.始, 候補);
       if (!ps) return null; const e = _展開(ps, true).map(写像); return e.length >= 3 ? e.concat([e[0]]) : null; })();
     const 形の始 = 形控 ? 写像(形控.始) : null;
+    // 【閉じる前も半透明の面を出す・2026-12-08 ユーザー指示「半透明の形で見えるようにして」】3次元図の面は閉じてから出す（建物の数で重くならないよう）が、
+    //   描いている間もこの下書き（3つの窓で同じ）に半透明の面を出す。下書きは建物の並びの外なので、点を打っても建物は描き直さない。
+    //   旗 window.__SKETCH_DRAFT_FILL = false で出さない
+    const 面の下書き = (!sketchDone && 先 === '輪郭' && 輪続.length >= 3 && !(typeof window !== 'undefined' && window.__SKETCH_DRAFT_FILL === false)) ? 輪続 : null;
     return (<g data-sketch-draft={先 || 'none'}>
+      {面の下書き && <polygon data-sketch-draft-fill={面の下書き.length}
+        points={面の下書き.map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
+        fill="rgba(37,99,235,0.18)" stroke="none" />}
       {下見形 && <polyline data-sketch-shape-preview={形控.形}
         points={下見形.map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
         fill="rgba(59,130,246,0.08)" stroke="#3B82F6" strokeWidth={2 * u} strokeDasharray={(6 * u) + ',' + (3 * u)} />}
@@ -5517,6 +5530,14 @@ window.App = function App() {
     const 前の値 = JSON.parse(前印), 今の値 = JSON.parse(今印);
     _スケッチの前Ref.current = 今印;
     if (!今の値.作図中) return;                    // スケッチを抜ける変化は積まない
+    // 【選ぶだけの段は積まない・2026-12-08 ユーザー裁定「スケッチでどの面を選ぶかという時のフェーズはアンドゥリドゥの対象からは外していい。
+    //   操作一つ一つではなくユーザーが動かしたり意思決定した操作を対象とする」】
+    //   スケッチを始める・描く面を選ぶ・描き方や断面を選ぶ、は積まない。積むのは形の変化（点・閉じる・通り・回す軸）だけ。
+    //   旗 window.__SKETCH_UNDO_SHAPE_ONLY = false で従来（面を選ぶ段も積む）
+    if (!(typeof window !== 'undefined' && window.__SKETCH_UNDO_SHAPE_ONLY === false)) {
+      const 形 = (v) => JSON.stringify([v.点, v.閉, v.通り, v.軸]);
+      if (形(前の値) === 形(今の値)) return;
+    }
     bldCommitSnap();
     bldUndoRef.current.push({ スケッチ: 前の値 });
     if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
@@ -12429,6 +12450,12 @@ window.App = function App() {
     if (!有) return false;   // まだ数えていない間は従来どおり（半透明）
     return !有.集合.has(solid.buildingId);
   };
+  // 【不透明な殻は裏向きの面を描かない・2026-12-08 ユーザー報告「面の表示順序が狂っている…上から見てるなら天井が見えるようにするべきなのに奥の側面が映っている」】
+  //   3次元図は奥から手前へ面を塗る（画家の方法）。半透明の殻では並びの誤りが目立たなかったが、中身の無い建屋を不透明にしたので、
+  //   奥の側面（裏向き）が天井より後に塗られると天井を隠して見えた。閉じた不透明の立体の裏向きの面は見えないので描かない（CSG・曲面と同じ扱い）。
+  //   判定は _cabSolidsPlan と「向きで変わる面」（_cabPlanVaries）の2か所が読むこれ1つ＝部品・2D・GPU の3つの描き方に効く。
+  //   旗 window.__EMPTY_SHELL_CULL = false で従来（裏向きの面も描く）
+  const _空の殻を裏落とし = (solid) => !(typeof window !== 'undefined' && window.__EMPTY_SHELL_CULL === false) && _空の殻か(solid);
   const _cabFaceLook = useCallback((solid, brightness, 光る) => {
     const _isCsg = !!(solid && solid._csg);
     const _滑 = (typeof bcIsSmoothSolid === 'function') && bcIsSmoothSolid(solid);
@@ -12570,8 +12597,9 @@ window.App = function App() {
       const { face, solid, area2 } = it;
       // 裏を向いた三角形は描かない（閉じた立体なので外形はこれで出る）
       if (frontSign && solid._csg && area2 * frontSign <= 0) { 決.set(it, { 飛ばす: true }); continue; }
-      const _不透明 = !!(solid._csg || (typeof bcIsSmoothSolid === 'function' && bcIsSmoothSolid(solid)));
-      if (_cullOn && _不透明 && !solid._preview) {
+      const _空裏 = _空の殻を裏落とし(solid);
+      const _不透明 = !!(solid._csg || _空裏 || (typeof bcIsSmoothSolid === 'function' && bcIsSmoothSolid(solid)));
+      if ((_cullOn || _空裏) && _不透明 && !solid._preview) {
         const _ss = solidSign && solidSign.get(solid.id);
         if (_ss && area2 * _ss.sign <= 0) { 決.set(it, { 飛ばす: true }); continue; }
       }
@@ -12614,6 +12642,7 @@ window.App = function App() {
   const _cabPlanFastOn = () => !(typeof window !== 'undefined' && window.__CAB_PLAN_FAST === false);
   const _cabPlanVaries = (it, 束ねる, 裏落とし) => { const sd = it.solid;
     if (sd._csg) return true;
+    if (!sd._preview && _空の殻を裏落とし(sd)) return true;   // 不透明な殻の裏向きの面は向きで描く・描かないが変わる
     if (束ねる && sd._circle && it.face.type !== 'top' && it.face.type !== 'bottom') return true;
     if (裏落とし && !sd._preview && _cabSmooth(sd)) return true;
     return false; };
@@ -19023,14 +19052,18 @@ window.App = function App() {
     if (J.相 === 5 && typeof window !== 'undefined') {
       window.__cabPickListMs = +J.働いたms.toFixed(1);
       window.__cabPickListParts = { 面数: J.allFaces.length, 回: J.回, 最長ms: +J.最長ms.toFixed(1) };
+      // 観測（製品は読まない）: 入力の中でその場で作ったか（一度に）／止まっている間に小分けで作ったか（小分け）
+      window.__cabPickListHow = _cabPickSyncRef.current ? '一度に' : '小分け';
     }
     return J.相 === 5;
   };
+  const _cabPickSyncRef = useRef(false);
   const _cabPickList = () => {
     if (_cabPickListFresh()) return cabPickListRef.current;
     let J = cabPickJobRef.current;
     if (!_cabPickJobFor(J)) J = cabPickJobRef.current = _cabPickJobNew();
-    _cabPickJobStep(J, Infinity);   // すぐ要る: その場で最後まで
+    _cabPickSyncRef.current = true;
+    try { _cabPickJobStep(J, Infinity); } finally { _cabPickSyncRef.current = false; }   // すぐ要る: その場で最後まで
     return cabPickListRef.current;
   };
   // 止まっている間に小分けで作る。できたら then を呼ぶ（もう新しければすぐ呼ぶ）
@@ -23409,7 +23442,7 @@ window.App = function App() {
             <svg data-plan-sketch-preview
               style={{ position: "absolute", inset: 0, width: TW, height: TH, pointerEvents: "none", zIndex: 20 }}>
               {/* 閉じる印も述語1つ（旧はここだけ同じ式を手書きしていた） */}
-              {_マウスで描く(() => 作図の下書き(p => p, 1, _2次元図で閉じるか(次の点の候補(), planZoom)))}
+              {_マウスで描く(() => 作図の下書き(p => p, _下書きの線の単位(1 / (planZoom || 1), 1), _2次元図で閉じるか(次の点の候補(), planZoom)))}
               {/* 【軸を見せる・2026-10-06 ユーザー指摘】
                   「どこが回っているのかさっぱりわからん」。回転体は軸が見えないと
                   何を基準に回るのか分からない。**回す**は輪郭の右端が軸、
@@ -23686,7 +23719,7 @@ window.App = function App() {
                 style={{ position: 'absolute', inset: 0, width: ELEV_W + 30, height: ELEV_H,
                 pointerEvents: 'none', zIndex: 20 }}>
                 {/* 描き手は 作図の下書き 1つ。立面は CSS zoom の中なので単位は 1/倍率 */}
-                {_マウスで描く(() => 作図の下書き(p => ({ x: p.x, y: GL_Y - p.y }), 1 / _ez,
+                {_マウスで描く(() => 作図の下書き(p => ({ x: p.x, y: GL_Y - p.y }), _下書きの線の単位(1 / _ez, 1 / _ez),
                   _2次元図で閉じるか(次の点の候補(), elevZoom), 'elev'))}
                 {sweepMode === 'revolve' && polyPoints.length >= 2 && (
                   <g data-bld-axis="revolve-elev">
@@ -27048,7 +27081,7 @@ window.App = function App() {
                 style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
                   pointerEvents: 'none', zIndex: 34 }}
                 viewBox={'0 0 ' + CAB_W + ' ' + CAB_H} preserveAspectRatio="xMidYMid meet">
-                {作図の下書き(画, 1, 閉じる)}
+                {作図の下書き(画, _下書きの線の単位(1 / (cabSvgScale || 1), 1), 閉じる)}
                 {/* 通りの下書きは 作図の下書き が描く（3窓で同じ絵・2026-10-25） */}
                 {/* 【断面がどう立つかを見せる・2026-10-25 ユーザー報告】
                     「xy平面上に作った四角形をどう立てて沿わせてるのかわからんだろ」。
