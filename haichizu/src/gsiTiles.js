@@ -2211,7 +2211,7 @@ function _gsiMergeRingPairSimple(A, B) {
 //   向きが逆の同じ辺（A の u→v と B の v→u）を打ち消し、残った辺をたどって輪にする（2つの多角形の和の外周）。
 // 【つなぐ条件（どれか外れたらつながない＝fail-closed）】
 //   打ち消した辺は全部、軸に平行でタイルの縁の上（境目で切った面）／残りの辺で各頂点から出る辺がちょうど1本／輪が1つだけ
-//   （穴ができる形は外周だけにする・2026-12-07(2)）／頂点の重なり・自己交差なし／面積が A＋B と一致（整数で厳密）。
+//   （穴ができる形は外周＋穴で返す・2026-12-08）／頂点の重なり・自己交差なし／面積が A＋B と一致（整数で厳密）。
 //   旗 globalThis.__GSI_STITCH_CANCEL = false で従来（つながない）
 function gsiMergeRingPairCancel(A, B, ext) {
   if (typeof globalThis !== 'undefined' && globalThis.__GSI_STITCH_CANCEL === false) return { 理由: '旗で切' };
@@ -2254,9 +2254,10 @@ function gsiMergeRingPairCancel(A, B, ext) {
   }
   if (!打消) return { 理由: '打ち消す辺なし' };
   const 残 = 辺ら.filter(e => !消.has(辺鍵(e.u, e.v)));
-  // 【穴ができる形は外周だけの1つにする・2026-12-07(2) ユーザー裁定「だめだろ一つにしろ」】
-  //   建物の中庭（穴）は、同じタイルの中の建物でも取り込みで埋めている（gsiLoadBuildings の「穴++」＝外周だけ採る）。
-  //   つなぐと穴ができる形（凹の字の口を相手がふさぐ）も同じく、外周だけの1つの建物にする。
+  // 【穴ができる形も1つにする・2026-12-07(2) ユーザー裁定「だめだろ一つにしろ」】
+  //   つなぐと穴ができる形（凹の字の口を相手がふさぐ）も1つの建物にする。
+  //   【2026-12-08 ユーザー報告「国土地理院にある情報を省略化しないでくれ」】穴は埋めずに、外周＋穴（戻りの 穴）で返す。
+  //   埋めるかどうかは呼ぶ側（gsiStitchCut）が決める（旗 __GSI_BLD_HOLES = false のときだけ埋める）。
   //   残った辺は「外周（面積が正）1つ＋穴（面積が負）いくつか」の輪に分かれる。穴が外周と1点で接する形もあるので、
   //   頂点から辺が2本出るときは、入ってきた向きから見て一番外周の内側へ曲がる辺へ進む（輪どうしを混ぜない）。
   //   採る条件: 外周（正の輪）がちょうど1つ・どの輪も面積が0でない・外周＋穴（負）の面積の和が A＋B と一致（整数で厳密）。
@@ -2294,7 +2295,7 @@ function gsiMergeRingPairCancel(A, B, ext) {
   const 整数 = 輪ら.every(R => R.every(q => Number.isInteger(q.x) && Number.isInteger(q.y)));
   if (!(面2 > 0)) return { 理由: '向きが反転した' };
   if (整数 ? 面2 !== 和 : Math.abs(面2 - 和) > 1e-9 * 和) return { 理由: '面積が合わない(' + 面2 + ' ≠ ' + 和 + ')' };
-  if (負.length) return { 輪, 打ち消した辺: 打消, 埋めた穴: 負.length };
+  if (負.length) return { 輪, 打ち消した辺: 打消, 埋めた穴: 負.length, 穴: 負 };
   return { 輪, 打ち消した辺: 打消 };
 }
 // 切れた断片どうしをつなぐ。戻り: { items, つないだ, 試した, 理由 }
@@ -2303,7 +2304,14 @@ function gsiMergeRingPairCancel(A, B, ext) {
 // 【融合したら間引き直して緯度経度に戻す】ring の作り方を2通り持たない。
 function gsiStitchCut(items) {
   const 生 = items.slice();
-  let つないだ = 0, 試した = 0;
+  let つないだ = 0, 試した = 0, つないでできた穴 = 0, 捨てた穴 = 0;
+  // 建物の中庭（穴）を運ぶか（2026-12-08）。旗 globalThis.__GSI_BLD_HOLES = false で従来（穴を持たない）
+  const _穴を持つ = !(typeof globalThis !== 'undefined' && globalThis.__GSI_BLD_HOLES === false);
+  // 穴（通し座標）→ 緯度経度（間引いてから）。間引いて3点未満なら null
+  const _穴の緯度経度 = (H, a) => { const 細 = gsiThinRing(H, a._単位m || 1); if (細.length < 3) return null;
+    return 細.map(q => ({ lat: gsiTileYToLat(q.y / a._ext, a._z), lng: gsiTileXToLng(q.x / a._ext, a._z) })); };
+  const _穴を付ける = (it, 穴生) => { if (_穴を持つ && 穴生 && 穴生.length) { it._穴生 = 穴生; it.穴 = 穴生.map(H => _穴の緯度経度(H, it)).filter(Boolean); if (!it.穴.length) delete it.穴; }
+    else { delete it._穴生; delete it.穴; } return it; };
   const 理由 = {};
   const 数 = (r) => { 理由[r] = (理由[r] || 0) + 1; };
   // 【決定性】試す順は key 順に固定（並び順で結果が変わらないように）
@@ -2337,7 +2345,13 @@ function gsiStitchCut(items) {
       if (R.length < 3 || !(gsiRingArea2(R) > 0)) continue;
       const 細 = gsiThinRing(R, a._単位m || 1);
       if (細.length < 3) continue;
-      生[i] = { ...a, _生: R, _枠で切った: true, ring: 細.map(q => ({ lat: gsiTileYToLat(q.y / e, a._z), lng: gsiTileXToLng(q.x / e, a._z) })) };
+      // 穴は、残す側に丸ごと入るものだけ残す（枠の線をまたぐ穴はここでは扱えない＝埋める。数は 捨てた穴）
+      let _穴生 = null;
+      if (Array.isArray(a._穴生)) {
+        _穴生 = a._穴生.filter(H => H.every(q => 辺.every(([軸, v, 向]) => (向 > 0 ? q[軸] >= v : q[軸] <= v))));
+        捨てた穴 += a._穴生.length - _穴生.length;
+      }
+      生[i] = _穴を付ける({ ...a, _生: R, _枠で切った: true, ring: 細.map(q => ({ lat: gsiTileYToLat(q.y / e, a._z), lng: gsiTileXToLng(q.x / e, a._z) })) }, _穴生);
       枠で切った++;
     }
   }
@@ -2411,11 +2425,14 @@ function gsiStitchCut(items) {
         //   A・B の上に AB が重なる。どれか既存なら重複として弾けるようにする。
         const _ks = [...(a._keys || [a.key]), ...(b._keys || [b.key])];
         if (_索引で) { _索引から外す(i, a._生); _索引から外す(j, b._生); _縁から外す(i, a._生, a._ext); _縁から外す(j, b._生, b._ext); }
-        生[i] = { ...a, ring: ll, _生: r.輪, _keys: _ks, cut: _縁(r.輪, a._ext) };
+        // 穴: 2つが元から持っていた穴＋つないでできた穴（中庭）。穴を持たない設定ならつないでできた穴は埋める
+        const _新穴 = (Array.isArray(r.穴) && r.穴.length) ? r.穴 : [];
+        const _穴ら = [...(a._穴生 || []), ...(b._穴生 || []), ...(_穴を持つ ? _新穴 : [])];
+        生[i] = _穴を付ける({ ...a, ring: ll, _生: r.輪, _keys: _ks, cut: _縁(r.輪, a._ext) }, _穴ら);
         生[j] = null;
         if (_索引で) { _索引に足す(i); _縁に足す(i); }
         つないだ++; 変 = true; 数('つないだ');
-        if (r.埋めた穴) { 埋めた穴 += r.埋めた穴; 数('穴を埋めてつないだ'); }
+        if (_新穴.length) { if (_穴を持つ) { つないでできた穴 += _新穴.length; 数('つないで中庭ができた'); } else { 埋めた穴 += _新穴.length; 数('穴を埋めてつないだ'); } }
         break;
       }
     }
@@ -2453,11 +2470,13 @@ function gsiStitchCut(items) {
         if (a._tx === b._tx && a._ty === b._ty) continue;
         if (_索引で) { const A = _箱of(i), Bb = _箱of(j);
           if (A[0] < Bb[0] - 1 || A[1] < Bb[1] - 1 || A[2] > Bb[2] + 1 || A[3] > Bb[3] + 1) continue; }
-        if (a._生.every(q => _内か縁(b._生, q))) { 生[i] = null; 含まれて捨てた++; 数('隣の完全な形に含まれた'); break; }
+        // b の中庭（穴）の中にある断片は b に含まれない（中庭に建つ別の建物を捨てない・2026-12-08）
+        const _穴の中 = (q) => Array.isArray(b._穴生) && b._穴生.some(H => _内か縁(H, q) && !(H.some(h => Math.hypot(h.x - q.x, h.y - q.y) <= 1)));
+        if (a._生.every(q => _内か縁(b._生, q)) && !a._生.some(_穴の中)) { 生[i] = null; 含まれて捨てた++; 数('隣の完全な形に含まれた'); break; }
       }
     }
   }
-  return { items: 生.filter(Boolean), つないだ, 試した, 理由, 枠で切った, 含まれて捨てた, 埋めた穴 };
+  return { items: 生.filter(Boolean), つないだ, 試した, 理由, 枠で切った, 含まれて捨てた, 埋めた穴, つないでできた穴, 捨てた穴 };
 }
 // ══ 中心線を端点でつなぐ・2026-11-24 ══
 // 【なぜ】ベクトルタイルは1本の道路を、属性の変わり目やタイルの境目で**複数の地物**に分けて配信する。
@@ -2580,7 +2599,7 @@ function gsiJoinLines(items) {
 // 戻り: { items:[{ layer, ftCode, 種別, ring:[{lat,lng}], key }], 穴, 範囲外, タイル数, 上限超過 }
 async function gsiLoadBuildings(bounds, opts) {
   const o = opts || {};
-  const items = []; let 穴 = 0, 範囲外 = 0, 余白 = 0, 切れ = 0, 上限超過 = false;
+  const items = []; let 穴 = 0, 範囲外 = 0, 余白 = 0, 切れ = 0, 上限超過 = false, 建物の穴 = 0;
   const 道路の芯線 = []; let トンネル = 0;   // 道路の高さの計算用の中心線（塗らない）・塗らなかったトンネル（2026-12-04）
   let 範囲外の種類 = 0;   // ft範囲の外で取らなかった地物（道路の縁の線など）
   let 交差点の角 = 0;
@@ -2788,6 +2807,12 @@ async function gsiLoadBuildings(bounds, opts) {
               else if (親 && _水の島も) _水の穴ら.get(親).push(r);
             }
           }
+          // 【建物の中庭（穴）・2026-12-08 ユーザー報告「国土地理院にある情報を省略化しないでくれ」】
+          //   1つの地物の輪は「外まわり（面積が正）→その中の穴（面積が負）…」の順に来る。建物の穴は捨てていた
+          //   （＝中庭を埋めて、中に建つ別の建物を外の建物の中に隠していた）。直前に採った外まわりの建物に穴として付けて運ぶ。
+          //   旗 globalThis.__GSI_BLD_HOLES = false で従来（穴を捨てる）
+          const _建物の穴も = !(typeof globalThis !== 'undefined' && globalThis.__GSI_BLD_HOLES === false);
+          let _建物の外 = null;
           for (const ring of _輪ら) {
             if (ring.length < 3) continue;
             // 【地面に塗る面（水面）・2026-11-27】タイルの枠で切って、形（輪）で運ぶ。重心の規則は使わない（切った片は全部採る）
@@ -2820,7 +2845,19 @@ async function gsiLoadBuildings(bounds, opts) {
               items.push(_水);
               continue;
             }
-            if (gsiRingArea(ring) < 0) { 穴++; continue; }
+            if (gsiRingArea(ring) < 0) {
+              if (_建物の外 && _建物の穴も) {
+                const 細h = gsiThinRing(ring, 単位m);
+                if (細h.length >= 3) {
+                  (_建物の外.穴 = _建物の外.穴 || []).push(細h.map(pt => ({ lat: gsiTileYToLat(ty + pt.y / ext, z), lng: gsiTileXToLng(tx + pt.x / ext, z) })));
+                  (_建物の外._穴生 = _建物の外._穴生 || []).push(ring.map(q => ({ x: tx * ext + q.x, y: ty * ext + q.y })));
+                  建物の穴++;
+                  continue;
+                }
+              }
+              穴++; continue;
+            }
+            _建物の外 = null;
             const 細 = gsiThinRing(ring, 単位m); if (細.length < 3) continue;
             // 【タイルの余白にはみ出した分は採らない・2026-11-23 ユーザー報告「1つの建物が3つに分かれる」】
             //   ベクトルタイルは隣のタイルの地物を余白（buffer）ぶん含んでいる。実測では
@@ -2863,6 +2900,7 @@ async function gsiLoadBuildings(bounds, opts) {
                //   由来タイルも持つ（同じタイル内の隣接を融合しないため）。つなぎ終わったら捨てる。
               _生: ring.map(q => ({ x: tx * ext + q.x, y: ty * ext + q.y })),
               _z: z, _ext: ext, _単位m: 単位m, _tx: tx, _ty: ty });
+            _建物の外 = items[items.length - 1];
           }
           if (上限超過) break;
         }
@@ -2938,10 +2976,11 @@ async function gsiLoadBuildings(bounds, opts) {
     ? { items: _繋.items, つないだ: 0, 試した: 0, 理由: {} } : gsiStitchCut(_繋.items);
   // 生の座標は取り込みの中だけで使う（App へ渡すと重いし、形の正は ring 1つにする）
   for (const it of _縫.items) {
-    if (it && it._生) { delete it._生; delete it._z; delete it._ext; delete it._単位m; delete it._tx; delete it._ty; delete it._枠で切った; }
+    if (it && it._生) { delete it._生; delete it._z; delete it._ext; delete it._単位m; delete it._tx; delete it._ty; delete it._枠で切った; delete it._穴生; }
   }
   return { items: _縫.items, 穴, 範囲外, 余白, 切れ, つないだ: _縫.つないだ,
     縫いの試行: _縫.試した || 0, 縫いの理由: _縫.理由 || {}, 枠で切った: _縫.枠で切った || 0, 含まれて捨てた: _縫.含まれて捨てた || 0, 埋めた穴: _縫.埋めた穴 || 0,
+    建物の穴, つないでできた穴: _縫.つないでできた穴 || 0, 捨てた穴: _縫.捨てた穴 || 0,
     層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島, 短すぎる線,
     道路の芯線, トンネル, 鉄道のトンネル, 取らなかった鉄道 };
 }

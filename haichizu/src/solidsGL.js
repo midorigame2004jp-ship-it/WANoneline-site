@@ -249,7 +249,8 @@ function sglTriangulate(pts) {
 }
 
 // 面の列から頂点と番号を作る。
-//   pieces: [{ pts: [{x,y,z}], fill: [r,g,b,a(0..1)], stroke: [r,g,b,a] | null, lw: 線の太さ（CAB 座標） }]
+//   pieces: [{ pts: [{x,y,z}], fill: [r,g,b,a(0..1)], stroke: [r,g,b,a] | null, lw: 線の太さ（CAB 座標）, edges?: [bool] }]
+//   edges[i] === false の辺（pts[i]→pts[i+1]）には線を引かない（中庭の切れ目など・面の faces[].edges をそのまま渡す）
 //   戻り: { pos, other, side, col, idx(Uint32Array), 範囲: Int32Array（piece ごとに [始め, 終わり)）, 頂点 }
 //   piece の番号は面ごとに「塗り → 線」の順で並べる（canvas 2D が fill の後に stroke するのと同じ）。
 function solidsGLBuild(pieces) {
@@ -260,7 +261,8 @@ function solidsGLBuild(pieces) {
     const t = sglTriangulate(p.pts);
     tris[k] = t;
     nv += n; ni += t.length;
-    if (p.stroke) { nv += n * 4; ni += n * 6; }
+    // 線を引かない辺（p.edges[i] === false＝中庭の切れ目・壁のセルの内側の境目）は数えない
+    if (p.stroke) { let ne = n; if (Array.isArray(p.edges)) { ne = 0; for (let i = 0; i < n; i++) if (p.edges[i] !== false) ne++; } nv += ne * 4; ni += ne * 6; }
   }
   const pos = new Float32Array(nv * 3), other = new Float32Array(nv * 3);
   const side = new Float32Array(nv), col = new Uint8Array(nv * 4);
@@ -285,6 +287,7 @@ function solidsGLBuild(pieces) {
     if (p.stroke) {
       const w = p.lw > 0 ? p.lw : 0.5;
       for (let i = 0; i < n; i++) {
+        if (Array.isArray(p.edges) && p.edges[i] === false) continue;
         const A = P[i], B = P[(i + 1) % n];
         const a1 = put(A, B, w, p.stroke), a2 = put(A, B, -w, p.stroke);
         const b1 = put(B, A, w, p.stroke), b2 = put(B, A, -w, p.stroke);
@@ -298,21 +301,93 @@ function solidsGLBuild(pieces) {
   return { pos, other, side, col, idx, 範囲, 塗り終わり, 頂点: vi };
 }
 
+// いくつもの組み立て結果を順につなぐ（2026-12-08）。中身は全部の pieces を順に solidsGLBuild したのと同じ
+//   前 … 前回つないだ結果（solidsGLConcatMany の返り値）。前回と先頭から同じ部品が続く間は、その分はそのまま使い、
+//   変わった後ろだけを前回の入れ物に書き足す（入れ物は少し大きめに取ってある。はみ出すときだけ取り直して全部書く）。
+//   押し出しの矢印を引いている間に変わるのは後ろの1件だけ。毎回 3万面ぶん（約30MB）を写し直していた（1回 約25ms＋片付けの手間）。
+//   ★入れ物を前回の結果と共有するので、前回の結果（古い D.B）はもう使わないこと（呼ぶ側は新しい結果だけを使う）
+//   返り値の 頂点・番号数・片数 が中身の長さ（pos などの入れ物はそれより長いことがある）
+let _sglConcatSerial = 0;
+function solidsGLConcatMany(parts, 前) {
+  let n = 0, ni = 0, np = 0;
+  for (const P of parts) { n += P.頂点; ni += P.idx.length; np += P.塗り終わり.length; }
+  const 使う = 前 && 前.部品 && !(typeof window !== 'undefined' && window.__CAB_GL_CONCAT_PREFIX === false);
+  // 前回と同じ部品が先頭から何個続くか
+  let k0 = 0, v = 0, i = 0, p = 0;
+  if (使う) {
+    const 旧 = 前.部品;
+    while (k0 < parts.length && k0 < 旧.length && parts[k0] === 旧[k0]) { const P = parts[k0]; v += P.頂点; i += P.idx.length; p += P.塗り終わり.length; k0++; }
+  }
+  let pos, other, side, col, idx, 範囲, 塗り終わり;
+  const 入る = 使う && k0 > 0 && 前.side.length >= n && 前.idx.length >= ni && 前.塗り終わり.length >= np;
+  if (入る) {
+    ({ pos, other, side, col, idx, 範囲, 塗り終わり } = 前);
+  } else {
+    const cn = Math.ceil(n * 1.25) + 1024, ci = Math.ceil(ni * 1.25) + 4096, cp = Math.ceil(np * 1.25) + 256;
+    pos = new Float32Array(cn * 3); other = new Float32Array(cn * 3); side = new Float32Array(cn); col = new Uint8Array(cn * 4);
+    idx = new Uint32Array(ci); 範囲 = new Int32Array(cp * 2); 塗り終わり = new Int32Array(cp);
+    k0 = 0; v = 0; i = 0; p = 0;
+  }
+  const 同じ頂点 = v;
+  for (let k = k0; k < parts.length; k++) {
+    const P = parts[k], nv = P.頂点;
+    pos.set(P.pos.subarray(0, nv * 3), v * 3); other.set(P.other.subarray(0, nv * 3), v * 3);
+    side.set(P.side.subarray(0, nv), v); col.set(P.col.subarray(0, nv * 4), v * 4);
+    const pi = P.idx, L = pi.length;
+    for (let q = 0; q < L; q++) idx[i + q] = pi[q] + v;
+    const pp = P.塗り終わり.length, pr = P.範囲, pe = P.塗り終わり;
+    for (let q = 0; q < pp * 2; q++) 範囲[p * 2 + q] = pr[q] + i;
+    for (let q = 0; q < pp; q++) 塗り終わり[p + q] = pe[q] + i;
+    v += nv; i += L; p += pp;
+  }
+  if (前 && 入る) 前.部品 = null;   // 前回の結果はもう正しくない（入れ物を書き換えた）。次に誤って使われないように印を消す
+  return { pos, other, side, col, idx, 範囲, 塗り終わり, 頂点: n, 番号数: ni, 片数: np,
+    部品: parts.slice(), 同じ頂点: 入る ? 同じ頂点 : 0, 番: ++_sglConcatSerial, 前番: (前 && 前.番) || 0 };
+}
+
 // 頂点を送る（形が変わったときだけ）。版が同じなら送らない
 function solidsGLUpload(G, B, 版) {
   if (!G || !G.gl) return false;
   const gl = G.gl;
   if (版 != null && G.版 === 版) { G.送った = false; return true; }
   if (B.頂点 > 65535 && !G.u32) return false;   // 32bit の番号が使えない GPU では描けない（呼ぶ側が canvas 2D に落ちる）
-  gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos); gl.bufferData(gl.ARRAY_BUFFER, B.pos, gl.STATIC_DRAW);
-  gl.bindBuffer(gl.ARRAY_BUFFER, G.bufOther); gl.bufferData(gl.ARRAY_BUFFER, B.other, gl.STATIC_DRAW);
-  gl.bindBuffer(gl.ARRAY_BUFFER, G.bufSide); gl.bufferData(gl.ARRAY_BUFFER, B.side, gl.STATIC_DRAW);
-  gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.bufferData(gl.ARRAY_BUFFER, B.col, gl.STATIC_DRAW);
-  // 番号の入れ物は最大の長さで1回だけ確保し、並べ直しのたびに中身だけ書き換える（毎コマ確保しない）
-  G.idxCpu = G.u32 ? new Uint32Array(B.idx.length) : new Uint16Array(B.idx.length);
-  // 番号の入れ物は3つ（solidsGLOrder が送るたびに次の入れ物へ書く）。1つ目は従来の bufIdx
-  if (!G.idxRing) G.idxRing = [G.bufIdx, gl.createBuffer(), gl.createBuffer()];
-  for (const b0 of G.idxRing) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b0); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, G.idxCpu.byteLength || 4, gl.DYNAMIC_DRAW); }
+  // 【後ろだけ送る・2026-12-08】いま GPU にある形（G.B）が、この形を組み立てたときの「前回」と同じで、前半が丸写しなら、
+  //   変わった後ろだけ送る（押し出しの矢印を引いている間に変わるのは後ろの1件だけ。毎回 全部の頂点を送っていた）。
+  //   入れ物は少し大きめに取っておき、はみ出すときだけ取り直して全部送る。旗 window.__CAB_GL_UPLOAD_TAIL = false で従来（毎回全部）
+  const 尾だけ = !(typeof window !== 'undefined' && window.__CAB_GL_UPLOAD_TAIL === false)
+    && G.B && G.B.番 && B.前番 === G.B.番 && B.同じ頂点 > 0 && G.容量 >= B.頂点;
+  if (尾だけ) {
+    const v0 = B.同じ頂点, n = B.頂点;
+    if (n > v0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos); gl.bufferSubData(gl.ARRAY_BUFFER, v0 * 12, B.pos.subarray(v0 * 3, n * 3));
+      gl.bindBuffer(gl.ARRAY_BUFFER, G.bufOther); gl.bufferSubData(gl.ARRAY_BUFFER, v0 * 12, B.other.subarray(v0 * 3, n * 3));
+      gl.bindBuffer(gl.ARRAY_BUFFER, G.bufSide); gl.bufferSubData(gl.ARRAY_BUFFER, v0 * 4, B.side.subarray(v0, n));
+      gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.bufferSubData(gl.ARRAY_BUFFER, v0 * 4, B.col.subarray(v0 * 4, n * 4));
+    }
+    G.尾だけ送った = (G.尾だけ送った || 0) + 1;
+  } else if (!(typeof window !== 'undefined' && window.__CAB_GL_UPLOAD_TAIL === false)) {
+    const 容量 = Math.ceil(B.頂点 * 1.25) + 1024;
+    const 取る = (buf, 単, 中身) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, 容量 * 単, gl.DYNAMIC_DRAW); gl.bufferSubData(gl.ARRAY_BUFFER, 0, 中身); };
+    const n = B.頂点;
+    取る(G.bufPos, 12, B.pos.subarray(0, n * 3)); 取る(G.bufOther, 12, B.other.subarray(0, n * 3)); 取る(G.bufSide, 4, B.side.subarray(0, n)); 取る(G.bufCol, 4, B.col.subarray(0, n * 4));
+    G.容量 = 容量;
+  } else {
+    const n = B.頂点;
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos); gl.bufferData(gl.ARRAY_BUFFER, B.pos.subarray(0, n * 3), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufOther); gl.bufferData(gl.ARRAY_BUFFER, B.other.subarray(0, n * 3), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufSide); gl.bufferData(gl.ARRAY_BUFFER, B.side.subarray(0, n), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.bufferData(gl.ARRAY_BUFFER, B.col.subarray(0, n * 4), gl.STATIC_DRAW);
+    G.容量 = 0;
+  }
+  // 番号の入れ物は最大の長さで1回だけ確保し、並べ直しのたびに中身だけ書き換える（毎コマ確保しない）。足りるなら取り直さない
+  const _番号数 = B.番号数 != null ? B.番号数 : B.idx.length;
+  if (!尾だけ || !G.idxCpu || G.idxCpu.length < _番号数) {
+    const 長 = 尾だけ ? Math.ceil(_番号数 * 1.25) : _番号数;
+    G.idxCpu = G.u32 ? new Uint32Array(長) : new Uint16Array(長);
+    // 番号の入れ物は3つ（solidsGLOrder が送るたびに次の入れ物へ書く）。1つ目は従来の bufIdx
+    if (!G.idxRing) G.idxRing = [G.bufIdx, gl.createBuffer(), gl.createBuffer()];
+    for (const b0 of G.idxRing) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b0); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, G.idxCpu.byteLength || 4, gl.DYNAMIC_DRAW); }
+  }
   G.idxK = 0; G.bufIdx = G.idxRing[0];
   G.B = B;
   G.頂点 = B.頂点;
@@ -352,8 +427,12 @@ function solidsGLOrder(G, 列, 長さ, 線なし) {
   // 【番号の入れ物を3つで回す・2026-11-30 利用者の自己診断（Radeon 780M）: 主スレッドは1コマ3〜6msなのに10fps。
   //   並べ直しを0.15秒ごとに間引くと17fpsになった＝並べ直しのたびの送り直しで GPU が待っている】
   //   直前のコマで描いている最中の入れ物へ書き込むと、ブラウザ（ANGLE）は描き終わるのを待つか中身を丸ごと写し直す。
-  //   送るたびに別の入れ物へ書き、描くのはいま書いた入れ物にする（中身は同じ）。旗 window.__CAB_GL_IDX_RING = false で従来（1つ）
-  const 回す = !(typeof window !== 'undefined' && window.__CAB_GL_IDX_RING === false);
+  //   送るたびに別の入れ物へ書き、描くのはいま書いた入れ物にする（中身は同じ）。
+  // 【既定は1つに戻す・2026-12-08 利用者の自己診断（Radeon 780M）2回】3つで回すより1つの方が速かった
+  //   （31→39fps・41→52fps。1つのときは 50ms を超えるコマ 0/103）。回している間の並べ直しは間引いてあるので、
+  //   1つでも GPU を待たせない。並べ直しを数コマに分ける仕事（solidsGLOrderBegin）は3つが前提なので、既定では一緒に止まる。
+  //   旗 window.__CAB_GL_IDX_RING = true で3つで回す（12/7 までの既定＝陽性対照）
+  const 回す = (typeof window !== 'undefined' && window.__CAB_GL_IDX_RING === true);
   if (回す && G.idxRing && G.idxRing.length) {
     G.idxK = ((G.idxK || 0) + 1) % G.idxRing.length;
     G.bufIdx = G.idxRing[G.idxK];
@@ -371,10 +450,15 @@ function solidsGLOrder(G, 列, 長さ, 線なし) {
 // 【どうする】番号の列を作る仕事と送る仕事を、1コマ数msずつに分けて進める。描くのは出来上がるまで前の並び（前の入れ物）のまま。
 //   出来上がったら、いま描いていない入れ物へ送り終えた所で差し替える（3つの入れ物を回すので、描いている最中の入れ物には書かない）。
 //   中身は一度に作るのと同じ（同じ並び・同じ番号）。止まったときは呼ぶ側が今まで通りその場で正確に並べ直す。
-// 仕事を始める（番号の列はまだ作らない）。入れ物を回さない設定（__CAB_GL_IDX_RING=false）では分けられないので null
+// 仕事を始める（番号の列はまだ作らない）。入れ物を回さない設定（既定・__CAB_GL_IDX_RING が true でない）では分けられないので null
+// 並べ直しを数コマに分けられるか（入れ物3つが前提）。呼ぶ側（App.jsx の _分ける）とここが同じ物を見る
+//   ★分けられないのに分ける側へ進むと、回している間に並べ直しが一度も起きない（2026-12-08 検査 G16 で発覚）
+function solidsGLSplitOn() {
+  return typeof window !== 'undefined' && window.__CAB_GL_IDX_RING === true && window.__CAB_GL_SORT_TYPED !== false;
+}
 function solidsGLOrderBegin(G, 列, 長さ, 線なし) {
   if (!G || !G.gl || !G.B || !G.idxRing || G.idxRing.length < 2) return null;
-  if (typeof window !== 'undefined' && (window.__CAB_GL_IDX_RING === false || window.__CAB_GL_SORT_TYPED === false)) return null;
+  if (!solidsGLSplitOn()) return null;
   return { 列, 長さ, 線なし, B: G.B, k: 0, o: 0, 段: '作る', 送り先: -1, 送った: 0, コマ: 0 };
 }
 // 仕事を進める。予算ms を使い切ったら止める。終わって差し替えたら true（終わっていなければ false・取り消すべきなら null）

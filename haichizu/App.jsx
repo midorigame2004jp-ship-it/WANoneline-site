@@ -821,6 +821,7 @@ const _MemoEl = React.memo(({ renderFn }) => renderFn(), (a, b) => a.stateKey ==
 //   カメラのほか、回転中・パン中（cabDragStore）と管理表の強調（adminHlStore）も同じ工場で持つ
 //   （App の state のままだと押す／離すたびに全ウィンドウが作り直され、0.1秒前後止まっていた）。
 // 値は毎回新しいオブジェクトにする（同じ参照を書き換えると購読側が変化に気付かない）
+const _EMPTY_SOLIDS = Object.freeze([]);   // 空の一覧（_csgだけ が返す・参照が変わらないように）
 function _makeStore(init) {
   let s = init;
   const subs = new Set();
@@ -1691,19 +1692,36 @@ window.App = function App() {
   // 【ブロックごとの外接箱・1か所・2026-11-20 advisor監査】棟の大きさの札と寸法線が
   //   **同じ源**を読む（別々に計算すると札と寸法がずれる）。キーは `${建屋id}|${ブロック番号}`。
   //   x,y はグリッド・z はメートル（立体の頂点と同じ約束）。
+  // 【立体ごとに控える・2026-12-08 ユーザー報告「面を作った後の引き抜きがすこぶる重い」】押し出しの矢印を引くと建物1件の立体が
+  //   変わるたびに、全部の建物（3,708件）の頂点をなめ直していた。立体は不変更新なので、立体ごとの外接箱を控えて合わせる（結果は同じ）。
+  //   旗 window.__VIEW_SOLID_MEMO = false で従来（毎回全部なめる）
+  const _立体の箱の控え = useRef(new WeakMap());
   const ブロックの箱 = useMemo(() => {
     const 箱 = {};
-    (solids || []).forEach(sd => {
-      const bid = sd && sd.buildingId; if (!bid) return;
-      const k = bid + '|' + (sd.blockIdx != null ? sd.blockIdx : 0);
+    const _控える = !(typeof window !== 'undefined' && window.__VIEW_SOLID_MEMO === false);
+    const 一つ = (sd) => {
+      let e = _控える ? _立体の箱の控え.current.get(sd) : null;
+      if (e) return e;
+      e = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity, 有: false };
       (sd.faces || []).forEach(f => (f.vertices || []).forEach(v => {
         if (!v || !Number.isFinite(v.x)) return;
-        const e = 箱[k] || (箱[k] = { bid: bid, x0: Infinity, x1: -Infinity,
-          y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity });
+        e.有 = true;
         if (v.x < e.x0) e.x0 = v.x; if (v.x > e.x1) e.x1 = v.x;
         if (v.y < e.y0) e.y0 = v.y; if (v.y > e.y1) e.y1 = v.y;
         if (v.z < e.z0) e.z0 = v.z; if (v.z > e.z1) e.z1 = v.z;
       }));
+      if (_控える) _立体の箱の控え.current.set(sd, e);
+      return e;
+    };
+    (solids || []).forEach(sd => {
+      const bid = sd && sd.buildingId; if (!bid) return;
+      const k = bid + '|' + (sd.blockIdx != null ? sd.blockIdx : 0);
+      const b = 一つ(sd); if (!b.有) return;
+      const e = 箱[k] || (箱[k] = { bid: bid, x0: Infinity, x1: -Infinity,
+        y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity });
+      if (b.x0 < e.x0) e.x0 = b.x0; if (b.x1 > e.x1) e.x1 = b.x1;
+      if (b.y0 < e.y0) e.y0 = b.y0; if (b.y1 > e.y1) e.y1 = b.y1;
+      if (b.z0 < e.z0) e.z0 = b.z0; if (b.z1 > e.z1) e.z1 = b.z1;
     });
     return 箱;
   }, [solids]);
@@ -1716,6 +1734,14 @@ window.App = function App() {
   //   - どおりでないブロックがある建屋 … 塗り・外周線を立体から作る（その向きから見た外形・その高さの切り口）。範囲（矢視図の幅・
   //     水平断面に入るか・寸法）は立体の外接箱（ブロックの箱）から
   //   旗 window.__VIEW_FROM_SOLID = false で従来（記録の四角）
+  // 立体が1つのブロックは、立体とブロック（参照）が同じなら前の答えを使う（同じ旗 __VIEW_SOLID_MEMO）
+  const _四角どおりの控え = useRef(new WeakMap());
+  const _四角どおりか = (a, blk) => {
+    if (a.length !== 1 || (typeof window !== 'undefined' && window.__VIEW_SOLID_MEMO === false)) return vsIsPlainPrism(a, blk);
+    const c = _四角どおりの控え.current.get(a[0]);
+    if (c && c.blk === blk) return c.r;
+    const r = vsIsPlainPrism(a, blk); _四角どおりの控え.current.set(a[0], { blk, r }); return r;
+  };
   const _図の形 = useMemo(() => {
     const 建屋 = new Map(), ブロック = new Map(), 平面ずれ = new Set();
     if ((typeof window !== 'undefined' && window.__VIEW_FROM_SOLID === false) || typeof vsIsPlainPrism !== 'function') return { 建屋, ブロック, 平面ずれ };
@@ -1726,7 +1752,7 @@ window.App = function App() {
       let 違う = false;
       (b.blocks || []).forEach((blk, bi) => {
         const k = b.id + '|' + bi, a = 組.get(k);
-        if (!a || !a.length || vsIsPlainPrism(a, blk)) return;
+        if (!a || !a.length || _四角どおりか(a, blk)) return;
         違う = true; ブロック.set(k, a);
         // 底面の輪郭（points）が上から見た外形どおりでない（回す・倒す・掃引など）＝平面図の頂点の印を出さない
         const e = ブロックの箱[k], pts = (blk.points || []).filter(q => q && q.x != null);
@@ -1773,6 +1799,9 @@ window.App = function App() {
   //   旗 window.__VIEW_FACE_HANDLES = false で出さない（従来）
   const _面の取っ手を使うか = (blk, bid, bi) => !(typeof window !== 'undefined' && window.__VIEW_FACE_HANDLES === false) && !!blk
     && (!(typeof canEditPointsDirectly === 'function' ? canEditPointsDirectly(blk) : !blk.sweep) || _図の形.ブロック.has(bid + '|' + bi));
+  const _立体の建物ごと = useMemo(() => { const m = new Map();
+    for (const sd of (solids || [])) { if (!sd || !sd.buildingId) continue; let a = m.get(sd.buildingId); if (!a) m.set(sd.buildingId, a = []); a.push(sd); }
+    return m; }, [solids]);
   const _面の取っ手 = (bid, bi, 向き, 太さ) => {
     const bld = (buildings || []).find(b => b.id === bid);
     const blk = bld && bld.blocks && bld.blocks[bi];
@@ -1782,7 +1811,9 @@ window.App = function App() {
     const 写す = 向き === 'plan' ? (v => [v.x, v.y]) : 向き === 'elev' ? (v => [v.x, GL_Y - v.z * _zk]) : (v => [v.y, GL_Y - v.z * _zk]);
     const 奥 = 向き === 'plan' ? 'nz' : 向き === 'elev' ? 'ny' : 'nx';
     const out = [];
-    for (const sd of (solids || [])) {
+    // 建物ごとの立体の索引から引く（全部の立体をなめない・2026-12-08。旗 __VIEW_SOLID_MEMO = false で従来）
+    const _候補 = (typeof window !== 'undefined' && window.__VIEW_SOLID_MEMO === false) ? (solids || []) : (_立体の建物ごと.get(bid) || []);
+    for (const sd of _候補) {
       if (!sd || sd.buildingId !== bid || (Number.isFinite(sd.blockIdx) ? sd.blockIdx : 0) !== bi) continue;
       for (const f of (sd.faces || [])) {
         const n = f.normal || {}; const L = Math.hypot(n.nx || 0, n.ny || 0, n.nz || 0); if (!(L > 1e-9)) continue;
@@ -1904,7 +1935,8 @@ window.App = function App() {
         //   【陽性対照】window.__SOLID_REBUILD_SWEEP = false で従来＝保持
         if (blk.sweep && !(typeof window !== 'undefined'
             && window.__SOLID_REBUILD_SWEEP === false)) return false;
-        const expected = blk.points.length + 2;
+        // 中庭（穴）があれば、その壁の分も数える（2026-12-08・数え方は solidModel の blockExpectedFaceCount 1つ）
+        const expected = (typeof blockExpectedFaceCount === 'function') ? blockExpectedFaceCount(blk) : blk.points.length + 2;
         return solid.faces.length !== expected;
       };
       const _applyZDelta = (solid, oldZT, newZT, oldZB, newZB) => {
@@ -2925,6 +2957,13 @@ window.App = function App() {
                 ...(it.srcAdd || {}) },
       };
       if (shape) blk.shape = shape;
+      // 【中庭（穴）・2026-12-08 ユーザー報告「国土地理院にある情報を省略化しないでくれ」】
+      //   取り込み元が穴（図の座標の輪）を渡せばブロックに持たせる。読むのは solidModel の blockHolesOf 1つ
+      //   （円に作り直したタンクには付けない）。旗 window.__BLD_HOLES = false で従来（持たない）
+      if (!shape && Array.isArray(it.穴) && it.穴.length && !(typeof window !== 'undefined' && window.__BLD_HOLES === false)) {
+        const _穴 = it.穴.filter(H => Array.isArray(H) && H.length >= 3).map(H => H.map(q => ({ x: q.x, y: q.y })));
+        if (_穴.length) blk.holes = _穴;
+      }
       if (_この円) _この円.blk = blk;   // 同じ円の切れ端をまとめる先
       if (_GL.乗せた && Math.abs(高底) > 1e-6) 乗せた棟.push({ blk, 高 });
       // 【円と判定できなかった印・2026-11-23 ユーザー指示「どれかわかるように赤い図形にしろ」】
@@ -6313,7 +6352,7 @@ window.App = function App() {
                 // セット移動モード: グループ内の他ブロックも追随
                 if (descSet.has(i)) {
                   if (!isNaN(edgeIdx) && (dx !== 0 || dy !== 0)) {
-                    return { ...blk, points: blk.points.map(p => ({ ...p, x: p.x + dx, y: p.y + dy })) };
+                    return { ...blk, points: blk.points.map(p => ({ ...p, x: p.x + dx, y: p.y + dy })), ...blockHolesMapped(blk, p => ({ x: p.x + dx, y: p.y + dy })) };
                   }
                   if (face === 'zTop') return { ...blk, zTop: (blk.zTop || 40) + delta };
                   if (face === 'zBottom') return { ...blk, zBottom: (blk.zBottom || 0) + delta };
@@ -6347,11 +6386,12 @@ window.App = function App() {
               const cos = Math.cos(angle), sin = Math.sin(angle);
               return { ...b, blocks: b.blocks.map((blk, i) => {
                 if (rotSet.has(i)) {
-                  const newPts = blk.points.map(p => {
+                  const _回す = (p) => {
                     const dx = p.x - cx, dy = p.y - cy;
                     return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
-                  });
-                  return { ...blk, points: newPts };
+                  };
+                  const newPts = blk.points.map(_回す);
+                  return { ...blk, points: newPts, ...blockHolesMapped(blk, _回す) };
                 }
                 return blk;
               })};
@@ -6376,7 +6416,7 @@ window.App = function App() {
               }
               return { ...b, blocks: b.blocks.map((blk, i) => {
                 if (moveSet.has(i)) {
-                  return { ...blk, points: blk.points.map(p => ({ x: p.x + dx, y: p.y + dy })) };
+                  return { ...blk, points: blk.points.map(p => ({ x: p.x + dx, y: p.y + dy })), ...blockHolesMapped(blk, p => ({ x: p.x + dx, y: p.y + dy })) };
                 }
                 return blk;
               })};
@@ -8418,13 +8458,13 @@ window.App = function App() {
         ['地面と建物を半分の細かさで描く（粗くする）', 旗('__CAB_GL_SCALE', 0.5)],
         ['回している間は建物の線を省く', 旗('__CAB_GL_MOVE_NO_LINES', true)],
         ['回している間も毎コマ並べ直す（以前の既定）', 旗('__CAB_GL_SORT_THROTTLE_MS', 0)],
-        ['番号の入れ物を1つにする（以前の描き方）', 旗('__CAB_GL_IDX_RING', false)],
+        // 【2026-12-08】既定は入れ物1つになった（利用者の自己診断で2回とも速かった）。3つで回すのは以前の既定
+        ['番号の入れ物を3つで回す（12/7 までの既定）', 旗('__CAB_GL_IDX_RING', true)],
         ['毎コマ並べ直す＋入れ物1つ（以前の描き方そのもの）', () => [...旗('__CAB_GL_SORT_THROTTLE_MS', 0)(), ...旗('__CAB_GL_IDX_RING', false)()]],
         ['道路・水面の塗りを canvas 2D で（以前の描き方）', 旗('__GROUND_PAINT_GL', false)],
         ['動かしている間も細かい地形（5m）で描く', 旗('__TERRAIN_FINE_WHILE_MOVING', true)],
-        ['並べ直しを1コマで済ませる（以前の描き方）', 旗('__CAB_GL_SORT_SPLIT', false)],
-        // 【2026-12-07】利用者のPC（AMD Radeon 780M）で、上の2つ（入れ物1つ 39fps・並べ直しを1コマで 36fps）が「そのまま」（31fps）より速かった。合わせたときを測る
-        ['入れ物1つ＋並べ直しを1コマで（上の2つを合わせる）', () => [...旗('__CAB_GL_IDX_RING', false)(), ...旗('__CAB_GL_SORT_SPLIT', false)()]],
+        // 並べ直しを数コマに分けるのは入れ物3つが前提（既定の入れ物1つでは分けない）
+        ['入れ物3つ＋並べ直しを1コマで', () => [...旗('__CAB_GL_IDX_RING', true)(), ...旗('__CAB_GL_SORT_SPLIT', false)()]],
         ['カメラの印だけ隠す（平面図・断面図）', () => [...document.querySelectorAll('[data-cam-marker]')]],
         ['平面図だけ隠す', 窓の('plan')],
         ['断面図だけ隠す', 窓の('elev')],
@@ -8435,10 +8475,18 @@ window.App = function App() {
         ['ほかの窓をすべて隠す', 他の窓],
         ['建物を GPU でなく従来の描き方で', 旗('__CAB_SOLIDS_WEBGL', false)],
         ['地面を GPU でなく従来の描き方で', 旗('__TERRAIN_WEBGL', false)],
+        // 【2026-12-08】最初の「そのまま」だけ、とても長いコマが出て 1fps と出たことがある（利用者の表）。最後にもう一度測って見比べる
+        ['そのまま（最後にもう一度）', () => []],
         ['ぜんぶ隠す', () => [...cab.querySelectorAll('[data-terrain-canvas],[data-ground-paint-gl],[data-terrain-gl],[data-cab-solids-gl],[data-cab-solids-canvas],svg'), ...他の窓()]],
       ];
       const 結果 = [];
       try {
+        // 【空回し・2026-12-08】最初の1回は、立ち上がりの重い仕事（並べ直しの準備など）が混ざって測り損ねる（利用者の表で「そのまま」1fps）。
+        //   測らずに1回回してから測り始める。旗 window.__PERF_PROBE_WARMUP = false で従来（空回ししない）
+        if (!(window.__PERF_PROBE_WARMUP === false)) {
+          札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）\n準備（測らずに1回回す）';
+          await 回す(); await 待つ(500);
+        }
         for (const [名, 選ぶ] of 案) {
           札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
           const 選 = 選ぶ();
@@ -8482,23 +8530,27 @@ window.App = function App() {
       } finally {
         setCamAnglesSafe(元のカメラ[0], 元のカメラ[1]); setCamZoomSafe(元のカメラ[2]); setCamPanSafe(元のカメラ[3], 元のカメラ[4]);
       }
-      const 基 = 結果[0] ? 結果[0].fps : 0;
+      // 「そのまま」は最初と最後の2回。速い方を基準にする（片方だけ測り損ねても結論を誤らない）
+      const 素ら = 結果.filter(x => /^そのまま/.test(x.名));
+      const 素 = 素ら.slice().sort((a, b) => b.fps - a.fps)[0] || 結果[0];
+      const 基 = 素 ? 素.fps : 0;
+      const ばらつき行 = 素ら.length >= 2 ? ('\n「そのまま」は最初と最後に2回測った（' + 素ら.map(x => x.fps + ' fps').join('・') + '）'
+        + (Math.min(...素ら.map(x => x.fps)) < 基 * 0.7 ? '＝測るたびにばらついている。速い方を基準にした' : '')) : '';
       // GPU の名前（CPU でまねて描いている＝ソフトウェア描画なら GPU で描く方式はかえって重い）
       let GPU名 = '';
       try { const c = document.createElement('canvas'); const g = c.getContext('webgl2') || c.getContext('webgl');
         if (g) { const e = g.getExtension('WEBGL_debug_renderer_info'); GPU名 = String(e ? g.getParameter(e.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER));
           const lc = g.getExtension('WEBGL_lose_context'); if (lc) lc.loseContext(); } else GPU名 = 'WebGL が使えない'; } catch (e) { GPU名 = '読めない'; }
       const ソフト = /SwiftShader|llvmpipe|softpipe|Software Rasterizer|Microsoft Basic Render|Mesa OffScreen/i.test(GPU名);
-      const 効 = 結果.slice(1, -1).filter(x => x.fps >= 基 * 1.5 && x.fps - 基 >= 5).sort((a, b) => b.fps - a.fps);
+      const 効 = 結果.slice(0, -1).filter(x => !/^そのまま/.test(x.名) && x.fps >= 基 * 1.5 && x.fps - 基 >= 5).sort((a, b) => b.fps - a.fps);
       const 結論 = 効.length ? ('→ いちばん効いたのは「' + 効[0].名 + '」') : (結果.length && 結果[結果.length - 1].fps < 基 * 1.5 ? '→ 隠しても速くならない（描画面や窓ではなく、計算か画面全体の大きさが効いている）' : '→ 1つでは決まらない（複数が少しずつ効いている）');
       札.style.pointerEvents = 'auto';
-      const 素 = 結果[0];
       const 外 = 素 ? Math.max(0, 素.中央ms - 素.ページの中ms) : 0;
       const 内訳行 = 素 ? ('\n「そのまま」の1コマ ' + 素.中央ms.toFixed(0) + 'ms のうち、主スレッド ' + 素.ページの中ms.toFixed(0) + 'ms・それ以外（GPU・合成の待ち）' + 外.toFixed(0) + 'ms'
           + (外 > 素.ページの中ms ? '＝重さは GPU・合成の側' : '＝重さは主スレッド（計算）の側')
           + (素.長いコマ ? '\n主スレッドが50ms以上かかったコマ ' + 素.長いコマ + '/' + 素.コマ + '（そのコマで重かった仕事: ' + (素.重かった仕事.join('・') || '—') + '）'
             : (素.主スレッドms == null ? '\n（主スレッドの仕事の内訳はこのブラウザでは出せません。Chrome 123 以降）' : '\n主スレッドが50ms以上かかったコマは無し'))) : '';
-      札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）\n' + 結果.map(x => x.表).join('\n') + '\n' + 結論 + 内訳行
+      札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）\n' + 結果.map(x => x.表).join('\n') + '\n' + 結論 + ばらつき行 + 内訳行
         + '\nGPU ' + GPU名.slice(0, 70) + (ソフト ? '（★GPU を使っていない＝CPU でまねて描いている）' : '')
         + '\n画面 ' + innerWidth + '×' + innerHeight + '・倍率 ' + (window.devicePixelRatio || 1) + '・3次元図 ' + Math.round(r.width) + '×' + Math.round(r.height)
         + '\n（この表の画面写真を送ってください。押すと閉じる）';
@@ -8888,7 +8940,8 @@ window.App = function App() {
       return (sd.faces || []).map(f => ({ id: f.id, type: f.type,
         辺: f._edgeIdx != null ? f._edgeIdx : null, 段: f._segIdx != null ? f._segIdx : null,
         v: (f.vertices || []).map(v => ({ x: +v.x.toFixed(3), y: +v.y.toFixed(3), z: +v.z.toFixed(3) })),
-        n: f.normal ? { nx: +f.normal.nx.toFixed(3), ny: +f.normal.ny.toFixed(3), nz: +f.normal.nz.toFixed(3) } : null }));
+        n: f.normal ? { nx: +f.normal.nx.toFixed(3), ny: +f.normal.ny.toFixed(3), nz: +f.normal.nz.toFixed(3) } : null,
+        ...(Array.isArray(f.edges) ? { 線: f.edges.map(e => e !== false) } : {}) }));
     };
     // 画面の点 → 図面の点（ドラッグの座標復元と同じ道）。
     // 実マウスで盤を掴む位置を検査から逆引きするのに使う（合成イベントでは掴めないため）
@@ -13888,15 +13941,23 @@ window.App = function App() {
       const 輪 = _planPolysOf(b).filter(p => p.length >= 3);
       if (!輪.length) continue;
       const 色 = b.color;
+      // 中庭（穴）・2026-12-08: 外周と逆の向きで同じ道に足す（nonzero でその部分が塗られない）。縁にも線を引く。読むのは blockHolesOf 1つ
+      const _面2 = (P) => { let a = 0; for (let i = 0; i < P.length; i++) { const p = P[i], q = P[(i + 1) % P.length]; a += p.x * q.y - q.x * p.y; } return a; };
+      const 穴ら = [];
+      (b.blocks || []).forEach(k => { const H = (typeof blockHolesOf === 'function') ? blockHolesOf(k) : null; if (!H) return;
+        const 外向 = _面2(k.points || []) >= 0;
+        for (const h of H) 穴ら.push((_面2(h) >= 0) === 外向 ? [...h].reverse() : h); });
       ctx.globalAlpha = 0.18; ctx.fillStyle = 色;
       ctx.beginPath();
       for (const p of 輪) { ctx.moveTo(p[0].x, p[0].y); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y); ctx.closePath(); }
+      for (const p of 穴ら) { ctx.moveTo(p[0].x, p[0].y); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y); ctx.closePath(); }
       ctx.fill('nonzero');
       ctx.globalAlpha = 1; ctx.strokeStyle = 色; ctx.lineWidth = 1;
       ctx.beginPath();
       const 板 = 輪.map(points => ({ points }));
       輪.forEach((p, bi) => { for (let j = 0; j < p.length; j++) { const p1 = p[j], p2 = p[(j + 1) % p.length];
         if (板.length > 1 && _bldSharedEdgePoly(板, bi, p1, p2)) continue; ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); } });
+      for (const p of 穴ら) { ctx.moveTo(p[0].x, p[0].y); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y); ctx.closePath(); }
       ctx.stroke();
       // ガワの厚み（内側の線）。取り込んだ建物では普通は無い
       (b.blocks || []).forEach(k => { const bands = _bldWallBands(k); if (!bands.length) return;
@@ -18667,8 +18728,13 @@ window.App = function App() {
   // 【見た目の決めが「本当に」変わったか】_cabFaceLook は乗せている部品・選んだ部品（CSG の立体を光らせる）が変わるたびに作り直されるが、
   //   変わるのは CSG の立体の色だけ。関数が変わっただけで GPU の形（約2万面）や面の列を作り直さないよう、光っている CSG の立体の並びで比べる。
   //   （止まっている間も絵が描くようになったので、建物の中の部品にマウスを乗せるたびに作り直すと止まる）
+  //   一覧ごとに CSG の立体だけを控えて見る（マウスを動かすたびに全部の建物の立体をなめていた・2026-12-08。結果は同じ）
+  const _csgだけの控え = useRef(new WeakMap()).current;
+  const _csgだけ = (L) => { if (!L || !L.length) return _EMPTY_SOLIDS;
+    if (typeof window !== 'undefined' && window.__VIEW_SOLID_MEMO === false) return L.filter(sd => sd && sd._csg);
+    let r = _csgだけの控え.get(L); if (!r) { r = L.filter(sd => sd && sd._csg); _csgだけの控え.set(L, r); } return r; };
   const _cabLookSig = () => { const a = [];
-    for (const L of [solids, csgSolids, sketchSolids, previewSolids]) for (const sd of (L || [])) if (sd && sd._csg && _bldPartHot({ kind: 'body', id: sd.id })) a.push(sd.id);
+    for (const L of [solids, csgSolids, sketchSolids, previewSolids]) for (const sd of _csgだけ(L)) if (_bldPartHot({ kind: 'body', id: sd.id })) a.push(sd.id);
     // 中身のある建屋が変わると殻の不透明度が変わる（_空の殻か）。描き方の控えを作り直すため印に入れる
     const _中 = _中身のある建屋Ref.current;
     return a.join(',') + '#' + (_中 ? _中.印 : '') + (typeof window !== 'undefined' && window.__EMPTY_SHELL_OPAQUE === false ? '!' : ''); };
@@ -19360,6 +19426,49 @@ window.App = function App() {
     }
     return cpgDraw(G, S.gpu, S.段.map(d => d.at), mat, cw, ch, dpr, sc, occ);
   };
+  // 立体の並び（全）の面を、pieces と 列 の後ろへ足す（piece の番号・列の番号は先に入っている数から続ける）。
+  //   _drawSolidsGL と検査の口（__sglEquivForCheck）が同じこれを使う
+  const _sglAddFaces = (全, 列, pieces, 番0, 列0, _zk, _cylOne) => {
+    const hw = TW / 2, hh = TH / 2;
+    for (const solid of 全) {
+      if (!solid || !solid.faces) continue;
+      for (const f of solid.faces) {
+        if (!f.vertices || f.vertices.length < 3) continue;
+        const V = f.vertices, n = V.length;
+        // 重心（奥行きの計算用・makeProjector と同じ座標: cx = x - hw, cy = -(y - hh), cz = グリッドpx の高さ）
+        let mx = 0, my = 0, mz = 0;
+        for (const v of V) { mx += v.x; my += v.y; mz += (v.z || 0); }
+        mx /= n; my /= n; mz /= n;
+        // 面積ベクトル（x, y, グリッドpx の高さ）。画面上の回り方 area2 = zoom² ×（向きのベクトル・これ）
+        let Nx = 0, Ny = 0, Nz = 0;
+        for (let i = 0; i < n; i++) {
+          const a = V[i], b = V[(i + 1) % n];
+          const az_ = (a.z || 0) * _zk, bz_ = (b.z || 0) * _zk;
+          Nx += a.y * bz_ - az_ * b.y; Ny += az_ * b.x - a.x * bz_; Nz += a.x * b.y - a.y * b.x;
+        }
+        const 明 = _cabFaceBright(f.normal);
+        let fill, stroke = null, lw = 0;
+        if (_cylOne && solid._circle && f.type !== 'top' && f.type !== 'bottom') {
+          // 円柱の側面は段の色（_cabSolidsPlan と同じ）。不透明度 0.95・線なし（canvas と同じ）
+          const c = sglParseColor(_cabCylBand(solid, f.normal).fill) || [107, 122, 141, 1];
+          fill = [c[0], c[1], c[2], 0.95 * c[3]];
+        } else {
+          const 見 = _cabFaceLook(solid, 明, false);
+          const c = sglParseColor(見.fill) || [107, 122, 141, 1];
+          fill = [c[0], c[1], c[2], (見.fillOpacity == null ? 1 : 見.fillOpacity) * c[3]];
+          if (見.stroke && 見.stroke !== 'none' && 見.strokeWidth > 0) {
+            const k = sglParseColor(見.stroke);
+            if (k) { stroke = k; lw = 見.strokeWidth; }
+          }
+        }
+        // 線を引かない辺（中庭の切れ目・壁のセルの内側の境目）は面の edges を渡す（2026-12-08）
+        pieces.push({ pts: V.map(v => ({ x: v.x, y: v.y, z: v.z || 0 })), fill, stroke, lw, edges: Array.isArray(f.edges) ? f.edges : null });
+        列.push({ face: f, solid, depth: 0, area2: 0, piece: 番0 + pieces.length - 1, i: 列0 + 列.length,
+          cx: mx - hw, cy: -(my - hh), cz: mz * _zk, Nx, Ny, Nz });
+      }
+    }
+  };
+  const solidsGLPieceCacheRef = useRef(new WeakMap());   // 立体 → GPU 向けに組み立てた面（_drawSolidsGL が使い回す・2026-12-08）
   const _drawSolidsGL = (動いている) => {
     const _山前 = cabHillActiveRef.current;
     cabHillActiveRef.current = false;
@@ -19388,47 +19497,53 @@ window.App = function App() {
     const _同じ形 = D && D.lookSig === _見の印 && D.zk === _zk && D.立体ら.every((a, k) => a === 立体ら[k]);
     if (!_同じ形) {
       // 形を置く（立体が変わったときだけ）。面の並び（立体の順・面の順）は _cabFaceList と同じ
-      const 全 = [...(solidsShown || []), ...((csgSolidsShown && csgSolidsShown.length) ? csgSolidsShown : []), ...(sketchSolids || []), ...(previewSolids || [])];
+      // 【建物の分は作り直さない・2026-12-08 ユーザー報告「面を作った後の引き抜きがすこぶる重い」】
+      //   押し出しの矢印を引くと下見の立体（previewSolids）が毎回変わり、そのたびに取り込んだ建物の面（建物 3,708件で 31,507枚）を
+      //   全部 GPU 向けに作り直していた（色の読み取り・三角形分け・頂点の詰め込み。1回の動きで約0.5秒）。
+      //   さらに押し出しを選ぶとその場で建物ができ、矢印を引くたびにその1件の高さが変わって、建物の立体の一覧も毎回新しくなる。
+      //   変わるのは1件（とスケッチ・下見）だけなので、立体ごとに作った物を控えて使い回し、変わった立体だけ作ってつなぐ。
+      //   面の並び（立体の順・面の順）・番号・頂点の中身は、全部を作り直したときと同じ。
+      //   旗 window.__CAB_GL_BASE_REUSE = false で従来（全部作り直す）
+      const _基を使い回す = !(typeof window !== 'undefined' && window.__CAB_GL_BASE_REUSE === false);
       const _cylOne = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
-      const 列 = [], pieces = [];
-      const hw = TW / 2, hh = TH / 2;
-      for (const solid of 全) {
-        if (!solid || !solid.faces) continue;
-        for (const f of solid.faces) {
-          if (!f.vertices || f.vertices.length < 3) continue;
-          const V = f.vertices, n = V.length;
-          // 重心（奥行きの計算用・makeProjector と同じ座標: cx = x - hw, cy = -(y - hh), cz = グリッドpx の高さ）
-          let mx = 0, my = 0, mz = 0;
-          for (const v of V) { mx += v.x; my += v.y; mz += (v.z || 0); }
-          mx /= n; my /= n; mz /= n;
-          // 面積ベクトル（x, y, グリッドpx の高さ）。画面上の回り方 area2 = zoom² ×（向きのベクトル・これ）
-          let Nx = 0, Ny = 0, Nz = 0;
-          for (let i = 0; i < n; i++) {
-            const a = V[i], b = V[(i + 1) % n];
-            const az_ = (a.z || 0) * _zk, bz_ = (b.z || 0) * _zk;
-            Nx += a.y * bz_ - az_ * b.y; Ny += az_ * b.x - a.x * bz_; Nz += a.x * b.y - a.y * b.x;
+      const _面を足す = (全, 列, pieces, 番0, 列0) => _sglAddFaces(全, 列, pieces, 番0, 列0, _zk, _cylOne);
+      // 立体ごとに作った物（面の列の項目・頂点の組み立て）を控えて使い回す。立体は不変更新なので、同じ立体（参照）なら中身も同じ。
+      //   見た目の印・高さの倍率・円柱の旗が変わったときだけ、その立体を作り直す（全部作り直していたときと同じ条件）
+      const 控え = solidsGLPieceCacheRef.current;
+      const 全 = [...(solidsShown || []), ...((csgSolidsShown && csgSolidsShown.length) ? csgSolidsShown : []), ...(sketchSolids || []), ...(previewSolids || [])];
+      let _作った面 = 0, _使い回した立体 = 0;
+      const 部 = [];
+      const 列 = [];
+      if (_基を使い回す) {
+        for (const solid of 全) {
+          if (!solid || !solid.faces) continue;
+          let c = 控え.get(solid);
+          if (c && c.lookSig === _見の印 && c.zk === _zk && c.cyl === _cylOne) _使い回した立体++;
+          else {
+            const 列s = [], ps = [];
+            _面を足す([solid], 列s, ps, 0, 0);
+            c = { lookSig: _見の印, zk: _zk, cyl: _cylOne, 列: 列s, B: ps.length ? solidsGLBuild(ps) : null };
+            控え.set(solid, c);
+            _作った面 += ps.length;
           }
-          const 明 = _cabFaceBright(f.normal);
-          let fill, stroke = null, lw = 0;
-          if (_cylOne && solid._circle && f.type !== 'top' && f.type !== 'bottom') {
-            // 円柱の側面は段の色（_cabSolidsPlan と同じ）。不透明度 0.95・線なし（canvas と同じ）
-            const c = sglParseColor(_cabCylBand(solid, f.normal).fill) || [107, 122, 141, 1];
-            fill = [c[0], c[1], c[2], 0.95 * c[3]];
-          } else {
-            const 見 = _cabFaceLook(solid, 明, false);
-            const c = sglParseColor(見.fill) || [107, 122, 141, 1];
-            fill = [c[0], c[1], c[2], (見.fillOpacity == null ? 1 : 見.fillOpacity) * c[3]];
-            if (見.stroke && 見.stroke !== 'none' && 見.strokeWidth > 0) {
-              const k = sglParseColor(見.stroke);
-              if (k) { stroke = k; lw = 見.strokeWidth; }
-            }
-          }
-          pieces.push({ pts: V.map(v => ({ x: v.x, y: v.y, z: v.z || 0 })), fill, stroke, lw });
-          列.push({ face: f, solid, depth: 0, area2: 0, piece: pieces.length - 1, i: 列.length,
-            cx: mx - hw, cy: -(my - hh), cz: mz * _zk, Nx, Ny, Nz });
+          if (!c.B) continue;
+          // piece・i は全体の中の番号に付け直す（項目はこの版の列だけが使う。前の版の列は捨てている）
+          const 番0 = 列.length;
+          for (let k = 0; k < c.列.length; k++) { const r = c.列[k]; r.piece = 番0 + k; r.i = 番0 + k; 列.push(r); }
+          部.push(c.B);
         }
+      } else {
+        const ps = [];
+        _面を足す(全, 列, ps, 0, 0);
+        _作った面 = ps.length;
+        部.push(solidsGLBuild(ps));
       }
-      const B = solidsGLBuild(pieces);
+      const B = 部.length === 1 ? 部[0] : solidsGLConcatMany(部, (_基を使い回す && D && D.B && D.B.部品) ? D.B : null);
+      // 観測（製品は読まない）: GPU 向けの面を作り直した回数と、そのとき作った面の数
+      if (typeof window !== 'undefined') { window.__sglRebuilds = (window.__sglRebuilds || 0) + 1;
+        const 変わった = D && D.立体ら ? ['建物', 'CSG', 'スケッチ', '下見'].filter((_, k) => D.立体ら[k] !== 立体ら[k]).concat(D.lookSig !== _見の印 ? ['見た目'] : []).join('・') : '初め';
+        window.__sglLastBuild = { 作り直した面: _作った面, 面: 列.length, 使い回した立体: _使い回した立体, ms: +(performance.now() - t0).toFixed(1), 変わった, 同じ頂点: B.同じ頂点 || 0, 頂点: B.頂点 };
+        (window.__sglBuildLog = window.__sglBuildLog || []).push(変わった); if (window.__sglBuildLog.length > 200) window.__sglBuildLog.shift(); }
       const 版 = ((D && D.版) || 0) + 1;
       D = { 立体ら, lookSig: _見の印, zk: _zk, 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
       solidsGLDataRef.current = D;
@@ -19458,8 +19573,10 @@ window.App = function App() {
     //   止まったら・形や線の有無が変わったら仕事は捨て、今まで通りその場で正確に並べ直す。
     //   旗 window.__CAB_GL_SORT_SPLIT = false で従来（並べ直しは1コマで済ませる）。window.__CAB_GL_SORT_SPLIT_MS で1コマの予算
     // 分けるのは、同じ形の並びがいま描けているときだけ（形が変わった直後は描く番号が無いので、その場で並べる）
+    // ★分けられるのは入れ物3つのときだけ（solidsGLSplitOn）。既定の入れ物1つでは1コマで並べ直す（2026-12-08）
     const _分ける = !!動いている && !(typeof window !== 'undefined' && window.__CAB_GL_SORT_SPLIT === false)
-      && typeof solidsGLOrderBegin === 'function' && _cabPlanFastOn() && _cabGLSortTypedOn()
+      && typeof solidsGLOrderBegin === 'function' && typeof solidsGLSplitOn === 'function' && solidsGLSplitOn()
+      && _cabPlanFastOn() && _cabGLSortTypedOn()
       && G.並べ === D.版 && G.番号 > 0 && !_平順鍵;   // 平面があるときは分けない（並べ順と平面の位置を同じコマで決める）
     const _分け予算 = (typeof window !== 'undefined' && Number.isFinite(window.__CAB_GL_SORT_SPLIT_MS)) ? window.__CAB_GL_SORT_SPLIT_MS : 4;
     // 仕事を予算ぶん進める: ① 奥行きで並べる計算（_cabGLOrderTypedGen を少しずつ回す）② 番号の列を作って送る（solidsGLOrderStep）
@@ -19609,6 +19726,36 @@ window.App = function App() {
     return true;
   };
   _drawSolidsGLRef.current = _drawSolidsGL;
+  // 検査用（製品は読まない）: 立体ごとに使い回して組み立てた今の形（GPU 向け）が、全部を作り直したときと1つ残らず同じか
+  if (typeof window !== 'undefined') window.__sglEquivForCheck = () => {
+    const D = solidsGLDataRef.current; if (!D || !D.B) return null;
+    const L = D.立体ら, 全 = [...(L[0] || []), ...((L[1] && L[1].length) ? L[1] : []), ...(L[2] || []), ...(L[3] || [])];
+    const 列2 = [], ps = [];
+    _sglAddFaces(全, 列2, ps, 0, 0, D.zk, !(window.__CYL_AS_ONE === false));
+    const B2 = solidsGLBuild(ps), B = D.B;
+    const 長 = (X) => ({ v: X.頂点, i: X.番号数 != null ? X.番号数 : X.idx.length, p: X.片数 != null ? X.片数 : X.塗り終わり.length });
+    const a = 長(B), b = 長(B2);
+    if (a.v !== b.v || a.i !== b.i || a.p !== b.p) return { 同じ: false, 違い: '長さ ' + JSON.stringify(a) + ' / ' + JSON.stringify(b) };
+    const 比 = (名, X, Y, n) => { for (let k = 0; k < n; k++) if (X[k] !== Y[k]) return 名 + '[' + k + '] ' + X[k] + ' / ' + Y[k]; return null; };
+    const 違 = 比('pos', B.pos, B2.pos, a.v * 3) || 比('other', B.other, B2.other, a.v * 3) || 比('side', B.side, B2.side, a.v)
+      || 比('col', B.col, B2.col, a.v * 4) || 比('idx', B.idx, B2.idx, a.i) || 比('範囲', B.範囲, B2.範囲, a.p * 2) || 比('塗り終わり', B.塗り終わり, B2.塗り終わり, a.p);
+    if (違) return { 同じ: false, 違い: 違 };
+    if (D.列.length !== 列2.length) return { 同じ: false, 違い: '列の長さ ' + D.列.length + ' / ' + 列2.length };
+    for (let k = 0; k < 列2.length; k++) { const x = D.列[k], y = 列2[k];
+      if (x.face !== y.face || x.solid !== y.solid || x.piece !== y.piece || x.i !== y.i || x.cx !== y.cx || x.cy !== y.cy || x.cz !== y.cz || x.Nx !== y.Nx || x.Ny !== y.Ny || x.Nz !== y.Nz)
+        return { 同じ: false, 違い: '列[' + k + ']' }; }
+    return { 同じ: true, 頂点: a.v, 面: 列2.length };
+  };
+  // 検査用（製品は読まない）: GPU へ後ろだけ送った回数／検査の口の陽性対照（今の形の色を1か所だけ変えて比べ、すぐ戻す）
+  if (typeof window !== 'undefined') window.__sglTailUploadsForCheck = () => (solidsGLRef.current && solidsGLRef.current.尾だけ送った) || 0;
+  if (typeof window !== 'undefined') window.__sglCorruptForCheck = () => { const D = solidsGLDataRef.current; if (!D || !D.B || !D.B.col) return null;
+    const k = Math.floor((D.B.頂点 || 1) / 2) * 4, 元 = D.B.col[k]; D.B.col[k] = (元 + 1) & 255;
+    try { return window.__sglEquivForCheck(); } finally { D.B.col[k] = 元; } };
+  // 検査用（製品は読まない）: 次の描画で GPU へ全部送り直させる（後ろだけ送った中身と、全部送った絵が同じかを比べる）
+  if (typeof window !== 'undefined') window.__sglForceFullUploadForCheck = () => { const G = solidsGLRef.current; if (!G) return false;
+    G.版 = -1; G.B = null; G.容量 = 0; const cv = solidsGLCanvasRef.current; if (cv) cv._描いた = false;
+    try { _drawSolidsGLRef.current && _drawSolidsGLRef.current(false); } catch (e) { return String(e); } return true; };
+
   const _drawSolidsCanvas = (moving, 本当に動いている) => {
     const cv = solidsCanvasRef.current; if (!cv) return;
     const gcv = solidsGLCanvasRef.current;
@@ -19683,7 +19830,9 @@ window.App = function App() {
         const 見 = _cabFaceLook(it.solid, d.面, false);
         描.push({ P: it.projected, fill: 見.fill, alpha: 見.fillOpacity,
           stroke: (見.stroke && 見.stroke !== 'none' && 見.strokeWidth > 0) ? 見.stroke : null, lw: 見.strokeWidth,
-          継ぎ目: 見.shapeRendering === 'crispEdges' });
+          継ぎ目: 見.shapeRendering === 'crispEdges',
+          // 線を引かない辺（中庭の切れ目・壁のセルの内側の境目・2026-12-08）
+          edges: (it.face && Array.isArray(it.face.edges)) ? it.face.edges : null });
       }
       列 = { az: c5[0], el: c5[1], zoom: c5[2], panX: c5[3], panY: c5[4], 立体ら, 描, 平鍵: _平鍵 };
       if (_観る2) window.__cabCanvasOrderForCheck = 観2;
@@ -19713,7 +19862,12 @@ window.App = function App() {
       if (e.円柱) for (const P of e.円柱) _輪(P); else _輪(e.P);
       ctx.globalAlpha = e.alpha; ctx.fillStyle = e.fill; ctx.fill();
       if (e.継ぎ目) { ctx.strokeStyle = e.fill; ctx.lineWidth = 0.5 / ((b.sc || 1) * (b.dpr || 1) * k); ctx.stroke(); }
-      if (e.stroke) { ctx.globalAlpha = 1; ctx.strokeStyle = e.stroke; ctx.lineWidth = e.lw / k; ctx.stroke(); }
+      if (e.stroke) { ctx.globalAlpha = 1; ctx.strokeStyle = e.stroke; ctx.lineWidth = e.lw / k;
+        if (e.edges && !e.円柱) {   // 線を引かない辺がある面は、引く辺だけを線にする
+          ctx.beginPath(); const n = e.P.length;
+          for (let i = 0; i < n; i++) { if (e.edges[i] === false) continue; const A = e.P[i], B2 = e.P[(i + 1) % n]; ctx.moveTo(A.x, A.y); ctx.lineTo(B2.x, B2.y); }
+        }
+        ctx.stroke(); }
     }
     ctx.restore();
     cv._描いた = true;
@@ -22452,7 +22606,7 @@ window.App = function App() {
               const dy = snapV(p.y - bldAction.startY);
               setBuildings(prev => prev.map(b => b.id === bldAction.bid ? {
                 ...b, blocks: bldAction.origBlocks.map(blk => ({
-                  ...blk, points: blk.points.map(pt => ({x: pt.x + dx, y: pt.y + dy}))
+                  ...blk, points: blk.points.map(pt => ({x: pt.x + dx, y: pt.y + dy})), ...blockHolesMapped(blk, pt => ({x: pt.x + dx, y: pt.y + dy}))
                 }))
               } : b));
             } else if (secMode && secDrawing) {
@@ -25422,6 +25576,15 @@ window.App = function App() {
               const _観る0 = (typeof window !== 'undefined' && window.__CAB_FACE_OBS === true);
               if (_常 && (_cabMoving || (!_観る0 && !(_pk && _pk.key && _pk.cam === _cabCamKey()))))
                 return (<g data-cab-solids="1" data-cab-solids-gpu="1" />);
+              // 【面の列が古ければ、ここでは作らない・2026-12-08 ユーザー報告「面を作った後の引き抜きがすこぶる重い」】
+              //   マウスの下の1面を部品にするために、面の列（全部の建物の面の投影と並べ替え）をここでその場で作っていた。
+              //   押し出しの矢印を引くと下見の立体が毎回変わるので、引くたびに全部の面（建物 3,708件で 31,507枚）を作り直していた。
+              //   古いうちは部品を作らず、止まっている間に小分けで作ってから描き直す（押した瞬間はクリックの送り直しがその場で作る）。
+              //   旗 window.__CAB_PICK_NO_SYNC_IN_RENDER = false で従来（ここでその場で作る）
+              if (_常 && !_観る0 && !(typeof window !== 'undefined' && window.__CAB_PICK_NO_SYNC_IN_RENDER === false) && !_cabPickListFresh()) {
+                _cabPickListLater(() => cabPickStore.set({ 版: (cabPickStore.get().版 || 0) + 1 }));
+                return (<g data-cab-solids="1" data-cab-solids-gpu="1" />);
+              }
               // 【ドラッグで動かしている間は直前の面のまま隠す・2026-11-28】部品を作り直さない（canvas が描く）。離したら作り直す
               if (!_常 && _cabMoving && cabSolidsSvgCacheRef.current) {
                 // 向きが描いたときと同じ（拡大・移動だけ）なら、見えないまま同じ位置に置いて押せるようにする
@@ -25520,12 +25683,15 @@ window.App = function App() {
                   pts, depth, area2, 役: _役, 光る: _光る,
                   fill: _見2.fill, fillOpacity: _見2.fillOpacity, stroke: _見2.stroke, 滑: _見2.滑, csg: _見2.csg });
                 if (!_部品にする) return null;
-                return (
+                // 線を引かない辺がある面（中庭の切れ目・壁のセルの内側の境目・2026-12-08）は、塗りの多角形には線を引かず、
+                //   引く辺だけを別の path で引く（_辺の線＝平面の切り口と同じ部品）
+                const _切れ目 = Array.isArray(face.edges) && face.edges.some(e => e === false) && _見2.stroke && _見2.stroke !== 'none';
+                return (<React.Fragment key={`sff_${solid.id}_${face.id}`}>
                   <polygon key={`sf_${solid.id}_${face.id}`} {...(_常 ? { 'data-cab-face-proxy': '1', opacity: _光る ? 1 : 0 } : {})}
                     points={pts}
                     fill={_見2.fill}
                     fillOpacity={_見2.fillOpacity}
-                    stroke={_見2.stroke}
+                    stroke={_切れ目 ? 'none' : _見2.stroke}
                     strokeWidth={_見2.strokeWidth}
                     shapeRendering={_見2.shapeRendering}
                     data-bld-face="1"
@@ -25649,7 +25815,9 @@ window.App = function App() {
                       requestAnimationFrame(step);
                     }}
                   />
-                );
+                  {_切れ目 ? <path d={_辺の線(projected, face.edges)} fill="none" stroke={_見2.stroke} strokeWidth={_見2.strokeWidth}
+                    pointerEvents="none" data-face-edges="1" {...(_常 ? { opacity: _光る ? 1 : 0 } : {})} /> : null}
+                </React.Fragment>);
               });
               if (_観 && typeof window !== 'undefined') {
                 window.__cabFacesLast = _観;

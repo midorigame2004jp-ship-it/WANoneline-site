@@ -1,4 +1,4 @@
-737296-1y7b1aj
+744184-1r74lsc
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;const INIT_BUILDINGS=[];// ===== src/snapGate.js =====
 // ================================================================
 // 吸い付きの一時解除ゲート（唯一の実装）
@@ -111,7 +111,7 @@ function _faceCentroid(verts){let cx=0,cy=0,cz=0;for(const v of verts){cx+=v.x;c
 function _normalizeOutward(solid){const sc=_computeSolidCentroid(solid);// bounding box計算（境界判定用）
 let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity,minZ=Infinity,maxZ=-Infinity;for(const f of solid.faces)for(const v of f.vertices){if(v&&typeof v.x==='number'){if(v.x<minX)minX=v.x;if(v.x>maxX)maxX=v.x;if(v.y<minY)minY=v.y;if(v.y>maxY)maxY=v.y;if(v.z<minZ)minZ=v.z;if(v.z>maxZ)maxZ=v.z;}}const TOL=0.5;const newFaces=solid.faces.map(f=>{const fc=_faceCentroid(f.vertices);const n=f.normal||_computeNormal(f.vertices);// 面が外周境界にあるか判定（境界外周面のみ重心ベースで正規化）
 const isOnBoundary=Math.abs(fc.x-minX)<TOL||Math.abs(fc.x-maxX)<TOL||Math.abs(fc.y-minY)<TOL||Math.abs(fc.y-maxY)<TOL||Math.abs(fc.z-minZ)<TOL||Math.abs(fc.z-maxZ)<TOL;if(!isOnBoundary)return f;// 内部面（段差壁等）は触らない（既に正しく向いていると信頼）
-const dx=fc.x-sc.x,dy=fc.y-sc.y,dz=fc.z-sc.z;const dot=n.nx*dx+n.ny*dy+n.nz*dz;if(dot<0){return{...f,vertices:[...f.vertices].reverse(),normal:{nx:-n.nx,ny:-n.ny,nz:-n.nz},...(f.holes?{holes:f.holes.map(h=>[...h].reverse())}:{})};}return f;});return{...solid,faces:newFaces};}function _computeNormal(vertices){let nx=0,ny=0,nz=0;const n=vertices.length;for(let i=0;i<n;i++){const cur=vertices[i],next=vertices[(i+1)%n];nx+=(cur.y-next.y)*(cur.z+next.z);ny+=(cur.z-next.z)*(cur.x+next.x);nz+=(cur.x-next.x)*(cur.y+next.y);}const len=Math.sqrt(nx*nx+ny*ny+nz*nz);if(len<1e-10)return{nx:0,ny:0,nz:1};return{nx:nx/len,ny:ny/len,nz:nz/len};}// ── 面ポリゴン内クランプ用ヘルパー ──
+const dx=fc.x-sc.x,dy=fc.y-sc.y,dz=fc.z-sc.z;const dot=n.nx*dx+n.ny*dy+n.nz*dz;if(dot<0){return{...f,vertices:[...f.vertices].reverse(),normal:{nx:-n.nx,ny:-n.ny,nz:-n.nz},...(f.holes?{holes:f.holes.map(h=>[...h].reverse())}:{}),...(Array.isArray(f.edges)?{edges:_reverseEdgeFlags(f.edges)}:{})};}return f;});return{...solid,faces:newFaces};}function _computeNormal(vertices){let nx=0,ny=0,nz=0;const n=vertices.length;for(let i=0;i<n;i++){const cur=vertices[i],next=vertices[(i+1)%n];nx+=(cur.y-next.y)*(cur.z+next.z);ny+=(cur.z-next.z)*(cur.x+next.x);nz+=(cur.x-next.x)*(cur.y+next.y);}const len=Math.sqrt(nx*nx+ny*ny+nz*nz);if(len<1e-10)return{nx:0,ny:0,nz:1};return{nx:nx/len,ny:ny/len,nz:nz/len};}// ── 面ポリゴン内クランプ用ヘルパー ──
 // 2D ポイント・イン・ポリゴン（レイキャスティング法）
 function _pip2d(px,py,polygon){let inside=false;for(let i=0,j=polygon.length-1;i<polygon.length;j=i++){const xi=polygon[i].x,yi=polygon[i].y;const xj=polygon[j].x,yj=polygon[j].y;if(yi>py!==yj>py&&px<(xj-xi)*(py-yi)/(yj-yi)+xi){inside=!inside;}}return inside;}// 2D ポリゴン境界上の最近傍点（面外カーソルを境界で止める）
 function _nearestOnPoly2d(px,py,polygon){let bestDist=Infinity,bx=px,by=py;for(let i=0;i<polygon.length;i++){const j=(i+1)%polygon.length;const ax=polygon[i].x,ay=polygon[i].y;const bpx=polygon[j].x,bpy=polygon[j].y;const ex=bpx-ax,ey=bpy-ay;const el2=ex*ex+ey*ey;if(el2<1e-12)continue;const t=Math.max(0,Math.min(1,((px-ax)*ex+(py-ay)*ey)/el2));const cx=ax+t*ex,cy=ay+t*ey;const d=Math.sqrt((px-cx)**2+(py-cy)**2);if(d<bestDist){bestDist=d;bx=cx;by=cy;}}return{x:bx,y:by};}// 1つのブロック(points+zBottom+zTop) → Solid(faces[])
@@ -148,13 +148,15 @@ function blockSlopeBlockedReason(blk,openings){if(Array.isArray(openings)&&openi
 //   **描き手だけ**がこの印を見て、楕円と側面の帯で描く＝48面でなく数要素で済む。
 function blockToSolid(buildingId,blockIdx,label,color,pts,zB,zT,opts){if(!pts||pts.length<3)return null;// CCW正規化
 let area=0;for(let i=0;i<pts.length;i++){const j=(i+1)%pts.length;area+=pts[i].x*pts[j].y-pts[j].x*pts[i].y;}const normPts=area>=0?pts:[...pts].reverse();const n=normPts.length;const faces=[];const _sid=`${buildingId}_${blockIdx}`;// 上面 (CCW = 法線+Z)。傾けるときは頂点ごとに高さを出す（式は blockTopZAt だけ）
-const _slope=opts&&opts.slope||null;const _topZ=p=>_slope?blockTopZAt({zTop:zT,slope:_slope},p):zT;const _topVerts=normPts.map(p=>({x:p.x,y:p.y,z:_topZ(p)}));faces.push({id:_faceIdOf(_sid,'top'),type:'top',vertices:_topVerts,// 傾いているときは法線を計算する（+Z のままだと陰影も押し引きの向きも嘘になる・Codex）。
+const _slope=opts&&opts.slope||null;const _topZ=p=>_slope?blockTopZAt({zTop:zT,slope:_slope},p):zT;// 【中庭（穴）・2026-12-08】穴があれば、上面・下面は外周と穴を切れ目でつないだ1本の輪（blockKeyholeRing）。
+//   切れ目の辺には線を引かない（edges が false）。つなげないときは穴を付けない（従来どおり埋める＝fail-closed）
+const _holes=opts&&Array.isArray(opts.holes)&&opts.holes.length?opts.holes:null;const _key=_holes?blockKeyholeRing(normPts,_holes):null;const _capPts=_key?_key.輪:normPts;const _topVerts=_capPts.map(p=>({x:p.x,y:p.y,z:_topZ(p)}));faces.push({id:_faceIdOf(_sid,'top'),type:'top',vertices:_topVerts,...(_key?{edges:_key.線}:{}),// 傾いているときは法線を計算する（+Z のままだと陰影も押し引きの向きも嘘になる・Codex）。
 // 【メートルに揃えてから計算する】この立体の頂点は x,y がグリッド・z がメートルの**混ざった空間**。
 //   そのまま外積を取ると、高さ方向だけ 1/mpp 倍に潰れた向きになる
 //   （実測: 勾配0.5 の屋根の法線が (0,-0.05,0.999)＝ほぼ真上。正しくは (0,-0.447,0.894)）。
 //   csgMeshToFaces も同じ理由で換算前の値から法線を作っている。
 normal:_slope?_computeNormal(_topVerts.map(v=>({x:v.x*_mwMpp(),y:v.y*_mwMpp(),z:v.z}))):{nx:0,ny:0,nz:1}});// 下面 (逆順 = 法線-Z)
-faces.push({id:_faceIdOf(_sid,'bottom'),type:'bottom',vertices:normPts.map(p=>({x:p.x,y:p.y,z:zB})).reverse(),normal:{nx:0,ny:0,nz:-1}});// 側面 (各辺に1つの4角形壁: 下左→下右→上右→上左)
+faces.push({id:_faceIdOf(_sid,'bottom'),type:'bottom',vertices:_capPts.map(p=>({x:p.x,y:p.y,z:zB})).reverse(),normal:{nx:0,ny:0,nz:-1},...(_key?{edges:_reverseEdgeFlags(_key.線)}:{})});// 側面 (各辺に1つの4角形壁: 下左→下右→上右→上左)
 // 【2026-09-23】opts.openings に重なる部分は壁を作らない＝増築棟とつながる穴になる。
 // 開口が無い辺は**従来どおり1枚**のまま（既存の見た目・face id を変えない）。
 const _openings=opts&&Array.isArray(opts.openings)?opts.openings:[];for(let i=0;i<n;i++){const j=(i+1)%n;const a=normPts[i],b=normPts[j];const elen=Math.hypot(b.x-a.x,b.y-a.y);// この辺に乗っている開口だけを u 範囲に直す
@@ -169,7 +171,9 @@ const ux=(b.x-a.x)/elen,uy=(b.y-a.y)/elen;const _cells=carveCells(0,elen,zB,zT,o
 // 引くのは壁の外周と開口の縁だけ。描画側の poly.edges（辺ごとに描くか）に渡す。
 // これで壁の途中に浮いた増築棟でも「上下左右のいらない線」が出ない（ユーザー実機報告）
 faces.push({id:_faceIdOf(_sid,'wall',i,{u0,u1,z0,z1}),type:'wall',vertices:cellVerts,normal:_computeNormal(cellVerts),_edgeIdx:i,// 段階フラグ: false で全辺を引く＝内部の境目が線として出る（陽性対照）
-edges:typeof window!=='undefined'&&window.__BLD_CELL_EDGES===false?null:_c.edges});}}// 【円柱の印】描き手が「円として」描けるようにする（面はそのまま48角形で持つ）
+edges:typeof window!=='undefined'&&window.__BLD_CELL_EDGES===false?null:_c.edges});}}// 【中庭の壁・2026-12-08】穴の縁に壁を立てる（中庭の側を向く）。穴は時計回り＝立体の中が辺の左にあるので、
+//   外周の壁と同じ組み立て（下左→下右→上右→上左）で外向き（中庭向き）になる。面の id は 'wall' と 'h穴の番号.辺の番号'
+if(_key){const _面2=P=>{let a=0;for(let i=0;i<P.length;i++){const p=P[i],q=P[(i+1)%P.length];a+=p.x*q.y-q.x*p.y;}return a;};_holes.forEach((h0,hi)=>{const h=_面2(h0)<=0?h0:[...h0].reverse();for(let i=0;i<h.length;i++){const a=h[i],b=h[(i+1)%h.length];if(a.x===b.x&&a.y===b.y)continue;const wallVerts=[{x:a.x,y:a.y,z:zB},{x:b.x,y:b.y,z:zB},{x:b.x,y:b.y,z:_topZ(b)},{x:a.x,y:a.y,z:_topZ(a)}];faces.push({id:_faceIdOf(_sid,'wall','h'+hi+'.'+i),type:'wall',vertices:wallVerts,normal:_computeNormal(wallVerts),_holeIdx:hi,_holeEdgeIdx:i});}});}// 【円柱の印】描き手が「円として」描けるようにする（面はそのまま48角形で持つ）
 const _sh=opts&&opts.shape;const _circleMark=_sh&&_sh.type==='circle'&&Number.isFinite(_sh.r)&&_sh.r>0?{cx:_sh.cx,cy:_sh.cy,r:_sh.r,zB,zT}:null;return{...(_circleMark?{_circle:_circleMark}:{}),id:`${buildingId}_${blockIdx}`,buildingId,blockIdx,label,color:color||'#6B7A8D',faces,_normPts:normPts};}// ════════════════════════════════════════════════════════════════
 // 掃引（断面 × 経路）・2026-10-03
 // ════════════════════════════════════════════════════════════════
@@ -609,7 +613,28 @@ return sweepToSolid(bld,blk,bi);}const _ops=sharedWallOpeningsForBlock(bld.block
 //   ここまで blk.shape（円）を持っていたのに、立体には点列しか渡していなかったので、
 //   「◯ 円」ボタンで作った円柱も、地図から取り込んだタンクも、**どちらも48角形**になっていた。
 //   shape をそのまま渡し、立体に印を残す。描き手はそれを見て「円柱として」描ける。
-{openings:_ops,slope:_ops&&_ops.length?null:blk.slope||null,shape:blk.shape||null});return s?_normalizeOutward(s):null;}// ════════════════════════════════════════════════════════════════
+{openings:_ops,slope:_ops&&_ops.length?null:blk.slope||null,shape:blk.shape||null,holes:blockHolesOf(blk)});return s?_normalizeOutward(s):null;}// ══ 建物の中庭（穴）・2026-12-08 ユーザー報告「国土地理院にある情報を省略化しないでくれ」══
+// 【なぜ】国土地理院の建物には中庭（穴）を持つものがあり、その中に別の建物が建っている（大分の臨海部で
+//   堅ろう建物 約19.8万m² の中庭 約9,000m² に普通建物4件）。取り込みで穴を捨てて埋めていたので、
+//   中の建物が外の建物の中に隠れて見えなかった。
+// 【持ち方】blocks[].holes = [[{x,y}…]…]（図の座標・外周と同じ）。points は外周のまま
+//   （points を使うほかの処理＝面積・寸法・名前の置き場所は従来どおり外周で動く）。
+// 【読むのはこの関数1つ】立体（blockSolidOf）・平面図（flattenBuildings）・作り直しの判定が同じ物を読む。
+//   円（shape）・掃引の立体には穴を付けない。旗 window.__BLD_HOLES = false で従来（穴を持たない＝埋める）
+function blockHolesOf(blk){if(!blk||!Array.isArray(blk.holes)||!blk.holes.length)return null;if(typeof window!=='undefined'&&window.__BLD_HOLES===false)return null;if(blk.shape||blk.sweep)return null;const H=blk.holes.filter(h=>Array.isArray(h)&&h.length>=3&&h.every(q=>q&&Number.isFinite(q.x)&&Number.isFinite(q.y)));return H.length?H:null;}// 外周の点を動かす・回すときに、中庭（穴）にも同じ変換をかける（2026-12-08）。戻りは { holes } か {}（ブロックに広げて使う）
+//   ★外周の点を書き換える所は必ずこれを一緒に広げる（穴だけ置き去りになると、中庭が建物の外へずれる）
+function blockHolesMapped(blk,f){if(!blk||!Array.isArray(blk.holes)||!blk.holes.length)return{};return{holes:blk.holes.map(h=>Array.isArray(h)?h.map(f):h)};}// 押し出しで作ったときの面の数（上・下・外周の壁・中庭の壁）。立体が「削り出し済みか」を面の数で見る所（App.jsx の _isModified）が使う
+function blockExpectedFaceCount(blk){const n=blk&&Array.isArray(blk.points)?blk.points.length:0;const H=blockHolesOf(blk);if(!H||!blockKeyholeRing(blk.points,H))return n+2;return n+2+H.reduce((a,h)=>a+h.length,0);}// 外周と穴を、細い切れ目でつないだ1本の輪にする（面は単純な輪だけ・穴を持たない、の決まりを保つため）。
+//   outer は反時計回り（面積が正）。穴はそれぞれ時計回りにそろえて、外周の見える頂点と切れ目でつなぐ。
+//   切れ目は同じ所を行って戻る2本の辺になる（面積は0）。線は引かない（戻りの 線[i] が false）。
+//   戻り: { 輪:[{x,y}], 線:[true|false]（辺 i＝輪[i]→輪[i+1] に線を引くか） } か、つなげなければ null（穴を付けない＝fail-closed）
+function blockKeyholeRing(outer,holes){if(!Array.isArray(outer)||outer.length<3)return null;const 面2=P=>{let a=0;for(let i=0;i<P.length;i++){const p=P[i],q=P[(i+1)%P.length];a+=p.x*q.y-q.x*p.y;}return a;};let 輪=(面2(outer)>=0?outer:[...outer].reverse()).map(q=>({x:q.x,y:q.y}));let 線=輪.map(()=>true);// 穴は右端（x の大きい順）からつなぐ（先につないだ切れ目が後の穴の邪魔をしにくい）
+const 穴ら=(holes||[]).filter(h=>Array.isArray(h)&&h.length>=3).map(h=>(面2(h)<=0?h:[...h].reverse()).map(q=>({x:q.x,y:q.y}))).sort((a,b)=>Math.max(...b.map(q=>q.x))-Math.max(...a.map(q=>q.x)));const 交わる=(a,b,c,d)=>{// 線分 ab と cd が内側で交わるか（端どうしの接触は数えない）
+const o=(p,q,r)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);const d1=o(a,b,c),d2=o(a,b,d),d3=o(c,d,a),d4=o(c,d,b);return(d1>0&&d2<0||d1<0&&d2>0)&&(d3>0&&d4<0||d3<0&&d4>0);};const 点が線分の上=(p,a,b)=>{const dx=b.x-a.x,dy=b.y-a.y,L2=dx*dx+dy*dy;if(!L2)return false;const t=((p.x-a.x)*dx+(p.y-a.y)*dy)/L2;if(t<=1e-9||t>=1-1e-9)return false;return Math.abs((p.x-a.x)*dy-(p.y-a.y)*dx)/Math.sqrt(L2)<1e-6;};// 輪の頂点 i の内側の角に、向き d が入っているか（反時計回りの輪の内側は左）
+const 角の内=(R,i,d)=>{const n=R.length,v=R[i],u=R[(i-1+n)%n],w=R[(i+1)%n];const a1=Math.atan2(w.y-v.y,w.x-v.x),a0=Math.atan2(u.y-v.y,u.x-v.x),ad=Math.atan2(d.y,d.x);const 正=x=>{const t=x%(2*Math.PI);return t<0?t+2*Math.PI:t;};const 幅=正(a0-a1),向=正(ad-a1);return 向>1e-9&&向<幅-1e-9;};for(let hi=0;hi<穴ら.length;hi++){const H=穴ら[hi];// 穴の右端の頂点から、見える外周（＝いまの輪）の頂点のうち一番近いものへつなぐ
+let mi=0;for(let k=1;k<H.length;k++)if(H[k].x>H[mi].x||H[k].x===H[mi].x&&H[k].y<H[mi].y)mi=k;const M=H[mi];const ほかの辺=[];for(let i=0;i<輪.length;i++)ほかの辺.push([輪[i],輪[(i+1)%輪.length]]);for(let j=hi;j<穴ら.length;j++){const Q=穴ら[j];for(let k=0;k<Q.length;k++)ほかの辺.push([Q[k],Q[(k+1)%Q.length]]);}let 最=-1,最距=Infinity;for(let i=0;i<輪.length;i++){const P=輪[i];const 距=(P.x-M.x)**2+(P.y-M.y)**2;if(!(距>0)||距>=最距)continue;if(!角の内(輪,i,{x:M.x-P.x,y:M.y-P.y}))continue;let ng=false;for(const[a,b]of ほかの辺){if(交わる(P,M,a,b)){ng=true;break;}}if(ng)continue;for(const[a]of ほかの辺){if(a!==P&&a!==M&&点が線分の上(a,P,M)){ng=true;break;}}if(ng)continue;最=i;最距=距;}if(最<0)return null;// 輪[最] → M → 穴をひと回り → M → 輪[最] → 輪[最+1]…
+const 穴の列=[];for(let k=0;k<=H.length;k++)穴の列.push({x:H[(mi+k)%H.length].x,y:H[(mi+k)%H.length].y});const 新輪=輪.slice(0,最+1).concat(穴の列,[{x:輪[最].x,y:輪[最].y}],輪.slice(最+1));const 新線=線.slice(0,最).concat([false],穴の列.slice(0,-1).map(()=>true),[false],線.slice(最));輪=新輪;線=新線;}if(輪.length!==線.length)return null;return{輪,線};}// 頂点の並びを逆にしたときの「辺ごとに線を引くか」（逆順の辺 j は元の辺 n-2-j）
+function _reverseEdgeFlags(edges){if(!Array.isArray(edges))return edges;const n=edges.length;const out=new Array(n);for(let j=0;j<n;j++)out[j]=edges[((n-2-j)%n+n)%n];return out;}// ════════════════════════════════════════════════════════════════
 // パターン（同じ部材を並べる）・2026-10-03
 // ════════════════════════════════════════════════════════════════
 // 【なぜ要るか】螺旋階段は「扇形の段板を、角度と高さをずらして並べたもの」。
@@ -1032,7 +1057,8 @@ const pts=blk.points.filter(p=>p.x!=null&&p.y!=null);if(pts.length<3)return;cons
 // blocks に足したフィールドは**ここにも足さないと平らにした時点で落ちる**
 wallThicknessM:blk.wallThicknessM!=null?blk.wallThicknessM:null,// 断面の形（2026-09-24）。円柱は points が48角形の近似なので、これが無いと
 // 平面図が「48頂点の多角形」として頂点ハンドル・ラベルを48個出してしまう
-shape:blk.shape||null,// 掃引（断面×経路）の記録・2026-10-03。これが無いと平面図・一覧が
+shape:blk.shape||null,// 中庭（穴）・2026-12-08。平面図が穴を塗らずに描くのに使う（ここで落とすと平面図だけ中庭が埋まる）
+holes:blockHolesOf(blk),// 掃引（断面×経路）の記録・2026-10-03。これが無いと平面図・一覧が
 // 「ただの多角形」として扱い、らせん・斜路だと分からなくなる
 sweep:blk.sweep||null,// パターン（同じ部材を並べる）の記録・2026-10-03。螺旋階段の段板など
 pattern:blk.pattern||null,// 上面の傾き（片流れ屋根・擁壁）・2026-10-03

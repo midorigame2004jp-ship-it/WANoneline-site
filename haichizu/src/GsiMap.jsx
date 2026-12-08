@@ -364,7 +364,16 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
           xy[i * 2] = X; xy[i * 2 + 1] = Y;
           if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
         }
-        if (ok) 出.push({ xy, x0, y0, x1, y1, color: b.color || '#94a3b8', id: b.id, label: b.label || '' });
+        // 中庭（穴）・2026-12-08: 同じ変換で持っておき、描くとき evenodd で抜く（読むのは blockHolesOf 1つ）
+        const _H = (typeof blockHolesOf === 'function') ? blockHolesOf(blk) : null;
+        const 穴xy = [];
+        if (ok && _H) for (const h of _H) {
+          const a = new Float64Array(h.length * 2); let ok2 = true;
+          for (let i = 0; i < h.length; i++) { const g = gridToGeo(h[i].x, h[i].y); if (!g || !Number.isFinite(g.lat)) { ok2 = false; break; }
+            a[i * 2] = gsiLngToTileX(g.lng, 0); a[i * 2 + 1] = gsiLatToTileY(g.lat, 0); }
+          if (ok2) 穴xy.push(a);
+        }
+        if (ok) 出.push({ xy, x0, y0, x1, y1, color: b.color || '#94a3b8', id: b.id, label: b.label || '', ...(穴xy.length ? { 穴xy } : {}) });
       }
     }
     return 出;
@@ -419,8 +428,13 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
         if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
       ctx.closePath();
+      if (f.穴xy) for (const h of f.穴xy) {   // 中庭（穴）は evenodd で抜き、縁にも線を引く
+        for (let i = 0; i < h.length; i += 2) { const px = h[i] * k - cx * GSI_TILE_SIZE + 半W, py = h[i + 1] * k - cy * GSI_TILE_SIZE + 半H;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); }
+        ctx.closePath();
+      }
       const 選 = selectedBldId && f.id === selectedBldId, 乗 = ホバー建物 && f.id === ホバー建物;
-      ctx.globalAlpha = 選 || 乗 ? 0.75 : 0.55; ctx.fillStyle = f.color; ctx.fill();
+      ctx.globalAlpha = 選 || 乗 ? 0.75 : 0.55; ctx.fillStyle = f.color; ctx.fill(f.穴xy ? 'evenodd' : 'nonzero');
       ctx.globalAlpha = 0.95;
       if (選) { ctx.lineWidth = 3; ctx.strokeStyle = '#f97316'; }
       else if (乗) { ctx.lineWidth = 2; ctx.strokeStyle = '#38bdf8'; }
@@ -572,13 +586,19 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
         _何件目++;
         if (_切る && _建物か(it)) {
           const G = _グ(it.ring);
+          // 建物の中庭（穴）も図の座標へ（2026-12-08）。切り取った片には、その片の中に丸ごと入る穴だけ付ける
+          //   （範囲の線をまたぐ穴は扱えないので付けない＝その部分は埋める）
+          const _穴G = Array.isArray(it.穴) ? it.穴.map(_グ).filter(H => H.length >= 3) : [];
+          const _中か = (P, q) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j];
+            if ((a.y > q.y) !== (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
+          const _穴の内 = (片) => _穴G.filter(H => H.every(q => _中か(片, q)));
           // ★頂点が全部中でも、凹んだ範囲（L字など）では辺がくぼみを横切ることがあるので、必ず重なりを計算する
           const 片ら = clipPolygonByPolygon(G, _描写範囲);
           if (!片ら.length) { 範囲の外++; continue; }
           const _面積 = (P) => { let a = 0; for (let k = 0; k < P.length; k++) { const p = P[k], q = P[(k + 1) % P.length]; a += p.x * q.y - q.x * p.y; } return Math.abs(a / 2); };
-          if (片ら.length === 1 && Math.abs(_面積(片ら[0]) - _面積(G)) <= 1e-6 * Math.max(1, _面積(G))) { _中の.push(Object.assign({}, it, { _G: G })); continue; }
+          if (片ら.length === 1 && Math.abs(_面積(片ら[0]) - _面積(G)) <= 1e-6 * Math.max(1, _面積(G))) { _中の.push(Object.assign({}, it, { _G: G, _穴: _穴G })); continue; }
           切り取った++;
-          片ら.forEach((片, k) => _中の.push(Object.assign({}, it, { _G: 片, key: it.key + (片ら.length > 1 ? '#' + (k + 1) : '#切'),
+          片ら.forEach((片, k) => _中の.push(Object.assign({}, it, { _G: 片, _穴: _穴の内(片), key: it.key + (片ら.length > 1 ? '#' + (k + 1) : '#切'),
             srcAdd: Object.assign({}, it.srcAdd || {}, { 範囲で切った: true }) })));
           continue;
         }
@@ -593,8 +613,10 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
         // 島（穴）も同じ変換でグリッドへ（2026-11-28）
         if (it.塗る && Array.isArray(it.輪)) return Object.assign(他, { 輪: _グ(it.輪) },
           Array.isArray(it.穴) && it.穴.length ? { 穴: it.穴.map(_グ) } : {});
-        delete 他._G;
-        return Object.assign(他, { points: it._G || _グ(it.ring || []) });
+        delete 他._G; delete 他._穴; delete 他.穴;
+        // 建物の中庭（穴）: 範囲で切ったときは切った片の中の穴（_穴）。切らない経路では緯度経度の穴をそのまま図の座標へ
+        const _穴ら = Array.isArray(it._穴) ? it._穴 : (Array.isArray(it.穴) ? it.穴.map(_グ).filter(H => H.length >= 3) : []);
+        return Object.assign(他, { points: it._G || _グ(it.ring || []) }, _穴ら.length ? { 穴: _穴ら } : {});
       });
       // 【道路の芯（高さの計算用）・2026-12-04】塗る物ではないので件数・上限には数えず、取り込みの最後に一緒に渡す。
       //   範囲の外の線も落とさない（範囲にかかる縁の線の面が、範囲の外の中心線の高さを使う）。範囲の外の地面は描く側がデータ無しとして扱う
