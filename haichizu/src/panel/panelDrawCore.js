@@ -1137,6 +1137,36 @@ function pdcLabelWidth(text, fs) {
 function pdcBldNameUniformOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_UNIFORM === false); }
 // 「寄ったら出す」の基準の幅（size がこれ以上の建物だけが候補）。pdcBldNamePick と、候補を作る側の前ふるい（2026-12-07）が同じこれを使う
 function pdcBldNameMinSize(fontPx, refLabel) { return pdcLabelWidth(refLabel || PDC_LABEL.NAME_REF, fontPx || PDC_LABEL.SIZE_CSS); }
+// 【建物の名前の付け根は形の中・2026-12-08 ユーザー報告「意味わからないところがラベル表示されている」】
+//   外枠の真ん中（3次元図・平面図）や点の平均（国土地理院）を付け根にしていたので、コの字・L字の建物や中庭のある建物では
+//   付け根がくぼみ・中庭に落ち、名前が道路や別の建物の上に浮いていた（実測: 大分の臨海部 3,708件のうち57件。出ている名前40件のうち3件）。
+//   外枠の真ん中が形の中ならそのまま（今までと同じ位置）。外なら、その高さで形を横に切った区間のうち一番長い区間の真ん中（必ず形の中）。
+//   ring … 外周の点列 [{x,y}]、holes … 穴の点列の列（無くてよい）。旗 window.__BLD_NAME_ANCHOR_INSIDE = false で従来（呼ぶ側の点）
+function pdcBldNameAnchorOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_ANCHOR_INSIDE === false); }
+function pdcBldNameAnchor(ring, holes) {
+  if (!Array.isArray(ring) || ring.length < 3) return null;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const q of ring) { if (!q) continue; if (q.x < x0) x0 = q.x; if (q.x > x1) x1 = q.x; if (q.y < y0) y0 = q.y; if (q.y > y1) y1 = q.y; }
+  if (!(x1 > x0) || !(y1 > y0)) return null;
+  const 輪ら = [ring].concat(Array.isArray(holes) ? holes.filter(h => Array.isArray(h) && h.length >= 3) : []);
+  const 中か = (x, y) => { let c = false;
+    for (const R of 輪ら) for (let i = 0, j = R.length - 1; i < R.length; j = i++) { const a = R[i], b = R[j];
+      if (a && b && (a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) c = !c; }
+    return c; };
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  if (中か(cx, cy)) return { x: cx, y: cy };
+  const h = y1 - y0;
+  for (const k of [0, 1, -1, 2, -2, 3, -3]) {
+    const y = cy + k * h / 8; const xs = [];
+    for (const R of 輪ら) for (let i = 0, j = R.length - 1; i < R.length; j = i++) { const a = R[i], b = R[j];
+      if (a && b && (a.y > y) !== (b.y > y)) xs.push((b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x); }
+    xs.sort((p, q) => p - q);
+    let 最 = null;
+    for (let i = 0; i + 1 < xs.length; i += 2) { const w = xs[i + 1] - xs[i]; if (!最 || w > 最.w) 最 = { w, x: (xs[i] + xs[i + 1]) / 2 }; }
+    if (最 && 最.w > 0) return { x: 最.x, y };
+  }
+  return { x: cx, y: cy };
+}
 function pdcBldNamePick(items, o) {
   o = o || {};
   const fs = o.fontPx || PDC_LABEL.SIZE_CSS, pad = o.padPx == null ? 3 : o.padPx, max = o.max || 400;

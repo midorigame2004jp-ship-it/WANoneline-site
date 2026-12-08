@@ -3297,14 +3297,15 @@ window.App = function App() {
     const 断面 = 断面を作る(輪郭); if (!断面) return null;
     const _引く高さ = _上書き('sweepRiseM', sweepRiseM);
     const 高さ = Math.abs(_引く高さ) > 1e-6 ? _引く高さ : 4;
-    const zB = (下端M != null ? 下端M : (sweepBaseM || 0));
+    // 下端は地面に乗せた作業平面の実際の高さ（記録の _baseM も同じ値＝寸法を打ち直しても地面から落ちない・2026-12-08）
+    const zB = (下端M != null ? 下端M : (sweepBaseM || 0)) + _作業平面の地面m(作業平面);
     // 【作業平面に垂直へ置く・2026-10-24 ユーザー裁定】
     //   正準では必ず真上(+z)へ引き抜く（makeLineSweep の契約は変えない）。
     //   それを枠の法線 n へ合わせるのが place。上から描けば真上のまま、
     //   正面に描けば奥行き方向、横に描けば横方向へ伸びる。
     //   u＝法線／m＝正準の -x が向く先（スケッチの -x）。m×u が +v になり、
     //   描いた向きがそのまま保たれる。
-    const _枠 = 作業平面の枠(作業平面, 下端M);
+    const _枠 = 作業平面の枠(作業平面, zB, { 地面なし: true });
     const _置く = (_枠 && _枠.n) ? (() => {
       const o3 = 面の点を3Dへ(軸, _枠);
       const m3 = 面の向きを3Dへ({ x: -1, y: 0 }, _枠);
@@ -3369,13 +3370,35 @@ window.App = function App() {
   //   face の記録は面の名前と、選んだ時点の枠（スナップショット）を持つ。ここはスナップショットを返すだけ
   //   （面→枠の作り方は solidModel の planeFrameFromFace／planeFrameFromPointNormal 1か所）。
   //   pick（面を選んでいる最中）は平面ではないので null。
-  const 作業平面の枠 = (面, 下端M) => {
+  // 【地面がある図では、上から（X-Y）の作業平面を地面の高さに置く・2026-12-08 ユーザー報告「引き抜きボタンで高さを決定しても透明なのか表示されない」】
+  //   作業平面は高さ 0（地面の 0m＝範囲の陸地の最低標高）にあり、地面がそれより高い所に描くと、引き抜いた立体がまるごと地面に埋まって
+  //   「山に隠れる物は隠す」で描かれなかった（実測: 犬飼の図で地面 約11m・立体 0〜3m）。点もマウスの下に見えている地面ではなく、
+  //   その奥の高さ 0 の面の上に打たれていた。取り込んだ建物は地面の高さに乗せている（_gsiGroundZ）ので、描いた輪郭も同じく地面に乗せる。
+  //   高さは「輪郭の最初の点の地面の高さ」（描き始める前はマウスの下の地面の高さ）＝輪郭は平らなまま地面に乗る。〔下端〕はその地面からの高さ。
+  //   地面の高さの読み方は取り込んだ建物と同じ（terrainDraw・メートル・強調は掛けない）。通りに沿わせる（path）は通りの高さを別に持つので対象外。
+  //   旗 window.__SKETCH_PLANE_ON_GROUND = false で従来（高さ 0 の面）
+  const _作業平面の地形Ref = useRef(null);       // terrainDraw（宣言が後ろにあるので、描くたびにここへ控える）
+  const _作業平面の仮の点Ref = useRef(null);     // 描き始める前にマウスの下で求めた点（グリッド）
+  const _地面に乗せる作業平面か = (rec) => !(typeof window !== 'undefined' && window.__SKETCH_PLANE_ON_GROUND === false)
+    && !!rec && rec.kind === 'base' && rec.axis === 'plan' && sweepMode !== 'path' && !!_作業平面の地形Ref.current;
+  const _地面の高さm = (x, y) => { const t = _作業平面の地形Ref.current;
+    if (!t || typeof terrainZAt !== 'function' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const v = terrainZAt(t, TW, TH, x, y, 1, 1, _terrainDiv()); return Number.isFinite(v) ? v : null; };
+  const _作業平面の地面m = (rec) => {
+    if (!_地面に乗せる作業平面か(rec || { kind: 'base', axis: 'plan' })) return 0;
+    const p = (polyPoints && polyPoints[0]) || _作業平面の仮の点Ref.current || { x: TW / 2, y: TH / 2 };
+    const v = _地面の高さm(p.x, p.y); return v == null ? 0 : v;
+  };
+  // opts.地面なし … 下端M をそのまま使う（記録した高さ・原点の面）／opts.地面m … 地面の高さの上書き（マウスの下の地面を求める途中）
+  const 作業平面の枠 = (面, 下端M, opts) => {
     const rec = (typeof 面 === 'string') ? { kind: 'base', axis: 面 } : 面;
     if (!rec) return null;
     if (rec.kind === 'face') return rec.枠 || null;
     if (rec.kind !== 'base') return null;
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
-    const z0 = ((下端M != null ? 下端M : (sweepBaseM || 0)) / mpp);
+    const _地 = (rec.axis !== 'plan' || (opts && opts.地面なし)) ? 0
+      : (opts && opts.地面m != null) ? (_地面に乗せる作業平面か(rec) ? opts.地面m : 0) : _作業平面の地面m(rec);
+    const z0 = (((下端M != null ? 下端M : (sweepBaseM || 0)) + _地) / mpp);
     // 【法線は枠が持つ・2026-10-24】n = u × v。引き抜く向き（面に垂直）がこれ。
     //   呼ぶ側で毎回外積を書くと、面を1つ足したとき片方だけ古くなる。
     if (rec.axis === 'elev') return { o: { x: 0, y: TH / 2, z: 0 },
@@ -5119,7 +5142,9 @@ window.App = function App() {
   //   円弧の側面に貼った機器の面の付け替えにも要る・advisor 監査）。名前は立体の目印 _sketch と紛れないように別
   const _作り直しのブロックら = () => {
     const _原本を添える = (b) => (sweepProfile === 'draw' && polyPoints.length)
-      ? Object.assign({}, b, { _sketchSrc: { pts: polyPoints.map(p => Object.assign({}, p)), 面: 作業平面 } }) : b;
+      ? Object.assign({}, b, { _sketchSrc: { pts: polyPoints.map(p => Object.assign({}, p)), 面: 作業平面,
+          // 描いたときの作業平面の高さ（m・地面に乗せた分を含む）。目を開けて輪郭を出すときにこの高さに出す（2026-12-08）
+          ...((作業平面 && 作業平面.kind === 'base' && 作業平面.axis === 'plan') ? { 高さm: (sweepBaseM || 0) + _作業平面の地面m(作業平面) } : {}) } }) : b;
     return 輪郭のブロックら(輪郭の点列 || []).map(_原本を添える);
   };
   // 引いている値で仮の形を作る（記録は書かない）。毎回の描画で最新の作り方を控え、矢印を動かす処理（sketchDrag の mousemove）から呼ぶ。
@@ -7567,23 +7592,35 @@ window.App = function App() {
   const _cabPxPerMeter = () => (_camNow()[2] || 1) * (cabSvgScale || 1) / _mppNow();
   // 3次元図の建屋の名前の置き場（建屋ごとに 屋根の真ん中〔グリッド〕と一番高い屋根〔m〕）。建屋が変わったときだけ作り直す（毎コマ作らない）
   const _cabBldNameRef = useRef({ src: null, list: [] });
+  // 【範囲と高さは図に描いている形から・2026-12-08】作業平面に置いた引き抜き・回すなどの棟は記録の zTop が置く前の値（例: 3m）で、
+  //   名前が地面の下の高さに付き、山で隠す判定でも「隠れている」とされていた。2Dの図と同じ _図のブロック（立体の外接箱）を使う。
+  //   付け根は形の中の点（pdcBldNameAnchor）。立体から作る棟（記録の点が足元の形でない）は外接箱の真ん中のまま
   const _cabBldNameGeo = () => {
     const c = _cabBldNameRef.current;
-    if (c.src === flatBlocks) return c.list;
+    if (c.src === flatBlocks && c.箱 === ブロックの箱) return c.list;
+    const _内 = typeof pdcBldNameAnchor === 'function' && typeof pdcBldNameAnchorOn === 'function' && pdcBldNameAnchorOn();
     const m = new Map();
-    for (const b of (flatBlocks || [])) {
-      if (!b || !b.buildingId || b._sharedWall) continue;
+    for (const b0 of (flatBlocks || [])) {
+      if (!b0 || !b0.buildingId || b0._sharedWall) continue;
+      const b = _図のブロック(b0);
       let o = m.get(b.buildingId);
-      if (!o) m.set(b.buildingId, o = { bid: b.buildingId, label: b.label || b.buildingId, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, zTop: -Infinity });
+      if (!o) m.set(b.buildingId, o = { bid: b.buildingId, label: b.label || b.buildingId, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, zTop: -Infinity, 大: null, 大の面積: -1 });
       if (b.pxMinX < o.x0) o.x0 = b.pxMinX; if (b.pxMaxX > o.x1) o.x1 = b.pxMaxX;
       if (b.pxMinY < o.y0) o.y0 = b.pxMinY; if (b.pxMaxY > o.y1) o.y1 = b.pxMaxY;
       const zt = b.zTop != null ? b.zTop : 40; if (zt > o.zTop) o.zTop = zt;
+      // 付け根を決める棟（いちばん大きい棟）。立体から作る棟は記録の点が足元の形ではないので使わない
+      const 面積 = (b.pxMaxX - b.pxMinX) * (b.pxMaxY - b.pxMinY);
+      if (面積 > o.大の面積) { o.大の面積 = 面積; o.大 = b._立体の形 ? null : b0; }
     }
-    const list = [...m.values()].map(o => ({ bid: o.bid, label: String(o.label), cx: (o.x0 + o.x1) / 2, cy: (o.y0 + o.y1) / 2, zTop: o.zTop,
-      x0: o.x0, y0: o.y0, x1: o.x1, y1: o.y1 }));
-    _cabBldNameRef.current = { src: flatBlocks, list };
+    const list = [...m.values()].map(o => {
+      let cx = (o.x0 + o.x1) / 2, cy = (o.y0 + o.y1) / 2;
+      if (_内 && o.大 && Array.isArray(o.大.points)) { const a = pdcBldNameAnchor(o.大.points, o.大.holes); if (a) { cx = a.x; cy = a.y; } }
+      return { bid: o.bid, label: String(o.label), cx, cy, zTop: o.zTop, x0: o.x0, y0: o.y0, x1: o.x1, y1: o.y1 };
+    });
+    _cabBldNameRef.current = { src: flatBlocks, 箱: ブロックの箱, list };
     return list;
   };
+  if (typeof window !== 'undefined') window.__cabBldNameGeoForCheck = () => _cabBldNameGeo();   // 検査用（製品は読まない）: 名前の付け根と高さ
   const _renderCabFloorIconLabels = () => {
     if (!buildingIconGeoms.length) return null;
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
@@ -10698,6 +10735,7 @@ window.App = function App() {
     if (typeof window !== 'undefined') window.__roadConformInfo = 合 ? 合.道路で均した : { 見送り: true };
     return 合 || d;
   }, [terrain, _地形の設定鍵, _makeTerrainDraw, roadNet, railNet, groundAreas, _道路に地面を合わせる, _塗りを地面に乗せる, _鉄道で地面を合わせる, _mppの今]);
+  _作業平面の地形Ref.current = terrainDraw;   // 作業平面を地面に乗せるとき読む（作業平面の枠は宣言が前にあるので、ここで控える）
 
   // 【1m が何グリッドpx か・2026-11-24 ユーザー報告「取り込み範囲を小さくすると
   //   地面の高さも大きくなって 1m の箱と地面の 1m が合わない」】
@@ -11038,6 +11076,7 @@ window.App = function App() {
   //   カメラの入口（mousedown / mousemove）はどちらもこの1つを見る。
   //   開始だけ止めても、既に始まっている drag が効き続ける（Codex）。
   const _3d作図中Ref = useRef(false);
+  const _作図中のパン待ちRef = useRef(null);   // 作図中に何も無い所で左ボタンを押した位置（5px より動いたらパンにする）
   const 作業平面へ正対 = (v) => {
     // 【段0-c】選んだ面は法線から向きを出す（基本3面と同じく、正対から少し斜めにして引けるようにする）
     if (v && typeof v === 'object' && v.kind === 'face' && v.枠) {
@@ -11125,7 +11164,7 @@ window.App = function App() {
   //   作業平面の記録 → 元の枠。上から（X-Y）は**原点（高さ0）**の面（〔下端〕の高さではない）
   const 元の枠 = (rec) => {
     if (!rec) return null;
-    if (rec.kind === 'base') return 作業平面の枠(rec, 0);
+    if (rec.kind === 'base') return 作業平面の枠(rec, 0, { 地面なし: true });
     return (rec.kind === 'face') ? (rec.枠 || null) : null;
   };
   //   四角の真ん中（グリッド空間）。基本の3平面は四角の真ん中、面はその面の重心、作業平面はその四角の真ん中
@@ -11242,16 +11281,35 @@ window.App = function App() {
     //   （旧はグリッドとメートルを同じ欄で受けていた。いま呼び口は zM を渡していない）。
     const 軸 = _軸名(v);
     if (_枠から読むか()) {
+      const _交点 = (f0) => {
+        const o = f0.o;
+        const n = f0.n, oz = (ray.ozM || 0) / mpp, dz = (ray.dzM || 0) / mpp;
+        const dn = ray.dx * n.x + ray.dy * n.y + dz * n.z;
+        const t = ((o.x - ray.ox) * n.x + (o.y - ray.oy) * n.y + (o.z - oz) * n.z) / dn;
+        const P = { x: ray.ox + ray.dx * t - o.x, y: ray.oy + ray.dy * t - o.y, z: oz + dz * t - o.z };
+        return { 面: 軸,
+          x: P.x * f0.u.x + P.y * f0.u.y + P.z * f0.u.z,
+          y: P.x * f0.v.x + P.y * f0.v.y + P.z * f0.v.z };
+      };
+      // 【描き始める前はマウスの下の地面に合わせる・2026-12-08】地面に乗せる作業平面で、まだ点が無いときは、
+      //   視線と地面の交わる所を求める（面の高さ＝その場所の地面の高さ、になるまで数回繰り返す）。最初の点を打つと、その点の地面の高さで固まる
+      if (軸 === 'plan' && zM == null && _地面に乗せる作業平面か(v) && !(polyPoints && polyPoints.length)) {
+        let g = _作業平面の地面m(v), 点 = null;
+        for (let i = 0; i < 10; i++) {
+          const f1 = 作業平面の枠(v, sweepBaseM, { 地面m: g }); if (!f1) return null;
+          点 = _交点(f1);
+          const g2 = _地面の高さm(点.x, 点.y); if (g2 == null) break;
+          if (Math.abs(g2 - g) < 0.02) { g = g2; break; }
+          g = i < 5 ? g2 : (g + g2) / 2;   // 急な斜面で行き来しないよう、後半は半分ずつ寄せる
+        }
+        const f2 = 作業平面の枠(v, sweepBaseM, { 地面m: g }); if (!f2) return null;
+        const r = _交点(f2);
+        _作業平面の仮の点Ref.current = { x: r.x, y: r.y };
+        return r;
+      }
       const f0 = 作業平面の枠(v, (軸 === 'plan' && zM != null) ? zM : sweepBaseM);
       if (!f0) return null;
-      const o = f0.o;
-      const n = f0.n, oz = (ray.ozM || 0) / mpp, dz = (ray.dzM || 0) / mpp;
-      const dn = ray.dx * n.x + ray.dy * n.y + dz * n.z;
-      const t = ((o.x - ray.ox) * n.x + (o.y - ray.oy) * n.y + (o.z - oz) * n.z) / dn;
-      const P = { x: ray.ox + ray.dx * t - o.x, y: ray.oy + ray.dy * t - o.y, z: oz + dz * t - o.z };
-      return { 面: 軸,
-        x: P.x * f0.u.x + P.y * f0.u.y + P.z * f0.u.z,
-        y: P.x * f0.v.x + P.y * f0.v.y + P.z * f0.v.z };
+      return _交点(f0);
     }
     v = 軸;
     if (v === 'elev') {
@@ -11735,6 +11793,7 @@ window.App = function App() {
       const { orbiting: _o, panning: _p } = cabDragStore.get();
       // 【作図中は十字・2026-10-13】回している間は grabbing を優先（作図中も回せる）
       cabEl.style.cursor = _o ? "grabbing"
+        : (_p && _3d作図中Ref.current) ? "move"
         : (drawMode || _3d作図中Ref.current) ? "crosshair"
         : _p ? "move" : axisDrag ? "grabbing" : "grab";
     };
@@ -11771,6 +11830,15 @@ window.App = function App() {
       if (_3d作図中Ref.current) {
         const _回せる = isRot && !(typeof window !== 'undefined'
           && window.__SKETCH_ORBIT_WHILE_DRAW === false);
+        // 【作図中も左ドラッグで画面を動かせる・2026-12-08 ユーザー報告「（押し出しの設定窓が出ている）状態の時にドラッグして画面移動できない」】
+        //   作図中の左ボタンは点を打つので、押しただけではパンを始めない（押した位置を控えるだけ）。5px より動いたときに初めてパンにする
+        //   ＝点を打つクリック（動きが 5px 以内）は従来どおり。動かした後の click は、onClick が「5px 以上動いた」で点を打たない。
+        //   掴める物（矢印・描いた面など）の上で押したときは上の門で戻っているので、ここに来るのは何も無い所だけ。
+        //   旗 window.__SKETCH_PAN_LEFT_DRAG = false で従来（作図中は左ドラッグで動かない）
+        if (!_回せる && e.button === 0 && !e.ctrlKey && !(typeof window !== 'undefined' && window.__SKETCH_PAN_LEFT_DRAG === false)) {
+          _作図中のパン待ちRef.current = { startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current };
+          return;
+        }
         if (!_回せる) return;
       }
       // ダブルクリックアニメーション中断（マウスダウン時に即座にキャンセル）
@@ -11815,7 +11883,13 @@ window.App = function App() {
       // 【作図中は「始まっている回転だけ通す」・2026-10-13】
       //   どの入力で回せるかは入口（onDown）が決める。ここで条件を書き足すと
       //   同じ意味の判定が2か所になる（CLAUDE.md）。パンは作図中は始まらない。
-      if (_3d作図中Ref.current && !cabDragStore.get().orbiting) return;
+      // 作図中の左ドラッグ: 5px より動いたらパンを始める（控えた押した位置から）
+      const _待ち = _作図中のパン待ちRef.current;
+      if (_待ち && _3d作図中Ref.current && !cabDragStore.get().panning
+          && (Math.abs(e.clientX - _待ち.startX) > 5 || Math.abs(e.clientY - _待ち.startY) > 5)) {
+        _作図中のパン待ちRef.current = null; setPanning(_待ち);
+      }
+      if (_3d作図中Ref.current && !cabDragStore.get().orbiting && !cabDragStore.get().panning) return;
       const _orb = cabDragStore.get().orbiting; // 入れ物から毎回読む（閉包に値を持たない）
       if (_orb) {
         _perfRef.current.camMoves++;   // 速度表示の内訳（マウスから届いた回数）
@@ -11940,6 +12014,7 @@ window.App = function App() {
           drawClickRef.current = null;
         }
         setPanning(null);
+        _作図中のパン待ちRef.current = null;
       }
     };
     const onWheel = (e) => {
@@ -20954,8 +21029,9 @@ window.App = function App() {
   const スケッチの輪郭の点 = (x) => {
     const src = x && x.棟 && x.棟._sketchSrc; if (!src) return null;
     // 描いた面の枠（上からの面の高さは、その形の下端）
-    const 下端 = (x.棟._baseM != null) ? x.棟._baseM : (x.棟.zBottom || 0);
-    const f = 作業平面の枠(src.面 || { kind: 'base', axis: 'plan' }, 下端); if (!f) return null;
+    // 描いたときの作業平面の高さ（地面に乗せた分も含む・2026-12-08）があればそれ。無い古い記録は従来どおり
+    const 下端 = (src.高さm != null) ? src.高さm : (x.棟._baseM != null) ? x.棟._baseM : (x.棟.zBottom || 0);
+    const f = 作業平面の枠(src.面 || { kind: 'base', axis: 'plan' }, 下端, { 地面なし: true }); if (!f) return null;
     const pts = (typeof sketchExpand === 'function') ? sketchExpand(src.pts, { closed: true }) : src.pts;
     if (!pts || pts.length < 2) return null;
     return pts.map(p => 面の点を立体へ(p, f));
@@ -27048,8 +27124,8 @@ window.App = function App() {
                   if (並に入った.has(x.鍵)) return null;   // 面の列で描いた（2026-12-04）
                   // 描いた面の枠（上からの面の高さは、その形の下端）。円弧の膨らみは展開して線にする
                   const src = x.棟._sketchSrc;
-                  const 下端 = (x.棟._baseM != null) ? x.棟._baseM : (x.棟.zBottom || 0);
-                  const f = 作業平面の枠(src.面 || { kind: 'base', axis: 'plan' }, 下端); if (!f) return null;
+                  const 下端 = (src.高さm != null) ? src.高さm : (x.棟._baseM != null) ? x.棟._baseM : (x.棟.zBottom || 0);
+                  const f = 作業平面の枠(src.面 || { kind: 'base', axis: 'plan' }, 下端, { 地面なし: true }); if (!f) return null;
                   const pts = (typeof sketchExpand === 'function') ? sketchExpand(src.pts, { closed: true }) : src.pts;
                   const q = pts.map(p => { const r = 面の点を立体へ(p, f); return proj(r.x, r.y, _bldZPx(r.z)); });
                   if (q.length < 2 || q.some(p => !p)) return null;

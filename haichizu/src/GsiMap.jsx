@@ -462,21 +462,27 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
       const k = Math.pow(2, z) * GSI_TILE_SIZE;
       const 集 = new Map();
       for (const f of 建物の形) {
-        let a = 集.get(f.id); if (!a) { a = { id: f.id, label: f.label, sx: 0, sy: 0, n: 0, x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, u0: Infinity, u1: -Infinity, v0: Infinity, v1: -Infinity }; 集.set(f.id, a); }
+        let a = 集.get(f.id); if (!a) { a = { id: f.id, label: f.label, sx: 0, sy: 0, n: 0, x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, u0: Infinity, u1: -Infinity, v0: Infinity, v1: -Infinity, 環: null }; 集.set(f.id, a); }
+        // 付け根を決める輪（いちばん点の多い輪＝外周）。画面の座標で控える（2026-12-08・pdcBldNameAnchor）
+        const _環 = (!a.環 || f.xy.length / 2 > a.環.length) ? [] : null;
         for (let i = 0; i < f.xy.length; i += 2) {
           const q = _回す(f.xy[i] * k - cx * GSI_TILE_SIZE + 半W, f.xy[i + 1] * k - cy * GSI_TILE_SIZE + 半H);
           a.sx += q.x; a.sy += q.y; a.n++;
+          if (_環) _環.push(q);
           if (q.x < a.x0) a.x0 = q.x; if (q.x > a.x1) a.x1 = q.x; if (q.y < a.y0) a.y0 = q.y; if (q.y > a.y1) a.y1 = q.y;
           // 地図を回す前の外枠（揃える規則では、回しても変わらない建物の実際の大きさで比べる）
           const u = f.xy[i] * k, v = f.xy[i + 1] * k;
           if (u < a.u0) a.u0 = u; if (u > a.u1) a.u1 = u; if (v < a.v0) a.v0 = v; if (v > a.v1) a.v1 = v;
         }
+        if (_環) a.環 = _環;
       }
       const 候 = [];
       for (const a of 集.values()) {
         if (!a.n || !a.label || a.x1 < -60 || a.y1 < -20 || a.x0 > size.w + 60 || a.y0 > size.h + 20) continue;
         const sz = (typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn()) ? Math.max(a.u1 - a.u0, a.v1 - a.v0) : Math.max(a.x1 - a.x0, a.y1 - a.y0);
-        候.push({ id: a.id, label: a.label, x: a.sx / a.n, y: a.sy / a.n, size: sz, order: -sz });
+        // 付け根は形の中の点（3次元図・平面図と同じ関数）。旗を切ると従来（点の平均）
+        const _付 = (a.環 && typeof pdcBldNameAnchor === 'function' && typeof pdcBldNameAnchorOn === 'function' && pdcBldNameAnchorOn()) ? pdcBldNameAnchor(a.環) : null;
+        候.push({ id: a.id, label: a.label, x: _付 ? _付.x : a.sx / a.n, y: _付 ? _付.y : a.sy / a.n, size: sz, order: -sz });
       }
       const lm = pdcLabelMetrics(1, 1, true, {});
       const 出 = pdcBldNamePick(候, { mode: bldNameMode == null ? 1 : bldNameMode, hoverId: ホバー建物, selectedId: selectedBldId, fontPx: lm.fs });
