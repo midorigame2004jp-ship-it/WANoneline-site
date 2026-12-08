@@ -341,6 +341,11 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
   //   描くたびは「段を掛けて真ん中を引く」だけ。数千件あるので SVG でなく canvas 1枚に描く。窓の外の建物は飛ばす。
   //   旗 window.__GSI_SHOW_BUILDINGS = false でボタンも絵も出さない（従来）
   const _建物を描ける = !(typeof window !== 'undefined' && window.__GSI_SHOW_BUILDINGS === false) && typeof gridToGeo === 'function';
+  // 【描き直しのたびに全部の建物を描き直さない・2026-12-07 ユーザー指示「建物の数増えても重くならないようにしろ」】
+  //   この窓は配置図のほかの窓を操作する（作図で点を打つ等）たびに作り直される。建物の絵と名前の候補は、地図の位置・倍率・回転・
+  //   建物・選択・マウスの下が変わったときだけ作る（実測: 1万棟で作り直し1回あたり 約2〜3ms を毎回使っていた）。
+  //   旗 window.__GSI_BLD_DRAW_DEPS = false で従来（毎回）
+  const _毎回 = (typeof window !== 'undefined' && window.__GSI_BLD_DRAW_DEPS === false) ? {} : 0;
   const [建物表示, set建物表示] = React.useState(() => { try { return localStorage.getItem('wanol_gsi_show_bld') !== '0'; } catch (_) { return true; } });
   const 建物の形 = React.useMemo(() => {
     if (!_建物を描ける || !Array.isArray(mapBuildings)) return [];
@@ -425,14 +430,14 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
     }
     ctx.globalAlpha = 1; ctx.lineWidth = 1;
     if (typeof window !== 'undefined') window.__gsiBldDrawn = 描いた;
-  });
+  }, [size.w, size.h, 建物表示, 建物の形, z, cx, cy, 回転, selectedBldId, ホバー建物, _毎回]);
 
   // 【地図の建物の名前・2026-12-03 ユーザー要望「カーソルあてたときに建物名も出して。3次元図と同じ仕様」】
   //   出すかと大きさは3次元図・平面図と同じ1つの規則（pdcLabelMetrics・この地図の画面px/m）。近いときは全部、
   //   遠いときはカーソルを当てた建物と選んでいる建物だけ（ホバー・選択は必ず出す＝3次元図と同じ）。文字は画面に正対（回転させない）。
   //   置き場は建物の真ん中（重心）。文字は入力を取らない（当てた・押したの判定は今までどおり建物の形で行う）。寄せている途中は出さない。
   //   旗 window.__GSI_BLD_NAMES = false で出さない（従来）
-  const 名前ら = (() => {
+  const 名前ら = React.useMemo(() => {
     if (typeof window !== 'undefined' && window.__GSI_BLD_NAMES === false) return null;
     if (!_建物を描ける || !建物表示 || !建物の形.length || 飛倍 !== 1 || typeof pdcLabelMetrics !== 'function') return null;
     const 緯 = Math.atan(Math.sinh(Math.PI * (1 - 2 * cy / Math.pow(2, z))));
@@ -483,7 +488,7 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
       if (字.length >= 400) break;
     }
     return { ppm, 字 };
-  })();
+  }, [建物の形, z, cx, cy, size.w, size.h, 回転, 建物表示, 飛倍, _建物を描ける, bldNameMode, ホバー建物, selectedBldId, _毎回]);
   // いまのフィールド（図面の範囲）を枠で出す
   const 枠 = (() => {
     const poly = (typeof getSavedFieldPolygon === 'function') ? getSavedFieldPolygon() : null;

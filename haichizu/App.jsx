@@ -1853,6 +1853,7 @@ window.App = function App() {
   };
   // pushPullRect直接更新時: buildingsが変わるまで同期をブロック
   const _solidSyncBlockedForRef = useRef(null); // ブロック中のbuildings参照
+  const _立体の控えRef = useRef(null);   // 建屋の記録（オブジェクト）→ ブロック番号 → 作った立体（変わっていない建屋は作り直さない）
   const _prevBuildingsRef = useRef(buildings);
   // ══ ソリッドを作り直すべき変更か・2026-09-04 ══
   // 【症状】機器を1フレーム動かすたびに [SOLID_SYNC] が出て、建物のソリッドを丸ごと作り直していた。
@@ -1922,6 +1923,7 @@ window.App = function App() {
       };
 
       const newSolids = [];
+      if (!_立体の控えRef.current) _立体の控えRef.current = new WeakMap();
       // 【探すのは表で・2026-11-30】建物ごとに立体の列・前の建物の列を頭から探していたので、建物の数の2乗の手間（約2,500件で約600万回）
       const _既存 = new Map((solidsRef.current || []).map(s => [s.id, s]));
       const _前の建物 = new Map((prevBuildings || []).map(b => [b.id, b]));
@@ -1945,12 +1947,20 @@ window.App = function App() {
               newSolids.push(existing);
             }
           } else {
+            // 【変わっていない建屋は作り直さない・2026-12-07 ユーザー指示「建物の数増えても重くならないようにしろ」】
+            //   1つの建屋を変えるたびに全部の建屋（取り込んだ1万件）の立体を作り直していた（実測: 矢印を引く1歩で約70ms）。
+            //   立体は建屋の記録（同じオブジェクト）だけから決まるので、前回と同じ記録の建屋は前回の立体をそのまま使う。
+            //   旗 window.__SOLID_SYNC_REUSE = false で従来（毎回作り直す）
+            const _控え = _立体の控えRef.current.get(bld);
+            const _使う = !(typeof window !== 'undefined' && window.__SOLID_SYNC_REUSE === false) && _控え && _控え.has(bi);
+            const 作った = _使う ? _控え.get(bi) : blockSolidsOf(bld, blk, bi);
+            if (!_使う) { let m = _立体の控えRef.current.get(bld); if (!m) _立体の控えRef.current.set(bld, m = new Map()); m.set(bi, 作った); }
             // 新規 or 単純箱: 通常通り再生成
             // 【2026-09-23】増築棟と親をつなぐ穴を渡す（共通述語 sharedWallOpeningsForBlock）
             // 【2026-10-03】押し出しと掃引（らせん・斜路）の呼び分けは blockSolidOf だけが持つ。
             //   ここで直に blockToSolid を呼ぶと、掃引の建屋が3次元図に出ない
             // 【2026-10-03】並べた部材（螺旋階段の段板など）は1ブロックから複数の立体になる
-            blockSolidsOf(bld, blk, bi).forEach(s2 => newSolids.push(s2));
+            作った.forEach(s2 => newSolids.push(s2));
           }
         });
       });
@@ -2053,6 +2063,24 @@ window.App = function App() {
   //   キャンセルは作った形を消すので開いた時点と同じになり、何も積まれない（やり直しの山も消さない）
   const bldCmdRef = useRef(null);
   const _設定窓をキャンセルRef = useRef(null);   // 開いている間の Ctrl+Z はキャンセルにする
+  // 【開いている間の Ctrl+Z は「確定してから1段戻す」・2026-12-07 ユーザー報告「建物を引き抜いて作った後アンドゥできなかった」】
+  //   旧はキャンセル（作った形を消して閉じる・帳簿は触らない）だったので、消えた形を Ctrl+Y で戻せなかった
+  //   （ユーザー裁定 2026-12-07「どんな操作もアンドゥリドゥはできるべき」）。押し出し等の設定窓（'sketch'）で形が変わっていれば、
+  //   OK と同じに確定（コマンドを閉じる＝1段）してから、その段を戻す。見た目はキャンセルと同じ（形が消え、閉じた輪郭に戻る）で、Ctrl+Y で戻せる。
+  //   形が何も変わっていなければ従来どおりキャンセル。Esc はいつもキャンセル。旗 window.__UNDO_IN_COMMAND_COMMITS = false で従来
+  const _設定窓のOKRef = useRef(null);
+  const _閉じたら取り消すRef = useRef(false);
+  // 【描き直しで同じ計算をしない・2026-12-07 ユーザー指示「建物の数増えても重くならないようにしろ」】
+  //   全部の建物を1件ずつ見る計算（建物名の候補など）は、入力が同じなら答えも同じ。描き直しのたびにやり直すと手間が建物の数に比例する。
+  //   _描き控え(名, 鍵の列, 作る) … 鍵の列が前回と全部同じ（===）なら前回の結果を返す。鍵には計算が読む物を**全部**入れること。
+  //   旗 window.__DRAW_MEMO = false で従来（毎回作る）
+  const _描き控えRef = useRef(new Map());
+  const _描き控え = (名, 鍵の列, 作る) => {
+    if (typeof window !== 'undefined' && window.__DRAW_MEMO === false) return 作る();
+    const M = _描き控えRef.current, e = M.get(名);
+    if (e && e.k.length === 鍵の列.length && e.k.every((v, i) => v === 鍵の列[i])) return e.v;
+    const v = 作る(); M.set(名, { k: 鍵の列, v }); return v;
+  };
   // 【スケッチの取り消し・2026-12-07 ユーザー指示「どんな操作もアンドゥリドゥはできるべき」】
   //   スケッチの状態（作図中か・平面・輪郭の点・閉じたか・通り・軸・断面の型・道具）を取り消しの帳簿に入れる。
   //   今の値は毎回の描画で _スケッチの今Ref に置く。戻すのは _スケッチを戻すRef（setter を使うので毎回の描画で置き直す）
@@ -2225,8 +2253,18 @@ window.App = function App() {
     _undoLog('COMMAND', {});
   }, []);
   const bldUndo = useCallback(() => {
-    // 設定窓が開いている間の Ctrl+Z はキャンセル（作った形を消して閉じる。帳簿は触らない）
-    if (bldCmdRef.current && _設定窓をキャンセルRef.current) { _設定窓をキャンセルRef.current(); return; }
+    // 設定窓が開いている間の Ctrl+Z：形が変わっていれば確定してから1段戻す（上の説明）。そうでなければキャンセル
+    if (bldCmdRef.current && _設定窓をキャンセルRef.current) {
+      const s0 = bldCmdRef.current;
+      if (!(typeof window !== 'undefined' && window.__UNDO_IN_COMMAND_COMMITS === false)
+          && _設定窓のOKRef.current && s0.変わった
+          && _記録の中身(buildingsRef.current, bodiesRef.current, groundAreasRef.current, planesRef.current) !== s0.中身) {
+        _閉じたら取り消すRef.current = true;
+        if (_設定窓のOKRef.current() !== false) return;
+        _閉じたら取り消すRef.current = false;
+      }
+      _設定窓をキャンセルRef.current(); return;
+    }
     bldCommitSnap();
     if (bldUndoRef.current.length === 0) { _undoLog('UNDO_EMPTY', {}); return; }
     const raw = bldUndoRef.current.pop();
@@ -3853,7 +3891,23 @@ window.App = function App() {
   const csgSolidsRef = useRef([]);
   csgSolidsRef.current = csgSolids;
   const [polyPoints, setPolyPoints] = useState([]); // points being drawn in polygon mode
-  const [polyMousePos, setPolyMousePos] = useState(null); // current mouse pos during polygon drawing
+  // 【作図中のマウス位置は App の状態に置かない・2026-12-07 ユーザー指示「建物の数増えても重くならないようにしろ」】
+  //   マウスを動かすたびに変わり、読むのは作図の下書き（平面図・断面図・3次元図の3か所と長さの小窓）だけ。
+  //   App の状態にあると、動かすたびに全部の窓（断面図・側面図の建物の部品・平面図の建物名・地図の窓…）が作り直され、
+  //   その手間が建物の数に比例していた（実測: 1万棟でマウス1歩ごとに App 1回の作り直し）。
+  //   3次元図のカメラ（2026-09-13）と同じく外のストアに置き、下書きはそれを購読する箱（StoreScope）の中で描く。
+  //   読むのは _今のマウス() 1つ（ストアの今の値）。旗 window.__MOUSE_POS_STORE = false で従来（App の状態）
+  const [_polyMouseState, _setPolyMouseState] = useState(null);
+  const _マウスStore = useRef(null);
+  if (!_マウスStore.current) _マウスStore.current = _makeStore({ p: null });
+  const _マウスを店に = () => !(typeof window !== 'undefined' && window.__MOUSE_POS_STORE === false);
+  const setPolyMousePos = useCallback((v) => {
+    if (_マウスを店に()) { const st = _マウスStore.current; const n = (typeof v === 'function') ? v(st.get().p) : v; st.set({ p: n }); }
+    else _setPolyMouseState(v);
+  }, []);
+  const _今のマウス = () => (_マウスを店に() ? _マウスStore.current.get().p : _polyMouseState);
+  // 下書きを描く所を包む箱（マウス位置だけを購読。旗が切れていれば包まずにそのまま描く）
+  const _マウスで描く = (描く) => (_マウスを店に() ? <StoreScope store={_マウスStore.current} render={() => 描く()} /> : 描く());
   // ════ 描いた輪郭の形・段1-b・2026-11-21 advisor監査 ════
   //   polyPoints は**原本**（頂点＋任意の膨らみ b＝その頂点から次の頂点までの円弧。solidModel の sketchExpand の約束）。
   //   **形として読む所**（下見の面・回す・引き抜く・重心・軸をまたぐか・面になるか）は全部この展開を読む。
@@ -3940,6 +3994,11 @@ window.App = function App() {
   const sketchSolids = _空を揃える(useMemo(() => {
     if (!bldEditMode || bldDrawMode !== 'sweep') return [];
     if (!輪郭は面か) return [];   // 段1-b：展開した形で面かを見る
+    // 【面は閉じてから・2026-12-07 ユーザー指示「建物の数増えても重くならないようにしろ」】
+    //   閉じる前（3点目から）も面を出していたので、点を打つたびに面が変わり、3次元図が全部の建物の描き方を作り直していた
+    //   （実測: 1万棟で3点目以降 約0.45秒）。Fusion もプロファイルに色が付くのは閉じた輪郭だけ。描いている間は点線（作図の下書き）だけ。
+    //   旗 window.__SKETCH_FACE_ON_CLOSE = false で従来（3点目から面を出す）
+    if (!sketchDone && !(typeof window !== 'undefined' && window.__SKETCH_FACE_ON_CLOSE === false)) return [];
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
     // 【面1枚にする・2026-10-06 ユーザー報告】
     //   薄い板（上面・下面・側面）にしたら、半透明の面が重なって**回すたびに残像**に見えた。
@@ -3961,7 +4020,7 @@ window.App = function App() {
     const faces = [{ vertices: 面A, type: 'sketch' }];
     return [{ id: '__sketch', buildingId: '__sketch', label: 'スケッチ',
               color: '#2563EB', _sketch: true, faces }];
-  }, [bldEditMode, bldDrawMode, bldDrawView, 作業平面, polyPoints, sweepBaseM]));
+  }, [bldEditMode, bldDrawMode, bldDrawView, 作業平面, polyPoints, sweepBaseM, sketchDone]));
 
   // 【3次元図で輪郭を描いている最中か・1か所で決める・2026-10-11】
   //   読む所が3つある（カメラの入口＝ref／図の上の面が入力を取るか＝描画）。
@@ -4098,7 +4157,7 @@ window.App = function App() {
       膨らみ: (polyPoints || []).map(p => (Number.isFinite(p.b) ? +p.b.toFixed(6) : 0)),
       形の点数: 輪郭の点列.length, 面か: 輪郭は面か,
       軸をまたぐ: (typeof 軸をまたぐか === 'function') ? 軸をまたぐか() : null,
-      マウス: polyMousePos ? { x: +polyMousePos.x.toFixed(3), y: +polyMousePos.y.toFixed(3) } : null,
+      マウス: (() => { const m = _今のマウス(); return m ? { x: +m.x.toFixed(3), y: +m.y.toFixed(3) } : null; })(),
       控え: (typeof 有効な控え === 'function' && 有効な控え())
         ? { x: +有効な控え().終点.x.toFixed(3), y: +有効な控え().終点.y.toFixed(3), 閉じる: !!有効な控え().閉じる } : null,
       道具: (typeof 実効の道具 === 'function') ? 実効の道具() : 'line',
@@ -4109,7 +4168,7 @@ window.App = function App() {
             曲がり: sweepBulgeM, 次の高さ: sweepNextZ, 下端: sweepBaseM, 幅: sweepWM, 高: sweepHM, 厚: sweepTM,
             断面の向き: sweepRollDeg, 合わせ: sweepAnchor, 回る向き: revolveDir } }); },
     [bldDrawView, 作業平面, sketchDone, polyPoints, sweepMode, revolveAxis, sweepWay, sweepProfile, sweepBaseM, sketchSolids,
-     輪郭の点列, 輪郭は面か, sketchSegTool, arc3Pending, bldDrawMode, polyMousePos,
+     輪郭の点列, 輪郭は面か, sketchSegTool, arc3Pending, bldDrawMode, _polyMouseState,
      bldEditMode, sweepRiseM, sweepRevDeg, sweepTwistDeg, sweepR1, sweepTurnDeg, sweepBulgeM, sweepNextZ, sweepWM, sweepHM, sweepTM,
      sweepRollDeg, sweepAnchor, revolveDir]);
 
@@ -4715,7 +4774,7 @@ window.App = function App() {
     const 前 = 寸法の起点(); if (!前) return null;
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
     const 回り = (sketchNum && sketchNum.kind === 'length' && sketchNum.回り === -1) ? -1 : 1;
-    const m = polyMousePos;
+    const m = _今のマウス();
     const マウスの角 = (m && (m.x !== 前.x || m.y !== 前.y))
       ? _寄せた角(回り * Math.atan2(m.y - 前.y, m.x - 前.x) * 180 / Math.PI) : 0;
     const 打った角 = _数に読む(角度文字);
@@ -4736,7 +4795,7 @@ window.App = function App() {
   };
   // 【次の点の候補は1つ・advisor 条件F】ゴム紐・沿わせる断面の下見・始点の薄い丸の判定が
   //   同じ物を読む（下書きだけ差し替えると「ゴム紐は打った点、断面の下見はマウス」になる）
-  const 次の点の候補 = () => 打った点() || polyMousePos;
+  const 次の点の候補 = () => 打った点() || _今のマウス();
   // Enter で決める。閉じるのは「打った点が始点と一致したとき」だけ（ずれた点で勝手に閉じない）
   const 長さで点を置く = (長さ文字, 角度文字) => {
     if (!寸法を打てるか()) return false;
@@ -4841,7 +4900,8 @@ window.App = function App() {
   //   【1点目でも出す】通りが1点のときはマウスまでを仮の通りにする。
   //     2点目を置く前に『こう立つ』が見えるのが肝。
   //   【陽性対照】window.__SECTION_PREVIEW = false で出さない（旧＝見えないまま）
-  const 沿わせる断面の下見 = useMemo(() => {
+  // 【マウスに追従するので memo にしない・2026-12-07】下書きの箱（マウス位置を購読）の中で呼ぶ
+  const 沿わせる断面の下見を作る = () => {
     if (typeof window !== 'undefined' && window.__SECTION_PREVIEW === false) return null;
     if (!(bldEditMode && bldDrawMode === 'sweep' && sweepMode === 'path')) return null;
     if (typeof sweptSectionAt !== 'function') return null;
@@ -4862,9 +4922,7 @@ window.App = function App() {
     return sweptSectionAt(blk, 0);   // 通りの始点での断面
     // 【寸法も見る・2026-10-26 advisor 指摘】旧はここに断面の幅・高さ・板厚が無く、
     //   決まった断面の寸法を打ち直しても下見が古いままだった
-  }, [bldEditMode, bldDrawMode, sweepMode, sweepWay, polyMousePos, polyPoints,
-      sweepProfile, sketchDone, sweepBaseM, sweepBulgeM, sweepUpright, bldDrawView, 作業平面,
-      sweepWM, sweepHM, sweepTM, sweepNextZ, sweepRollDeg, sweepAnchor, sketchNum]);
+  };
   useEffect(() => {
     const onKey = (e) => {
       // 【押しっぱなしは見ない・段1-a advisor】寸法の小窓で Enter を押したまま離さないと、
@@ -5177,6 +5235,8 @@ window.App = function App() {
     return () => window.removeEventListener('pointerdown', f, true);
   }, [_窓あり]);
 
+  // 確定してから戻す（bldUndo）のは押し出し等の設定窓だけ。OK できない（形がまだ無い）ときは false を返してキャンセルへ回す
+  _設定窓のOKRef.current = 設定窓を出すか() ? () => { if (!立体にできるか() && !_断面の型を置く中()) return false; 設定窓のOK(); return true; } : null;
   _設定窓をキャンセルRef.current = 設定窓を出すか() ? 設定窓をキャンセル
     : 構築面の窓を出すか() ? () => set構築面の作成(null)
     : 輪郭オフセットの窓を出すか() ? () => set輪郭オフセット(null) : () => プレスプルを終える('cancel');
@@ -5192,6 +5252,8 @@ window.App = function App() {
     if (前 === _開いている窓) return;
     if (前) {
       コマンドを閉じる();
+      // 開いている間の Ctrl+Z で確定した：閉じた段（いま積んだ1段）をすぐ戻す（_閉じたら取り消すRef の説明）
+      if (_閉じたら取り消すRef.current) { _閉じたら取り消すRef.current = false; bldUndo(); }
       // 建屋の押し引きの間は記録から立体を作り直していない。立体はいまの記録と合っているので印を進める
       //   （進めないと、次に別の所を直したときに押し始めた記録と比べて高さの差をもう一度当てる）
       if (前.indexOf('pp-bld-') === 0) _prevBuildingsRef.current = buildingsRef.current;
@@ -5214,9 +5276,20 @@ window.App = function App() {
   const _スケッチを戻し中Ref = useRef(false);
   const _スケッチで押している中Ref = useRef(false);
   const [_スケッチの離した刻, set_スケッチの離した刻] = useState(0);
+  // 【離したときに描き直しを起こさない・2026-12-07 ユーザー指示「建物の数増えても重くならないようにしろ」】
+  //   旧は離すたびに状態（離した刻）を書いて記録の効果を走り直させていたので、クリックのたびに App が1回余分に作り直されていた
+  //   （1万棟で1回 約40ms）。押している間にスケッチが変わって記録を後回しにしたときだけ、離した後に記録を1回走らせる（状態は書かない）。
+  //   旗 window.__SKETCH_RELEASE_NO_RENDER = false で従来
+  const _押す間に変わったRef = useRef(false);
+  const _スケッチを積むRef = useRef(null);
   useEffect(() => {
     const 押 = () => { _スケッチで押している中Ref.current = true; };
-    const 離 = () => { if (_スケッチで押している中Ref.current) { _スケッチで押している中Ref.current = false; set_スケッチの離した刻(t => t + 1); } };
+    const 離 = () => { if (!_スケッチで押している中Ref.current) return;
+      _スケッチで押している中Ref.current = false;
+      if (typeof window !== 'undefined' && window.__SKETCH_RELEASE_NO_RENDER === false) { set_スケッチの離した刻(t => t + 1); return; }
+      if (_押す間に変わったRef.current) { _押す間に変わったRef.current = false;
+        // 離した直後のクリックの変化も含めて1段にする（クリックの処理と描き直しの後に走る）
+        setTimeout(() => { if (_スケッチを積むRef.current) _スケッチを積むRef.current(); }, 0); } };
     window.addEventListener('mousedown', 押, true); window.addEventListener('mouseup', 離, true);
     return () => { window.removeEventListener('mousedown', 押, true); window.removeEventListener('mouseup', 離, true); };
   }, []);
@@ -5231,13 +5304,14 @@ window.App = function App() {
     setSweepMode(null); setPolyMousePos(null); setSketchNum(null); setArc3Pending(null);
     set輪郭オフセット(null); set形の控え(null);
   };
-  useEffect(() => {
-    const 今印 = _スケッチの印, 前印 = _スケッチの前Ref.current;
+  const _スケッチの今印Ref = useRef(''); _スケッチの今印Ref.current = _スケッチの印;
+  const _スケッチを積む = () => {
+    const 今印 = _スケッチの今印Ref.current, 前印 = _スケッチの前Ref.current;
     if (前印 == null || !_スケッチの取り消しが有効か()) { _スケッチの前Ref.current = 今印; return; }
     if (_スケッチを戻し中Ref.current) { _スケッチを戻し中Ref.current = false; _スケッチの前Ref.current = 今印; return; }
     if (前印 === 今印) return;
     if (bldCmdRef.current) return;               // 窓の間は積まない（閉じた時に窓を開く前と比べる）
-    if (_スケッチで押している中Ref.current) return; // 離してから（離した刻で走り直す）
+    if (_スケッチで押している中Ref.current) { _押す間に変わったRef.current = true; return; } // 離してから（離したときに走り直す）
     if (_窓がスケッチを持ったRef.current) { _窓がスケッチを持ったRef.current = false; _スケッチの前Ref.current = 今印; return; }
     const 前の値 = JSON.parse(前印), 今の値 = JSON.parse(今印);
     _スケッチの前Ref.current = 今印;
@@ -5247,7 +5321,9 @@ window.App = function App() {
     if (bldUndoRef.current.length > 100) bldUndoRef.current.shift();
     bldRedoRef.current = [];
     _undoLog('SKETCH', {});
-  }, [_スケッチの印, _スケッチの離した刻]);
+  };
+  _スケッチを積むRef.current = _スケッチを積む;
+  useEffect(() => { _スケッチを積む(); }, [_スケッチの印, _スケッチの離した刻]);
   // 設定窓に渡す状態と関数（src/fusionCommandDialog.jsx の c）
   const 設定窓の入力 = () => 設定窓を出すか() ? ({
     操作: sweepMode, 欄: 設定の欄を作る(),
@@ -12101,8 +12177,9 @@ window.App = function App() {
   //   中身の無い建屋は不透明にして、明るさは色に乗せる（曲面の立体と同じ csgShadeColor）。
   //   旗 window.__EMPTY_SHELL_OPAQUE = false で従来（全部の建屋が半透明）
   const _中身のある建屋Ref = useRef(null);
+  const _空の色の控え = useRef(new Map());
   const _空の殻か = (solid) => {
-    if (!solid || solid._csg || solid._preview || !solid.buildingId) return false;
+    if (!solid || solid._csg || solid._preview || solid._sketch || !solid.buildingId || solid.buildingId === '__sketch') return false;   // スケッチの面・下見は対象外（半透明のまま）
     if (typeof window !== 'undefined' && window.__EMPTY_SHELL_OPAQUE === false) return false;
     const 有 = _中身のある建屋Ref.current;
     if (!有) return false;   // まだ数えていない間は従来どおり（半透明）
@@ -12116,9 +12193,11 @@ window.App = function App() {
     const _地色 = (_csgHot && typeof bcHotFill === 'function')
       ? bcHotFill(solid.color || '#6B7A8D') : ((solid && solid.color) || '#6B7A8D');
     // 空の殻は「白地に 明るさ×0.9 の不透明度で重ねたときの色」をそのまま不透明に塗る（見た目の色は従来と同じ・後ろだけ透けない）
-    const _空の色 = () => { const c = (typeof sglParseColor === 'function') ? sglParseColor(_地色) : null;
+    // 色と明るさの組ごとに控える（面の数だけ色を読み直さない）
+    const _空の色 = () => { const 鍵 = _地色 + '|' + Math.round(brightness * 1000); const M = _空の色の控え.current; const 有 = M.get(鍵); if (有) return 有;
+      const c = (typeof sglParseColor === 'function') ? sglParseColor(_地色) : null;
       if (!c) return _地色; const a = Math.max(0, Math.min(1, brightness * 0.9)), m = (v) => Math.round(v * a + 255 * (1 - a));
-      return 'rgb(' + m(c[0]) + ',' + m(c[1]) + ',' + m(c[2]) + ')'; };
+      const r = 'rgb(' + m(c[0]) + ',' + m(c[1]) + ',' + m(c[2]) + ')'; if (M.size > 5000) M.clear(); M.set(鍵, r); return r; };
     const _csgFill = _空 ? _空の色()
       : (_滑 && typeof csgShadeColor === 'function') ? csgShadeColor(_地色, brightness) : _地色;
     return {
@@ -13633,6 +13712,30 @@ window.App = function App() {
     ? (buildings || []).filter(b => b && b.id !== selectedBld && _絵にする建物(b)) : []), [buildings, selectedBld]);
   const _bldCanvasIds = useMemo(() => new Set(_bldCanvasItems.map(b => b.id)), [_bldCanvasItems]);
   const _bldCanvasIdsAll = useMemo(() => new Set((buildings || []).filter(b => _絵にする建物(b)).map(b => b.id)), [buildings]);   // 取り込んだ建物ぜんぶ（選んだ建物も）
+  // 【部品にする建物の組は1回だけ作る・2026-12-07 ユーザー指示「建物の数増えても重くならないようにしろ」】
+  //   断面図・側面図は描き直しのたびに全部の建物（取り込んだ1万件）を組に分け直し、絵に描く建物まで1件ずつ見ていた
+  //   （実測: 1万棟で描き直し1回あたり 各約5.6ms）。部品にするのは絵に描かない建物とマウスの下の1件だけなので、
+  //   組分けは建物か絵に描く集合が変わったときだけ作り、描くときはマウスの下の1件を元の並びの位置に差し込むだけにする。
+  //   旗 window.__BLD_GROUPS_MEMO = false で従来（毎回全部を組に分ける）
+  const _部品の組 = useMemo(() => {
+    const 組 = new Map(), 絵 = new Map();
+    flatBlocks.forEach((b, i) => { const 先 = _bldCanvasIds.has(b.buildingId) ? 絵 : 組;
+      let a = 先.get(b.buildingId); if (!a) 先.set(b.buildingId, a = []); a.push({ ...b, _idx: i }); });
+    return { 組: [...組.entries()], 絵 };
+  }, [flatBlocks, _bldCanvasIds]);
+  // 部品にする建物の [建物の番号, ブロックら] を元の並び（flatBlocks の順）で返す。絵の上＝マウスの下の絵の建物（部品を重ねる）
+  const _部品にする組 = (絵の上) => {
+    if (typeof window !== 'undefined' && window.__BLD_GROUPS_MEMO === false) {
+      const g = {}; flatBlocks.forEach((b, i) => { (g[b.buildingId] || (g[b.buildingId] = [])).push({ ...b, _idx: i }); });
+      return Object.entries(g);
+    }
+    const a = _部品の組.組;
+    const 足す = 絵の上 ? _部品の組.絵.get(絵の上) : null;
+    if (!足す) return a;
+    const 位 = 足す[0]._idx;
+    let k = a.findIndex(([, bl]) => bl[0]._idx > 位); if (k < 0) k = a.length;
+    return a.slice(0, k).concat([[絵の上, 足す]], a.slice(k));
+  };
   // 【ブラウザの目で隠した建屋・ボディは3次元図に描かない・2026-12-05 統合】
   //   SVG・canvas・WebGL・当たりの列（_cabPickList）が同じこの列を使う（どれか1つでも生の solids を読むと、動かしている間だけ隠した建屋が出る）。
   //   もう一方の配置図の描き方は「立体の列が同じ物なら形（GPU の頂点）・並べ順を使い回す」ので、隠す物が無ければ元の列そのものを返す。
@@ -13739,6 +13842,13 @@ window.App = function App() {
   //   図面を回していても文字は画面に正対させる（3次元図・地図と同じ）。重なりは画面の向き（回した後）で見る
   const _planBldNames = (hovId) => {
     if (!_bldNameUnifiedOn() || typeof pdcLabelMetrics !== 'function') return null;
+    // 入力（建物名の元の形・倍率・回転・見えている範囲・出し方・マウスの下・選択）が同じなら前回の部品を使う（_描き控え）
+    const _v0 = _planVisible(), _o0 = planRotateOrigin || { x: TW / 2, y: TH / 2 };
+    return _描き控え('planBldNames', [_cabBldNameGeo(), planZoom, planRotate, _o0.x, _o0.y,
+      _v0 ? _v0.x0 : null, _v0 ? _v0.y0 : null, _v0 ? _v0.x1 : null, _v0 ? _v0.y1 : null,
+      uiSettingValue(uiSettings, 'bldNameShow'), hovId, selectedBld], () => _planBldNamesを作る(hovId));
+  };
+  const _planBldNamesを作る = (hovId) => {
     const z = planZoom || 1, deg = planRotate || 0, org = planRotateOrigin || { x: TW / 2, y: TH / 2 };
     const ca = Math.cos(deg * Math.PI / 180), sa = Math.sin(deg * Math.PI / 180);
     const 回 = (x, y) => ({ x: org.x + (x - org.x) * ca - (y - org.y) * sa, y: org.y + (x - org.x) * sa + (y - org.y) * ca });
@@ -22954,7 +23064,7 @@ window.App = function App() {
             <svg data-plan-sketch-preview
               style={{ position: "absolute", inset: 0, width: TW, height: TH, pointerEvents: "none", zIndex: 20 }}>
               {/* 閉じる印も述語1つ（旧はここだけ同じ式を手書きしていた） */}
-              {作図の下書き(p => p, 1, _2次元図で閉じるか(次の点の候補(), planZoom))}
+              {_マウスで描く(() => 作図の下書き(p => p, 1, _2次元図で閉じるか(次の点の候補(), planZoom)))}
               {/* 【軸を見せる・2026-10-06 ユーザー指摘】
                   「どこが回っているのかさっぱりわからん」。回転体は軸が見えないと
                   何を基準に回るのか分からない。**回す**は輪郭の右端が軸、
@@ -23231,8 +23341,8 @@ window.App = function App() {
                 style={{ position: 'absolute', inset: 0, width: ELEV_W + 30, height: ELEV_H,
                 pointerEvents: 'none', zIndex: 20 }}>
                 {/* 描き手は 作図の下書き 1つ。立面は CSS zoom の中なので単位は 1/倍率 */}
-                {作図の下書き(p => ({ x: p.x, y: GL_Y - p.y }), 1 / _ez,
-                  _2次元図で閉じるか(次の点の候補(), elevZoom), 'elev')}
+                {_マウスで描く(() => 作図の下書き(p => ({ x: p.x, y: GL_Y - p.y }), 1 / _ez,
+                  _2次元図で閉じるか(次の点の候補(), elevZoom), 'elev'))}
                 {sweepMode === 'revolve' && polyPoints.length >= 2 && (
                   <g data-bld-axis="revolve-elev">
                     <line x1={mx} y1={y0 - の} x2={mx} y2={y1 + の}
@@ -23357,13 +23467,9 @@ window.App = function App() {
               }
               const _建物の前 = ls.length;   // ここから上が建物の絵より下の部品
               // 建屋ごとにグループ化（一体表示＋共有辺除去）
-              const eBldGroups = {};
-              flatBlocks.forEach((b, i) => {
-                if (!eBldGroups[b.buildingId]) eBldGroups[b.buildingId] = [];
-                eBldGroups[b.buildingId].push({ ...b, _idx: i });
-              });
               const _範囲 = []; let _今 = null;   // 建物ごとの部品の範囲（絵より下に描くか上に描くかで分ける）
-              Object.entries(eBldGroups).forEach(([bid, blocks]) => {
+              // 組分けは _部品の組（建物が変わったときだけ作る）。絵に描く建物はマウスの下の1件だけ入る
+              _部品にする組(_絵の上).forEach(([bid, blocks]) => {
                 if (_今) _今.e = ls.length;
                 _今 = { s: ls.length, 下: _bldLayerOf(bid) === '下' }; _範囲.push(_今);
                 // 絵に描いた建物は部品にしない。マウスの下の1件だけ、見えない部品（塗りの path）を重ねて押せるようにする
@@ -23863,13 +23969,8 @@ window.App = function App() {
               }
               // 建物（Y-Z断面）— 建屋ごとにグループ化（一体表示＋共有辺除去）
               const _建物の前 = ls.length;   // ここから上が建物の絵より下の部品
-              const sBldGroups = {};
-              flatBlocks.forEach((b, i) => {
-                if (!sBldGroups[b.buildingId]) sBldGroups[b.buildingId] = [];
-                sBldGroups[b.buildingId].push({ ...b, _idx: i });
-              });
               const _範囲 = []; let _今 = null;   // 建物ごとの部品の範囲（絵より下に描くか上に描くかで分ける）
-              Object.entries(sBldGroups).forEach(([bid, blocks]) => {
+              _部品にする組(_絵の上).forEach(([bid, blocks]) => {
                 if (_今) _今.e = ls.length;
                 _今 = { s: ls.length, 下: _bldLayerOf(bid) === '下' }; _範囲.push(_今);
                 // 絵に描いた建物は部品にしない。マウスの下の1件だけ、見えない部品（塗りの path）を重ねて押せるようにする
@@ -26573,10 +26674,12 @@ window.App = function App() {
                 })()}
               </svg>);
           })()}
-          {bldEditMode && bldDrawMode === 'sweep' && 下書きを出すか() && (() => {
+          {bldEditMode && bldDrawMode === 'sweep' && 下書きを出すか() && _マウスで描く(() => {
             // 【写像は1つ・2026-10-25 advisor 指摘】ここに へ3D／画 を書き写していたが、
             //   中身は 6464 の _作図点を3次元図へ と同じ（当たり判定もそれを読む）。
             const 画 = _作図点を3次元図へ;
+            // マウスに追従する断面の下見（マウス位置を購読するこの箱の中で作る）
+            const 沿わせる断面の下見 = 沿わせる断面の下見を作る();
             // 印と判定は同じ述語・同じ写像（画面の距離で測る）
             const 閉じる = _3次元図で閉じるか(
               (次の点の候補() && !sketchDone) ? _作図点を3次元図へ(次の点の候補()) : null,
@@ -26633,7 +26736,7 @@ window.App = function App() {
                     <circle cx={b.x} cy={b.y} r={4} fill="#DC2626" /></g>);
                 })()}
               </svg>);
-          })()}
+          })}
           {/* 【スケッチのハンドル・2026-10-06】引き抜きは矢印、回すは円弧。
               既存の押し引き矢印と同じ置き方（絶対配置のSVG・外は素通し） */}
           {/* 【面ができてから出す・2026-10-14】描いている最中に引き抜きの矢印が出ると
@@ -26905,7 +27008,13 @@ window.App = function App() {
                 作りは _renderLabelLayer（唯一の実装）。押すと選び、選ぶと📷が出る（ほかのラベルと同じ）。
                 旗 window.__CAB_BLD_NAMES = false で出さない（従来） */}
             {(typeof window !== 'undefined' && window.__CAB_BLD_NAMES === false) ? null : (
-            <StoreScope store={cabOccStore} render={() => <StoreScope store={hovBldStore} render={({ id: _hovBldIdNow }) => (() => {
+            <StoreScope store={cabOccStore} render={() => <StoreScope store={hovBldStore} render={({ id: _hovBldIdNow }) => _描き控え('cabBldNames', (() => {
+              // 入力が同じなら前回の部品を使う（_描き控え）。カメラ・窓の大きさ・建物名の元の形・出し方・マウスの下・選択・隠れの版・山・動かしているか・入力を受けるか
+              const _bx = cabRef.current ? cabRef.current.getBoundingClientRect() : null;
+              return [_camNow().join(','), cabSvgScale, _bx ? _bx.width : 0, _bx ? _bx.height : 0, _cabBldNameGeo(),
+                uiSettingValue(uiSettings, 'bldNameShow'), _hovBldIdNow, selectedBld, cabOccStore.get(), _cabHillActive(),
+                !!(typeof window !== 'undefined' && window.__cabMoving), _cabOccReady(), 置いた物が入力を受けるか(), _bldNameUnifiedOn()];
+            })(), () => (() => {
               if (typeof pdcLabelMetrics !== 'function') return null;
               // 【3つの図で同じ見え方・2026-12-03】当てた建物・選んだ建物は必ず。設定「寄ったら出す」なら、文字が建物に収まるほど寄った建物を
               //   手前から、文字どうしが重ならない分だけ。手前の建物に隠れた名前は出さない（地図のラベルと同じ作り）。決めるのは pdcBldNamePick 1つ
@@ -27004,7 +27113,7 @@ window.App = function App() {
               }
               if (typeof window !== 'undefined') window.__cabBldNameCount = Math.min(_数, 400);
               return [..._out.labels, ..._out.cams];
-            })()} />} />)}
+            })())} />} />)}
           </svg>
           {/* 配電盤 配置レイヤー（レイヤー分離: パス1=不可視ヒット領域 → パス2=可視要素 → パス3=可視ラベル）
               盤ごとの<g>一体構造だと「後から配置した盤」の不可視ヒット拡大領域（天頂面の太stroke・
@@ -29158,7 +29267,7 @@ window.App = function App() {
           引っ張っている最中は読むだけ、離したらその場で打てる欄になる。
           【絶対配置の div にする】SVG の foreignObject はフォーカス・IME・拡大縮小で
             事故りやすい。この画面は窓が重なり viewBox で縮尺も変わる（Codex） */}
-      {sketchNum && (() => {
+      {sketchNum && _マウスで描く(() => {
         // 【型の表・段1-a】色と中身は 小窓の型 の行から引く（kind の三項演算子を増やさない）
         const 型 = 小窓の型[sketchNum.kind] || 小窓の型.extrude;
         return (
@@ -29187,7 +29296,7 @@ window.App = function App() {
                 <span style={{ fontSize: 12 }}>{型.単位}</span>
               </>)}
         </div>);
-      })()}
+      })}
     </div>
   );
 }

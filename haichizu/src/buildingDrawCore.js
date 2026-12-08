@@ -327,15 +327,35 @@ function bcHistoryActionOf(e) {
 //   旧: bcCanHandleDeleteKey と同じ判定で、INPUT なら種類を問わず図の取り消しを止めていた
 //   （スライダーやチェック欄に焦点が残ると Ctrl+Z が黙って効かない）。単線結線図の isTextCaretTarget と同じ規則。
 const _BC_NO_TEXT_INPUT = new Set(['file', 'button', 'submit', 'reset', 'checkbox', 'radio', 'range', 'color', 'image', 'hidden']);
+// 【自分で触った欄だけ・2026-12-07 ユーザー報告「建物を引き抜いて作った後アンドゥできなかった」】
+//   面の矢印を引いて離すと、矢印の横の数値の箱に**自動で**焦点が入る（autoFocus）。その状態の Ctrl+Z は欄に回り、
+//   欄にはまだ何も打っていないので何も起きなかった（2回押しても図が戻らない・実測）。
+//   欄に任せるのは「その欄をクリックした」か「その欄に文字を打った」ときだけ（＝ユーザーが欄で編集している）。
+//   プログラムが焦点を入れただけの欄では図を戻す。旗 window.__FIELD_UNDO_NEEDS_TOUCH = false で従来（文字を打てる欄ならいつも欄）
+const _bcTouchedFields = (typeof WeakSet === 'function') ? new WeakSet() : null;
+let _bcLastPressed = null;
+if (typeof document !== 'undefined' && document.addEventListener && _bcTouchedFields) {
+  document.addEventListener('pointerdown', (e) => { _bcLastPressed = e.target; if (e.target) _bcTouchedFields.add(e.target); }, true);
+  document.addEventListener('focusin', (e) => {
+    // 押して入った焦点は「触った」まま。押さずに入った焦点（autoFocus・Tab・プログラムの focus）は触っていない扱いから始める
+    if (e.target && e.target !== _bcLastPressed) _bcTouchedFields.delete(e.target);
+    _bcLastPressed = null;
+  }, true);
+  document.addEventListener('input', (e) => { if (e.target) _bcTouchedFields.add(e.target); }, true);
+}
 function bcFieldOwnsHistoryKey(el) {
   const t = el || (typeof document !== 'undefined' ? document.activeElement : null);
   if (!t || typeof t !== 'object') return false;
   if (typeof document !== 'undefined' && (t === document.body || t === document.documentElement)) return false;
   if (typeof window !== 'undefined' && window.__BLD_HISTORY_KEYS_SHARED === false) return !bcCanHandleDeleteKey(t);
-  if (t.isContentEditable) return true;
-  const tag = (t.tagName || '').toUpperCase();
-  if (tag === 'TEXTAREA') return !t.readOnly && !t.disabled;
-  if (tag !== 'INPUT') return false;
-  if (_BC_NO_TEXT_INPUT.has(String(t.type || 'text').toLowerCase())) return false;
-  return !t.readOnly && !t.disabled;
+  let 文字欄 = false;
+  if (t.isContentEditable) 文字欄 = true;
+  else {
+    const tag = (t.tagName || '').toUpperCase();
+    if (tag === 'TEXTAREA') 文字欄 = !t.readOnly && !t.disabled;
+    else if (tag === 'INPUT' && !_BC_NO_TEXT_INPUT.has(String(t.type || 'text').toLowerCase())) 文字欄 = !t.readOnly && !t.disabled;
+  }
+  if (!文字欄) return false;
+  if (typeof window !== 'undefined' && window.__FIELD_UNDO_NEEDS_TOUCH === false) return true;
+  return !_bcTouchedFields || _bcTouchedFields.has(t);
 }
