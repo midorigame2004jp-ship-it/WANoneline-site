@@ -451,6 +451,9 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
   //   遠いときはカーソルを当てた建物と選んでいる建物だけ（ホバー・選択は必ず出す＝3次元図と同じ）。文字は画面に正対（回転させない）。
   //   置き場は建物の真ん中（重心）。文字は入力を取らない（当てた・押したの判定は今までどおり建物の形で行う）。寄せている途中は出さない。
   //   旗 window.__GSI_BLD_NAMES = false で出さない（従来）
+  // じわっと出し入れの控え（この地図の分）と、消えていく名前を片付ける描き直し（2026-12-09）
+  const 名前の出入りRef = React.useRef(new Map()), 名前の出入り予約Ref = React.useRef(0);
+  const [名前の出入り版, set名前の出入り版] = React.useState(0);
   const 名前ら = React.useMemo(() => {
     if (typeof window !== 'undefined' && window.__GSI_BLD_NAMES === false) return null;
     if (!_建物を描ける || !建物表示 || !建物の形.length || 飛倍 !== 1 || typeof pdcLabelMetrics !== 'function') return null;
@@ -497,9 +500,17 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
       }
       const lm = pdcLabelMetrics(1, 1, true, {});
       const _st = {};
-      const 出 = pdcBldNamePick(候, { mode: bldNameMode == null ? 1 : bldNameMode, hoverId: ホバー建物, selectedId: selectedBldId, fontPx: lm.fs, stats: _st });
+      let 出 = pdcBldNamePick(候, { mode: bldNameMode == null ? 1 : bldNameMode, hoverId: ホバー建物, selectedId: selectedBldId, fontPx: lm.fs, stats: _st });
       if (typeof window !== 'undefined') window.__gsiBldNameStats = _st;   // 観測（製品は読まない）
-      return { ppm, 字: 出.map(it => ({ id: it.id, label: it.label, x: it.x, y: it.y, lm, 選: it.id === selectedBldId, 乗: it.id === ホバー建物 })) };
+      // じわっと出し入れ（3次元図・平面図と同じ pdcNameFadeTrack）。消えていく名前の位置は今の候補から引く（画面の外なら消す）
+      if (typeof pdcNameFadeOn === 'function' && pdcNameFadeOn()) {
+        pdcEnsureNameFadeCss();
+        const 位置 = new Map(候.map(c => [c.id, c]));
+        const fr = pdcNameFadeTrack(名前の出入りRef.current, 出, performance.now(), (id) => { const c = 位置.get(id); return c ? { x: c.x, y: c.y } : null; });
+        出 = fr.list;
+        if (fr.残り && !名前の出入り予約Ref.current) 名前の出入り予約Ref.current = setTimeout(() => { 名前の出入り予約Ref.current = 0; set名前の出入り版(v => v + 1); }, PDC_NAME_FADE_MS + 30);
+      }
+      return { ppm, 字: 出.map(it => ({ id: it.id, label: it.label, x: it.x, y: it.y, lm, 選: it.id === selectedBldId, 乗: it.id === ホバー建物, 出入り: it.出入り })) };
     }
     const 全部 = pdcLabelMetrics(1, 1, false, { pxPerMeter: ppm });
     const 固定 = new Set([ホバー建物, selectedBldId].filter(Boolean));
@@ -521,7 +532,7 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
       if (字.length >= 400) break;
     }
     return { ppm, 字 };
-  }, [建物の形, z, cx, cy, size.w, size.h, 回転, 建物表示, 飛倍, _建物を描ける, bldNameMode, bldNameLevels, ホバー建物, selectedBldId, _毎回]);
+  }, [建物の形, z, cx, cy, size.w, size.h, 回転, 建物表示, 飛倍, _建物を描ける, bldNameMode, bldNameLevels, ホバー建物, selectedBldId, _毎回, 名前の出入り版]);
   // いまのフィールド（図面の範囲）を枠で出す
   const 枠 = (() => {
     const poly = (typeof getSavedFieldPolygon === 'function') ? getSavedFieldPolygon() : null;
@@ -1393,9 +1404,9 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
         {名前ら && 名前ら.字.length > 0 && (
           <svg data-gsi-bld-names="1" style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, pointerEvents: 'none', overflow: 'visible' }}>
             {名前ら.字.map(t => (
-              <text key={t.id} data-gsi-bld-name={t.id} x={t.x} y={t.y + t.lm.fs * 0.35} fontSize={t.lm.fs} textAnchor="middle"
+              <text key={t.id} data-gsi-bld-name={t.出入り === 'out' ? undefined : t.id} data-name-fade={t.出入り || undefined} x={t.x} y={t.y + t.lm.fs * 0.35} fontSize={t.lm.fs} textAnchor="middle"
                 fill={PDC_LABEL.TEXT} fontWeight={PDC_LABEL.WEIGHT} stroke={PDC_LABEL.HALO} strokeWidth={t.lm.strokeW} paintOrder="stroke"
-                style={{ userSelect: 'none' }}>{t.label}</text>
+                style={Object.assign({ userSelect: 'none' }, (typeof pdcNameFadeStyle === 'function' && pdcNameFadeStyle(t.出入り)) || {})}>{t.label}</text>
             ))}
           </svg>
         )}

@@ -7159,7 +7159,7 @@ window.App = function App() {
     const _rightX = _box ? at.x + _box.dx + _box.w : rightX;
     // 文字と当たり矩形は同じ場所・同じ大きさ（描いたものは必ず掴める）
     _lbl.push(
-      <g key={key} {...(o.dataAttr ? { [o.dataAttr]: 'true' } : {})}
+      <g key={key} {...(o.dataAttr ? { [o.dataAttr]: 'true' } : {})} {...(o.fadeStyle ? { style: o.fadeStyle, 'data-name-fade': o.fadeState || '' } : {})}
          onMouseEnter={_enter} onMouseLeave={_leave}>
         {/* 【線幅0を明示】pointer-events:'all' は線の領域も当たりに含む。
             stroke-width の既定は1ユーザー単位なので、倍率119の平面図では
@@ -7637,6 +7637,20 @@ window.App = function App() {
     return m;
   };
   if (typeof window !== 'undefined') window.__bldNameLevelsForCheck = () => _bldNameLevels();   // 検査用（製品は読まない）
+  // 【建物の名前をじわっと出し入れする・2026-12-09 ユーザー指示「じわっと出す」】出入りの控え（図ごと）と、消えていく名前を片付ける描き直しの予約。
+  //   描き直すのは名前の層だけ（nameFadeStore を読む所だけ。App 全体は作り直さない）
+  const nameFadeStoreRef = useRef(null);
+  if (!nameFadeStoreRef.current) nameFadeStoreRef.current = _makeStore({ v: 0 });
+  const nameFadeStore = nameFadeStoreRef.current;
+  const _名前の出入りRef = useRef({ cab: new Map(), plan: new Map() });
+  const _名前の出入り予約Ref = useRef(0);
+  const _名前の出入りを予約 = () => { if (_名前の出入り予約Ref.current) return;
+    _名前の出入り予約Ref.current = setTimeout(() => { _名前の出入り予約Ref.current = 0; nameFadeStore.set({ v: (x) => x + 1 }); },
+      (typeof PDC_NAME_FADE_MS === 'number' ? PDC_NAME_FADE_MS : 220) + 30); };
+  // 建物 id → 名前の付け根（消えていく名前の位置を引き直すのに使う。付け根の表が変わったときだけ作る）
+  const _bldNameGeoByIdRef = useRef({ src: null, m: null });
+  const _bldNameGeoById = (id) => { const L = _cabBldNameGeo(), c = _bldNameGeoByIdRef.current;
+    if (c.src !== L) { c.src = L; c.m = new Map(L.map(g => [g.bid, g])); } return c.m.get(id) || null; };
   const _renderCabFloorIconLabels = () => {
     if (!buildingIconGeoms.length) return null;
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
@@ -14223,7 +14237,7 @@ window.App = function App() {
     const _v0 = _planVisible(), _o0 = planRotateOrigin || { x: TW / 2, y: TH / 2 };
     return _描き控え('planBldNames', [_cabBldNameGeo(), planZoom, planRotate, _o0.x, _o0.y,
       _v0 ? _v0.x0 : null, _v0 ? _v0.y0 : null, _v0 ? _v0.x1 : null, _v0 ? _v0.y1 : null,
-      uiSettingValue(uiSettings, 'bldNameShow'), hovId, selectedBld], () => _planBldNamesを作る(hovId));
+      uiSettingValue(uiSettings, 'bldNameShow'), hovId, selectedBld, nameFadeStore.get().v], () => _planBldNamesを作る(hovId));
   };
   const _planBldNamesを作る = (hovId) => {
     const z = planZoom || 1, deg = planRotate || 0, org = planRotateOrigin || { x: TW / 2, y: TH / 2 };
@@ -14255,15 +14269,26 @@ window.App = function App() {
       候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size, order: -size, 距離 });
     }
     const _st = {};
-    const 出 = pdcBldNamePick(候, { mode: uiSettingValue(uiSettings, 'bldNameShow'), hoverId: hovId, selectedId: selectedBld, fontPx: lm.fs, padPx: 3 / z, stats: _st });
-    if (typeof window !== 'undefined') { window.__planBldNamesForCheck = 出.map(it => it.id); window.__planBldNameStats = _st; }
-    if (!出.length) return null;
+    const 出 = pdcBldNamePick(候, { mode: uiSettingValue(uiSettings, 'bldNameShow'), hoverId: hovId, selectedId: selectedBld, fontPx: lm.fs, padPx: 3 / z, stats: _st,
+      statsSmallBoxes: typeof window !== 'undefined' && window.__BLD_NAME_STATS_BOXES === true });
+    if (typeof window !== 'undefined') { window.__planBldNamesForCheck = 出.map(it => it.id); window.__planBldNameStats = Object.assign(_st, { ppm: z / _mppNow() }); }
+    // じわっと出し入れ（消えていく名前は少しの間だけ残して薄くする）。旗 __BLD_NAME_FADE
+    let 描く = 出;
+    if (typeof pdcNameFadeOn === 'function' && pdcNameFadeOn()) {
+      pdcEnsureNameFadeCss();
+      const fr = pdcNameFadeTrack(_名前の出入りRef.current.plan, 出, performance.now(), (id) => {
+        const g = _bldNameGeoById(id); if (!g) return null;
+        if (vis && (g.x1 < vis.x0 - 40 || g.x0 > vis.x1 + 40 || g.y1 < vis.y0 - 40 || g.y0 > vis.y1 + 40)) return null;
+        const c = 回(g.cx, g.cy); return { x: c.x, y: c.y }; });
+      描く = fr.list; if (fr.残り) _名前の出入りを予約();
+    }
+    if (!描く.length) return null;
     return (<g data-plan-bld-names="1" style={{ pointerEvents: 'none' }}>
-      {出.map(it => { const w = 戻(it.x, it.y);
-        return (<text key={it.id} data-plan-bld-name={it.id} x={w.x} y={w.y + lm.fs * 0.35} fontSize={lm.fs} textAnchor="middle"
+      {描く.map(it => { const w = 戻(it.x, it.y);
+        return (<text key={it.id} data-plan-bld-name={it.出入り === 'out' ? undefined : it.id} data-name-fade={it.出入り || undefined} x={w.x} y={w.y + lm.fs * 0.35} fontSize={lm.fs} textAnchor="middle"
           transform={deg ? 'rotate(' + (-deg) + ' ' + w.x + ' ' + w.y + ')' : undefined}
           fill={PDC_LABEL.TEXT} fontWeight={PDC_LABEL.WEIGHT} stroke={PDC_LABEL.HALO} strokeWidth={lm.strokeW} paintOrder="stroke"
-          style={{ userSelect: 'none' }}>{it.label}</text>); })}
+          style={Object.assign({ userSelect: 'none' }, (typeof pdcNameFadeStyle === 'function' && pdcNameFadeStyle(it.出入り)) || {})}>{it.label}</text>); })}
     </g>);
   };
   // 平面図の絵を描く（部品のときの見た目と同じ: 塗り 0.18・外周線 1・名前・編集中は高さの文字）
@@ -23174,7 +23199,7 @@ window.App = function App() {
           <svg style={{ position: "absolute", inset: 0, width: TW, height: TH, pointerEvents: "none" }}>
             <StoreScope store={bldPickStores.plan} render={({ id: _絵の上 }) => _planBldEls(_絵の上, '上')} />
             {/* 建物の名前（画面の大きさ・3つの図で同じ規則）。乗せている建物の箱だけを読む（乗せ替えてもここだけ作り直す） */}
-            <StoreScope store={hovBldStore} render={({ id: _hovId }) => <ScrollScope getScrollEl={_planScrollEl} render={() => _planBldNames(_hovId)} />} />
+            <StoreScope store={nameFadeStore} render={() => <StoreScope store={hovBldStore} render={({ id: _hovId }) => <ScrollScope getScrollEl={_planScrollEl} render={() => _planBldNames(_hovId)} />} />} />
             {/* 矢視: 確定済み矩形+矢印 */}
             <defs>
               <marker id="arrowhead" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
@@ -27521,12 +27546,12 @@ window.App = function App() {
                 作りは _renderLabelLayer（唯一の実装）。押すと選び、選ぶと📷が出る（ほかのラベルと同じ）。
                 旗 window.__CAB_BLD_NAMES = false で出さない（従来） */}
             {(typeof window !== 'undefined' && window.__CAB_BLD_NAMES === false) ? null : (
-            <StoreScope store={cabOccStore} render={() => <StoreScope store={hovBldStore} render={({ id: _hovBldIdNow }) => _描き控え('cabBldNames', (() => {
+            <StoreScope store={cabOccStore} render={() => <StoreScope store={nameFadeStore} render={() => <StoreScope store={hovBldStore} render={({ id: _hovBldIdNow }) => _描き控え('cabBldNames', (() => {
               // 入力が同じなら前回の部品を使う（_描き控え）。カメラ・窓の大きさ・建物名の元の形・出し方・マウスの下・選択・隠れの版・山・動かしているか・入力を受けるか
               const _bx = cabRef.current ? cabRef.current.getBoundingClientRect() : null;
               return [_camNow().join(','), cabSvgScale, _bx ? _bx.width : 0, _bx ? _bx.height : 0, _cabBldNameGeo(),
                 uiSettingValue(uiSettings, 'bldNameShow'), _hovBldIdNow, selectedBld, cabOccStore.get(), _cabHillActive(),
-                !!(typeof window !== 'undefined' && window.__cabMoving), _cabOccReady(), 置いた物が入力を受けるか(), _bldNameUnifiedOn()];
+                !!(typeof window !== 'undefined' && window.__cabMoving), _cabOccReady(), 置いた物が入力を受けるか(), _bldNameUnifiedOn(), nameFadeStore.get().v];
             })(), () => (() => {
               if (typeof pdcLabelMetrics !== 'function') return null;
               // 【3つの図で同じ見え方・2026-12-03】当てた建物・選んだ建物は必ず。設定「寄ったら出す」なら、文字が建物に収まるほど寄った建物を
@@ -27603,10 +27628,21 @@ window.App = function App() {
                 if (typeof window !== 'undefined' && window.__CAB_NAME_POS) window.__cabNameCand = _候.map(it => ({ id: it.id, label: it.label, x: +it.q.x.toFixed(1), y: +it.q.y.toFixed(1),
                   size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1), ref: +pdcLabelWidth(PDC_LABEL.NAME_REF, _lm.fs).toFixed(1), real: it.real, order: +(+it.order).toFixed(1) }));
                 const _out = { labels: [], cams: [] };
-                for (const it of _出) {
+                // じわっと出し入れ（消えていく名前は建物に付いて動きながら薄くなる）。旗 __BLD_NAME_FADE
+                let _描く = _出;
+                if (typeof pdcNameFadeOn === 'function' && pdcNameFadeOn()) {
+                  pdcEnsureNameFadeCss();
+                  const _fr = pdcNameFadeTrack(_名前の出入りRef.current.cab, _出, performance.now(), (id) => {
+                    const g = _bldNameGeoById(id); if (!g) return null; const q = proj(g.cx, g.cy, _bldZPx(g.zTop));
+                    if (!(q.x > _vx0 && q.x < _vx1 && q.y > _vy0 && q.y < _vy1)) return null; return { q, x: q.x, y: q.y }; });
+                  _描く = _fr.list; if (_fr.残り) _名前の出入りを予約();
+                }
+                for (const it of _描く) {
+                  const _去る = it.出入り === 'out';
                   _renderLabelLayer({
                     key: 'cbn-' + it.id, text: it.label, lm: _lm, scale: _lm.csc, anchor: 'middle', into: _out,
-                    at: { x: it.q.x, y: it.q.y - _lm.gap }, dataAttr: 'data-cab-bld-name', 入力: 置いた物が入力を受けるか(),
+                    fadeStyle: (typeof pdcNameFadeStyle === 'function') ? pdcNameFadeStyle(it.出入り) : null, fadeState: it.出入り,
+                    at: { x: it.q.x, y: it.q.y - _lm.gap }, dataAttr: _去る ? 'data-cab-bld-name-out' : 'data-cab-bld-name', 入力: _去る ? 'none' : 置いた物が入力を受けるか(),
                     selected: selectedBld === it.id, hovered: false,
                     onEnter: () => { setHovBldId(it.id); setHovBldView('cab'); },
                     onLeave: () => { setHovBldId(null); setHovBldView(null); },
@@ -27642,7 +27678,7 @@ window.App = function App() {
               }
               if (typeof window !== 'undefined') window.__cabBldNameCount = Math.min(_数, 400);
               return [..._out.labels, ..._out.cams];
-            })())} />} />)}
+            })())} />} />} />)}
           </svg>
           {/* 配電盤 配置レイヤー（レイヤー分離: パス1=不可視ヒット領域 → パス2=可視要素 → パス3=可視ラベル）
               盤ごとの<g>一体構造だと「後から配置した盤」の不可視ヒット拡大領域（天頂面の太stroke・

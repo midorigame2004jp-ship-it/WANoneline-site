@@ -1168,8 +1168,13 @@ const PDC_BLDNAME_GRID = {
   LMAX: 18,         // 一番細かい段（8192/2^18 ≒ 3cm。ここまで来ればどの建物も自分のます目の一番）
   PPM_START: 0.5,   // 名前を出し始める寄り方[画面px/m]（国土地理院の地図の 16 段目くらい）
   S_START: 360,     // 出し始めのます目の大きさ[画面px]（画面に数件）
-  S_MIN: 100,       // 一番寄ったときのます目の大きさ[画面px]（これより細かくしても名前どうしが重なるだけ）
-  S_POW: 0.5,       // ます目が細かくなる速さ（寄り方の何乗で小さくなるか）
+  // 【寄ったら空いている所には必ず出す・2026-12-09 ユーザー報告「緑で囲んだ建物はなぜ表示されない？画面中央に近いし平面図だから高さ方向は同じなんだろ」】
+  //   ます目の下限を 100px にしていたので、寄っても 100px より近い建物どうしは1つしか候補にならず、
+  //   名前を置く場所が空いていても出なかった。地図も寄れば重ならない名前は全部出す。
+  //   → 下限をなくし（S_MIN 0）、寄るほど速く細かくする（2乗）。0.5px/m で 360px・1px/m で 90px・2px/m（国土地理院の地図の一番の拡大）で約22px・
+  //     3px/m で 10px（＝どの建物も自分のます目の一番。あとは重なりだけで決まる）。1.5乗では 3px/m でまだ 8m 間隔の建物どうしが1つのます目を取り合った
+  S_MIN: 0,         // 一番寄ったときのます目の大きさの下限[画面px]
+  S_POW: 2,         // ます目が細かくなる速さ（寄り方の何乗で小さくなるか）
   PERSP: 2,         // 3次元図で画面の一番上（奥）の割り引き（1 + PERSP×傾き で割る）
 };
 function pdcBldNameGridOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_GRID === false); }
@@ -1201,7 +1206,9 @@ function pdcBldNameLevels(items) {
 function pdcBldNameLevelAt(ppm) {
   const G = PDC_BLDNAME_GRID;
   if (!(ppm >= G.PPM_START)) return -1;
-  const S = Math.max(G.S_MIN, G.S_START * Math.pow(G.PPM_START / ppm, G.S_POW));
+  // 旗 window.__BLD_NAME_GRID_FILL = false で、寄っても下限 100px・0.5乗のまま（2026-12-09 午前の作り＝陽性対照）
+  const 埋 = !(typeof window !== 'undefined' && window.__BLD_NAME_GRID_FILL === false);
+  const S = Math.max(埋 ? G.S_MIN : 100, G.S_START * Math.pow(G.PPM_START / ppm, 埋 ? G.S_POW : 0.5));
   const w = S / ppm;
   return Math.max(0, Math.log2(G.W0 / w));
 }
@@ -1217,6 +1224,45 @@ function pdcBldNameEligible(id, minLevel, levelNow) {
 function pdcBldNamePerspective(t, tilt) {
   const tt = Math.max(0, Math.min(1.5, Number.isFinite(t) ? t : 0)), k = Math.max(0, Math.min(1, Number.isFinite(tilt) ? tilt : 0));
   return 1 / (1 + PDC_BLDNAME_GRID.PERSP * k * tt);
+}
+// ══ 建物の名前をじわっと出し入れする・2026-12-09 ユーザー指示「じわっと出す」 ══
+//   地図（Google の特許「寄り方に合わせて薄くして消す」）と同じく、出る名前は薄い所から濃くし、消える名前は少しの間だけ残して薄くする。
+//   3次元図・平面図・国土地理院の地図が同じこれを使う（見え方をそろえる）。旗 window.__BLD_NAME_FADE = false で従来（パッと出てパッと消える）
+const PDC_NAME_FADE_MS = 220;
+function pdcNameFadeOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_FADE === false); }
+function pdcEnsureNameFadeCss() {
+  if (typeof document === 'undefined' || document.getElementById('pdc-name-fade-css')) return;
+  const st = document.createElement('style'); st.id = 'pdc-name-fade-css';
+  st.textContent = '@keyframes pdcNameFadeIn{from{opacity:0}to{opacity:1}}';
+  (document.head || document.documentElement).appendChild(st);
+}
+// state … 呼ぶ側が図ごとに1つ持つ Map。items … 今出す名前 [{ id, ... }]。now … 今の時刻[ms]
+// where(id, 前の名前) … 消えていく名前の今の位置 { x, y, ... }（画面を動かしても建物に付いて動く）。null を返したら（画面の外など）すぐ消す
+// 返す: { list: 今出す名前＋消えていく途中の名前（どれも 出入り: 'in' 新しく出た／'stay' 出たまま／'out' 消えていく途中）, 残り: 消えていく途中があるか }
+//   残りが真なら、呼ぶ側は PDC_NAME_FADE_MS のあとにもう一度描く（消えた名前を片付ける）
+function pdcNameFadeTrack(state, items, now, where) {
+  const list = [], 今 = new Set();
+  for (const it of (items || [])) { if (!it || it.id == null) continue; 今.add(it.id);
+    const r = state.get(it.id);
+    // 消えていく途中から戻った名前は、まだ画面にあるので「出たまま」（薄くなりかけた所から濃く戻る）
+    list.push(Object.assign({}, it, { 出入り: r ? 'stay' : 'in' }));
+    state.set(it.id, { item: it, out: false, t: now }); }
+  let 残り = false;
+  for (const [id, r] of state) { if (今.has(id)) continue;
+    if (!r.out) { r.out = true; r.t = now; }
+    if (now - r.t >= PDC_NAME_FADE_MS) { state.delete(id); continue; }
+    const p = where ? where(id, r.item) : r.item;
+    if (!p) { state.delete(id); continue; }
+    list.push(Object.assign({}, r.item, p, { 出入り: 'out' })); 残り = true; }
+  return { list, 残り };
+}
+// 出入りに合わせた見た目（style）。旗を切ると null（従来）
+function pdcNameFadeStyle(k) {
+  if (!pdcNameFadeOn()) return null;
+  const tr = 'opacity ' + PDC_NAME_FADE_MS + 'ms ease-out';
+  if (k === 'out') return { opacity: 0, transition: tr, pointerEvents: 'none' };
+  if (k === 'in') return { opacity: 1, transition: tr, animation: 'pdcNameFadeIn ' + PDC_NAME_FADE_MS + 'ms ease-out' };
+  return { opacity: 1, transition: tr };
 }
 // 【建物の名前の付け根は形の中・2026-12-08 ユーザー報告「意味わからないところがラベル表示されている」】
 //   外枠の真ん中（3次元図・平面図）や点の平均（国土地理院）を付け根にしていたので、コの字・L字の建物や中庭のある建物では
@@ -1268,6 +1314,8 @@ function pdcBldNamePick(items, o) {
   }
   const st = o.stats || null;   // 観測（どの理由で出さなかったか・名前の箱と距離。製品は読まない）
   if (st) { st.箱 = {}; st.距離 = {}; st.固定 = []; st.出 = []; }
+  // 観測（検査用）: 「寄っていない」で外した名前の箱も控える（空いているのに出ない名前を数えるため。重いので頼まれたときだけ）
+  if (st && o.statsSmallBoxes) for (const it of 小) { st.箱[it.id] = 箱(it); st.距離[it.id] = it.距離; }
   for (const it of pin) { const b = 箱(it); 置いた.push(b); 出.push(Object.assign({}, it, { pinned: true }));
     if (st) { st.箱[it.id] = b; st.距離[it.id] = it.距離; st.固定.push(it.id); st.出.push(it.id); } }
   候.sort((a, b) => (a.order - b.order) || (揃 ? ((a.order2 || 0) - (b.order2 || 0)) : 0));
