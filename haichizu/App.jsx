@@ -1365,7 +1365,71 @@ function _groundPlateShape() {
 //   部品の数だけ配置と塗りの手間がかかる。ブロックごと（断面図・側面図は建物と線種ごと）に1本の path（M…L… の並び）にまとめる。見た目は同じ（線の端の形も同じ）。
 //   旗 window.__BLD_OUTLINE_ONE_PATH=false で従来（辺ごとの <line>）
 function _bldOutlineOnePath() { return !(typeof window !== 'undefined' && window.__BLD_OUTLINE_ONE_PATH === false); }
-function _segsToPathD(segs) { let d = ''; for (const e of segs) d += 'M' + e.x1 + ',' + e.y1 + 'L' + e.x2 + ',' + e.y2; return d; }
+// 【枠線はつながった多角形で描く・2026-12-09 ユーザー指摘「拡大すると1本1本の線で表現している。4点でできた閉じた形なら多角形の枠線にするべき」】
+//   辺を1本ずつ（moveTo→lineTo）引くと、線の端が角でちょうど切れる（butt）ので、拡大して線が太くなると角が欠けて
+//   「線の太さがはみ出した」形に見えていた。端と端がつながる辺は1本の折れ線にまとめ、一周したら閉じる（角は尖った継ぎ目＝miter）。
+//   共有辺（ブロックどうしが接する辺）を抜いた所は、そこで折れ線が切れる（開いた折れ線のまま）。
+//   _chainSegs(segs) … [{ pts:[{x,y}...], closed }]。端点は 1e-3 の格子で同じ点とみなす。旗 window.__BLD_OUTLINE_JOINED = false で従来（辺ごと）
+function _bldOutlineJoinedOn() { return !(typeof window !== 'undefined' && window.__BLD_OUTLINE_JOINED === false); }
+function _chainSegs(segs) {
+  const n = segs.length; if (!n) return [];
+  const K = (x, y) => Math.round(x * 1000) + ',' + Math.round(y * 1000);
+  const 端 = new Map();   // 点 → その点に端がある辺の番号
+  const 足す = (k, i) => { const a = 端.get(k); if (a) a.push(i); else 端.set(k, [i]); };
+  const ka = new Array(n), kb = new Array(n);
+  for (let i = 0; i < n; i++) { const e = segs[i]; ka[i] = K(e.x1, e.y1); kb[i] = K(e.x2, e.y2); 足す(ka[i], i); 足す(kb[i], i); }
+  const 使 = new Uint8Array(n), runs = [];
+  const 次 = (k) => { const a = 端.get(k); if (!a) return -1; for (const i of a) if (!使[i]) return i; return -1; };
+  for (let s0 = 0; s0 < n; s0++) {
+    if (使[s0]) continue;
+    使[s0] = 1; const e0 = segs[s0];
+    const pts = [{ x: e0.x1, y: e0.y1 }, { x: e0.x2, y: e0.y2 }]; let k頭 = ka[s0], k尾 = kb[s0];
+    for (;;) { const i = 次(k尾); if (i < 0) break; 使[i] = 1; const e = segs[i];
+      if (ka[i] === k尾) { pts.push({ x: e.x2, y: e.y2 }); k尾 = kb[i]; } else { pts.push({ x: e.x1, y: e.y1 }); k尾 = ka[i]; } }
+    if (k尾 !== k頭) for (;;) { const i = 次(k頭); if (i < 0) break; 使[i] = 1; const e = segs[i];
+      if (kb[i] === k頭) { pts.unshift({ x: e.x1, y: e.y1 }); k頭 = ka[i]; } else { pts.unshift({ x: e.x2, y: e.y2 }); k頭 = kb[i]; } }
+    const closed = pts.length >= 4 && k頭 === k尾;
+    if (closed) pts.pop();   // 最後の点は最初の点と同じ（閉じる印で表す）
+    runs.push({ pts, closed });
+  }
+  return runs;
+}
+function _segsToPathD(segs) {
+  if (!_bldOutlineJoinedOn()) { let d = ''; for (const e of segs) d += 'M' + e.x1 + ',' + e.y1 + 'L' + e.x2 + ',' + e.y2; return d; }
+  let d = '';
+  for (const r of _chainSegs(segs)) { d += 'M' + r.pts[0].x + ',' + r.pts[0].y; for (let i = 1; i < r.pts.length; i++) d += 'L' + r.pts[i].x + ',' + r.pts[i].y; if (r.closed) d += 'Z'; }
+  return d;
+}
+// 輪（点の並び）の辺のうち、描く辺だけをつないで道を足す。辺はもう順に並んでいるので、点を同じとみなす計算は要らない（速い）。
+//   描かない辺（skip(j) が真）の所で折れ線が切れ、全部描くなら閉じた多角形になる
+function _ringRunsToCtx(ctx, ring, skip) {
+  const n = ring.length; if (n < 2) return;
+  let f = -1; if (skip) for (let j = 0; j < n; j++) if (skip(j)) { f = j; break; }
+  if (f < 0) { ctx.moveTo(ring[0].x, ring[0].y); for (let i = 1; i < n; i++) ctx.lineTo(ring[i].x, ring[i].y); ctx.closePath(); return; }
+  let 中 = false;
+  for (let i = 1; i <= n; i++) { const j = (f + i) % n;
+    if (j === f || skip(j)) { 中 = false; continue; }
+    if (!中) { ctx.moveTo(ring[j].x, ring[j].y); 中 = true; }
+    const q = ring[(j + 1) % n]; ctx.lineTo(q.x, q.y); }
+}
+// 【円は円で描く・2026-12-09 ユーザー報告「円も短い線の張り合わせにしているが、円というものはないのか」】
+//   円のブロックは記録に shape:{type:'circle',cx,cy,r} を持っている（点列は48角形の控え。当たり判定・押し引き・部屋認識が使う）。
+//   描くときは点列でなくこの円で描く（平面図の塗り・枠線）。円で描いてよいのは、点列がその円のまま（押し引き・頂点の編集で変わっていない）ときだけ
+//   ＝点列の全部の点が円の上（半径の 1% 以内）にあるとき。変わっていたら点列で描く（形を偽らない）。
+//   旗 window.__BLD_CIRCLE_AS_ARC = false で従来（48角形）
+function _bldCircleOf(blk) {
+  if (typeof window !== 'undefined' && window.__BLD_CIRCLE_AS_ARC === false) return null;
+  const sh = blk && blk.shape;
+  if (!sh || sh.type !== 'circle' || !(sh.r > 0) || !Number.isFinite(sh.cx) || !Number.isFinite(sh.cy)) return null;
+  const P = blk.points || []; if (P.length < 3) return null;
+  const tol = Math.max(0.5, sh.r * 0.01);
+  for (const p of P) { if (!p || Math.abs(Math.hypot(p.x - sh.cx, p.y - sh.cy) - sh.r) > tol) return null; }
+  return { cx: sh.cx, cy: sh.cy, r: sh.r };
+}
+// キャンバスに同じ形で道を足す（beginPath と stroke は呼ぶ側）
+function _chainSegsToCtx(ctx, segs) {
+  for (const r of _chainSegs(segs)) { ctx.moveTo(r.pts[0].x, r.pts[0].y); for (let i = 1; i < r.pts.length; i++) ctx.lineTo(r.pts[i].x, r.pts[i].y); if (r.closed) ctx.closePath(); }
+}
 // 【画面で読めないほど小さい文字は描かない・2026-11-30 ユーザー要望「表示範囲によって画像を粗くするとかの処理…同様にできないのか」】
 //   平面図の建物の名前と頂点の文字（a, b, c…）は図面の大きさの文字なので、全体を見渡す倍率では 1px にも満たない（見えないのに配置と塗りの手間だけかかる）。
 //   画面で 3px 未満になる倍率では描かない（寄れば今までどおり出る）。旗 window.__TEXT_LOD=false で従来（いつも描く）
@@ -7343,7 +7407,7 @@ window.App = function App() {
     const _rightX = _box ? at.x + _box.dx + _box.w : rightX;
     // 文字と当たり矩形は同じ場所・同じ大きさ（描いたものは必ず掴める）
     _lbl.push(
-      <g key={key} {...(o.dataAttr ? { [o.dataAttr]: 'true' } : {})} {...(o.fadeStyle ? { style: o.fadeStyle, 'data-name-fade': o.fadeState || '' } : {})}
+      <g key={key} {...(o.dataAttr ? { [o.dataAttr]: 'true' } : {})} {...(o.fadeStyle ? { style: o.fadeStyle, 'data-name-fade': o.fadeState || '', 'data-name-key': key } : {})}
          onMouseEnter={_enter} onMouseLeave={_leave}>
         {/* 【線幅0を明示】pointer-events:'all' は線の領域も当たりに含む。
             stroke-width の既定は1ユーザー単位なので、倍率119の平面図では
@@ -14356,16 +14420,57 @@ window.App = function App() {
     if (fw && fw.getBoundingClientRect().height < 40) return null;
     const r = sc.getBoundingClientRect();
     if (!(r.width > 0) || !(r.height > 0)) return null;
+    // 【拡大縮小の描画中は「これから」の姿で測る・2026-12-09】
+    //   ホイールで倍率を変えると、新しい倍率（○○ZoomRef）は先に入るが、画面（中身の div の zoom・スクロール位置）は
+    //   描画の後（useLayoutEffect）で変わる。描画中に今の画面の位置を使うと「新しい倍率×古い位置」で測ることになり、
+    //   見えている範囲が1コマだけずれて、端の名前が一度消えてまた出る（じわっと出し直し＝ちらつき）。
+    //   画面の今の倍率（div の style.zoom）と保留中のスクロール目標（scrollUpdateRef）から、描いた後の中身の位置を出して測る。
+    //   回転していても、中身の中心の像は「今の像＋スクロールのずれ＋(新倍率−今の倍率)×(中心の点を回した位置)」で決まる。
+    //   旗 window.__VIEW_VISIBLE_PENDING_SCROLL = false で従来（今の画面の位置）
+    let _rc = null;
+    if (!(typeof window !== 'undefined' && window.__VIEW_VISIBLE_PENDING_SCROLL === false)) {
+      const zNow = parseFloat(el.style && el.style.zoom) || 1;
+      const zRef = viewKey === 'plan' ? planZoomRef.current : viewKey === 'elev' ? elevZoomRef.current : viewKey === 'side' ? sideZoomRef.current : null;
+      const 保留 = scrollUpdateRef.current;
+      const 目標 = Array.isArray(保留) ? 保留.find(u => u && u.scrollEl === sc) : (保留 && 保留.scrollEl === sc ? 保留 : null);
+      const zNew = (Number.isFinite(zRef) && zRef > 0) ? zRef : zNow;
+      if (目標 || Math.abs(zNew - zNow) > 1e-9) {
+        const er = el.getBoundingClientRect();
+        const W = viewKey === 'plan' ? TW : viewKey === 'elev' ? ELEV_W + 30 : viewKey === 'side' ? SIDE_W + 30 : 0;
+        const H = viewKey === 'plan' ? TH : viewKey === 'elev' ? ELEV_H : viewKey === 'side' ? SIDE_H : 0;
+        // スクロールの目標はブラウザが端で止める（0 未満・中身の幅を超える所へは行かない）。描いた後の中身の幅で同じように止める
+        //   さらにブラウザは位置を整数（四捨五入）に丸める（端数のまま測ると、見えている範囲の端が 0.5px ずれ、端の名前が1コマ外れる）
+        const 止 = (v, 今の最大, 伸び) => Math.round(Math.max(0, Math.min(v, Math.max(0, 今の最大 + 伸び))));
+        const tl = 目標 ? 止(目標.left, sc.scrollWidth - sc.clientWidth, W * (zNew - zNow)) : sc.scrollLeft;
+        const tt = 目標 ? 止(目標.top, sc.scrollHeight - sc.clientHeight, H * (zNew - zNow)) : sc.scrollTop;
+        const sx = sc.scrollLeft - tl, sy = sc.scrollTop - tt;
+        const deg = viewKey === 'plan' ? planRotateRef.current : viewKey === 'elev' ? elevRotateRef.current : viewKey === 'side' ? sideRotateRef.current : 0;
+        if (W > 0 && H > 0) {
+          const m = String((el.style && el.style.transformOrigin) || '').match(/(-?[\d.]+)px\s+(-?[\d.]+)px/);
+          const ox = m ? parseFloat(m[1]) : W / 2, oy = m ? parseFloat(m[2]) : H / 2;
+          const a = (deg || 0) * Math.PI / 180, c = Math.cos(a), s2 = Math.sin(a);
+          const vx = W / 2 - ox, vy = H / 2 - oy;
+          const kx = ox + vx * c - vy * s2, ky = oy + vx * s2 + vy * c;   // 中心の点を回した位置（倍率1）
+          const cx0 = er.left + er.width / 2, cy0 = er.top + er.height / 2;
+          const cx1 = cx0 + sx + (zNew - zNow) * kx, cy1 = cy0 + sy + (zNew - zNow) * ky;
+          const w1 = er.width * zNew / zNow, h1 = er.height * zNew / zNow;
+          _rc = { left: cx1 - w1 / 2, top: cy1 - h1 / 2, width: w1, height: h1 };
+        }
+      }
+    }
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (const [cx, cy] of [[r.left, r.top], [r.right, r.top], [r.left, r.bottom], [r.right, r.bottom]]) {
-      const p = viewClientToContent(viewKey, cx, cy);
+      const p = viewClientToContent(viewKey, cx, cy, _rc || undefined);
       if (!p || !isFinite(p.x) || !isFinite(p.y)) return null;
       if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x;
       if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y;
     }
+    // 観測（製品は読まない）: 描画中に「これから」の姿で測った範囲を控える。検査が描いた後の範囲と突き合わせる
+    if (_rc && typeof window !== 'undefined' && window.__VIEW_VIS_TRACE === true) window.__viewVisPendingLast = { viewKey, x0, x1, y0, y1 };
     return { x0, x1, y0, y1 };
   }, [viewClientToContent]);
   const _planVisible = useCallback(() => _viewVisibleRect('plan', planRef.current), [_viewVisibleRect]);
+  if (typeof window !== 'undefined') window.__planVisibleForCheck = _planVisible;
   const _planScrollEl = useCallback(() => { const el = planRef.current; return el && el.parentElement && el.parentElement.parentElement; }, []);
   const _elevVisible = useCallback(() => _viewVisibleRect('elev', elevRef.current), [_viewVisibleRect]);
   const _elevScrollEl = useCallback(() => { const el = elevRef.current; return el && el.parentElement && el.parentElement.parentElement; }, []);
@@ -14441,6 +14546,8 @@ window.App = function App() {
     const lm = pdcLabelMetrics(1, z, true, {});
     const vis = _planVisible();
     const 候 = [];
+    // 観測（製品は読まない）: window.__PLAN_NAME_TRACE = true で、作るたびの倍率・見えている範囲・保留中のスクロールを控える
+    const _追 = typeof window !== 'undefined' && window.__PLAN_NAME_TRACE === true;
     // 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定】どの建物も同じ大きさ（基準の長さ）で比べ、画面の真ん中に近い建物から置く
     // 【地図と同じ作り・2026-12-09】ます目の段で少しずつ出す（順位は建物ごとのくじ・画面の位置で変わらない）
     const 網 = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameGridOn === 'function' && pdcBldNameGridOn();
@@ -14464,8 +14571,13 @@ window.App = function App() {
     }
     const _st = {};
     const 出 = pdcBldNamePick(候, { mode: uiSettingValue(uiSettings, 'bldNameShow'), hoverId: hovId, selectedId: selectedBld, fontPx: lm.fs, padPx: 3 / z, stats: _st,
+      prevDir: (id) => { const r = _名前の出入りRef.current.plan.get(id); return r && r.item ? r.item.dir : null; },
       statsSmallBoxes: typeof window !== 'undefined' && window.__BLD_NAME_STATS_BOXES === true });
     if (typeof window !== 'undefined') { window.__planBldNamesForCheck = 出.map(it => it.id); window.__planBldNameStats = Object.assign(_st, { ppm: z / _mppNow() }); }
+    if (_追) { const L = window.__planNameTrace || (window.__planNameTrace = []); const sc = _planScrollEl();
+      L.push({ t: Math.round(performance.now()), z: +z.toFixed(4), zDom: planRef.current ? (parseFloat(planRef.current.style.zoom) || 1) : null,
+        保留: !!scrollUpdateRef.current, sl: sc ? sc.scrollLeft : null, st: sc ? sc.scrollTop : null,
+        vis: vis ? [vis.x0, vis.y0, vis.x1, vis.y1].map(v => Math.round(v)) : null, 出: 出.map(it => it.id) }); if (L.length > 600) L.splice(0, L.length - 600); }
     // じわっと出し入れ（消えていく名前は少しの間だけ残して薄くする）。旗 __BLD_NAME_FADE
     let 描く = 出;
     if (typeof pdcNameFadeOn === 'function' && pdcNameFadeOn()) {
@@ -14502,18 +14614,28 @@ window.App = function App() {
       (b.blocks || []).forEach(k => { const H = (typeof blockHolesOf === 'function') ? blockHolesOf(k) : null; if (!H) return;
         const 外向 = _面2(k.points || []) >= 0;
         for (const h of H) 穴ら.push((_面2(h) >= 0) === 外向 ? [...h].reverse() : h); });
+      // 円のブロックは円で描く（輪と同じ並び＝点が3つ以上のブロックだけ）。ブロックが1つだけのときに限る（共有辺を抜く必要が無い）
+      const 円ら = (b.blocks || []).filter(k => (k.points || []).filter(p => p && p.x != null && p.y != null).length >= 3).map(k => _bldCircleOf(k));
+      const 円 = (輪.length === 1 && 円ら.length === 1) ? 円ら[0] : null;
       ctx.globalAlpha = 0.18; ctx.fillStyle = 色;
       ctx.beginPath();
-      for (const p of 輪) { ctx.moveTo(p[0].x, p[0].y); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y); ctx.closePath(); }
+      if (円) { ctx.moveTo(円.cx + 円.r, 円.cy); ctx.arc(円.cx, 円.cy, 円.r, 0, Math.PI * 2); ctx.closePath(); }
+      else for (const p of 輪) { ctx.moveTo(p[0].x, p[0].y); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y); ctx.closePath(); }
       for (const p of 穴ら) { ctx.moveTo(p[0].x, p[0].y); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y); ctx.closePath(); }
       ctx.fill('nonzero');
       ctx.globalAlpha = 1; ctx.strokeStyle = 色; ctx.lineWidth = 1;
       ctx.beginPath();
       const 板 = 輪.map(points => ({ points }));
-      輪.forEach((p, bi) => { for (let j = 0; j < p.length; j++) { const p1 = p[j], p2 = p[(j + 1) % p.length];
-        if (板.length > 1 && _bldSharedEdgePoly(板, bi, p1, p2)) continue; ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); } });
+      if (円) { ctx.moveTo(円.cx + 円.r, 円.cy); ctx.arc(円.cx, 円.cy, 円.r, 0, Math.PI * 2); ctx.closePath(); }
+      else if (_bldOutlineJoinedOn()) {
+        // 共有辺を抜いた残りの辺を、つながった折れ線（一周すれば閉じた多角形）にまとめて引く（角が欠けない）
+        輪.forEach((p, bi) => _ringRunsToCtx(ctx, p, 板.length > 1 ? (j => _bldSharedEdgePoly(板, bi, p[j], p[(j + 1) % p.length])) : null));
+      } else {
+        輪.forEach((p, bi) => { for (let j = 0; j < p.length; j++) { const p1 = p[j], p2 = p[(j + 1) % p.length];
+          if (板.length > 1 && _bldSharedEdgePoly(板, bi, p1, p2)) continue; ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); } });
+      }
       for (const p of 穴ら) { ctx.moveTo(p[0].x, p[0].y); for (let i = 1; i < p.length; i++) ctx.lineTo(p[i].x, p[i].y); ctx.closePath(); }
-      ctx.stroke();
+      ctx.lineJoin = 'miter'; ctx.stroke();
       // ガワの厚み（内側の線）。取り込んだ建物では普通は無い
       (b.blocks || []).forEach(k => { const bands = _bldWallBands(k); if (!bands.length) return;
         ctx.globalAlpha = 0.7; ctx.lineWidth = 0.8; ctx.beginPath();
@@ -14546,18 +14668,21 @@ window.App = function App() {
       for (const r of R) ctx.rect(r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1);
       ctx.fill('nonzero');
       ctx.globalAlpha = 1; ctx.strokeStyle = 色; ctx.lineWidth = 1 / _z;
-      const 実 = [], 点 = [];
+      const 実 = [], 点 = [], 実閉 = [], 点閉 = [];
+      const 繋 = _bldOutlineJoinedOn();
       R.forEach((r, ri) => {
         const es = [
           { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y1, axis: 'h', pos: r.y1, a: r.x1, b_: r.x2 }, { x1: r.x1, y1: r.y2, x2: r.x2, y2: r.y2, axis: 'h', pos: r.y2, a: r.x1, b_: r.x2 },
           { x1: r.x1, y1: r.y1, x2: r.x1, y2: r.y2, axis: 'v', pos: r.x1, a: r.y1, b_: r.y2 }, { x1: r.x2, y1: r.y1, x2: r.x2, y2: r.y2, axis: 'v', pos: r.x2, a: r.y1, b_: r.y2 }];
-        es.forEach(e => {
-          const 共有 = R.some((o, oi) => oi !== ri && [{ axis: 'h', pos: o.y1, a: o.x1, b_: o.x2 }, { axis: 'h', pos: o.y2, a: o.x1, b_: o.x2 }, { axis: 'v', pos: o.x1, a: o.y1, b_: o.y2 }, { axis: 'v', pos: o.x2, a: o.y1, b_: o.y2 }]
-            .some(oe => oe.axis === e.axis && Math.abs(oe.pos - e.pos) < 1 && Math.min(e.a, e.b_) < Math.max(oe.a, oe.b_) && Math.min(oe.a, oe.b_) < Math.max(e.a, e.b_)));
-          if (!共有) (r.zBot < 0 ? 点 : 実).push(e);
-        });
+        const 残 = es.filter(e => !(R.length > 1 && R.some((o, oi) => oi !== ri && [{ axis: 'h', pos: o.y1, a: o.x1, b_: o.x2 }, { axis: 'h', pos: o.y2, a: o.x1, b_: o.x2 }, { axis: 'v', pos: o.x1, a: o.y1, b_: o.y2 }, { axis: 'v', pos: o.x2, a: o.y1, b_: o.y2 }]
+            .some(oe => oe.axis === e.axis && Math.abs(oe.pos - e.pos) < 1 && Math.min(e.a, e.b_) < Math.max(oe.a, oe.b_) && Math.min(oe.a, oe.b_) < Math.max(e.a, e.b_)))));
+        // どの辺も共有しない矩形は、閉じた四角1つで引く（角が欠けない・つなぐ計算も要らない）
+        if (繋 && 残.length === 4) (r.zBot < 0 ? 点閉 : 実閉).push(r);
+        else for (const e of 残) (r.zBot < 0 ? 点 : 実).push(e);
       });
-      for (const [L, da] of [[実, []], [点, [3, 2]]]) { if (!L.length) continue; ctx.setLineDash(da); ctx.beginPath(); for (const e of L) { ctx.moveTo(e.x1, e.y1); ctx.lineTo(e.x2, e.y2); } ctx.stroke(); }
+      for (const [L, C, da] of [[実, 実閉, []], [点, 点閉, [3, 2]]]) { if (!L.length && !C.length) continue; ctx.setLineDash(da); ctx.beginPath();
+        for (const r of C) ctx.rect(r.x1, r.y1, r.x2 - r.x1, r.y2 - r.y1);
+        if (繋) _chainSegsToCtx(ctx, L); else for (const e of L) { ctx.moveTo(e.x1, e.y1); ctx.lineTo(e.x2, e.y2); } ctx.stroke(); }
       ctx.setLineDash([]);
       const wx0 = Math.min(...R.map(r => r.x1)), wx1 = Math.max(...R.map(r => r.x2)), wyT = Math.min(...R.map(r => r.y1)), wyB = Math.max(...R.map(r => r.y2));
       const xs = _bldWallInnerXs(b.blocks[0], wx0, wx1);
@@ -22159,7 +22284,11 @@ window.App = function App() {
       const cx = allPts.reduce((s, p) => s + p.x, 0) / allPts.length;
       const cy = allPts.reduce((s, p) => s + p.y, 0) / allPts.length;
       // 全ブロックの combined path (fill-rule: nonzero で一体表示)
-      const pathD = blocks.map(b => {
+      // 円のブロックは円の道（弧2本）で描く（_bldCircleOf・平面図の絵と同じ規則）。ブロックが1つのときだけ
+      const _円P = blocks.length === 1 ? _bldCircleOf(blocks[0]) : null;
+      const _円の道 = _円P ? ('M' + (_円P.cx + _円P.r) + ',' + _円P.cy + 'A' + _円P.r + ',' + _円P.r + ' 0 1 0 ' + (_円P.cx - _円P.r) + ',' + _円P.cy
+        + 'A' + _円P.r + ',' + _円P.r + ' 0 1 0 ' + (_円P.cx + _円P.r) + ',' + _円P.cy + 'Z') : null;
+      const pathD = _円の道 || blocks.map(b => {
         const pts = b.points;
         return `M${pts[0].x},${pts[0].y}` + pts.slice(1).map(p => `L${p.x},${p.y}`).join("") + "Z";
       }).join(" ");
@@ -22199,7 +22328,9 @@ window.App = function App() {
           d={_segsToPathD(_形P.edges.map(e => ({ x1: e[0], y1: e[1], x2: e[2], y2: e[3] })))}
           stroke={isSel ? "#3B82F6" : blocks[0].color} strokeWidth={isSel ? 2 : 1} pointerEvents="none" />}
         {/* 各ブロックの外周線（共有辺を除外） */}
-        {!_形P && blocks.map((b, bi) => {
+        {!_形P && _円の道 && <path data-bld-outline={bid} data-bld-circle="1" fill="none" d={_円の道}
+          stroke={isSel ? "#3B82F6" : blocks[0].color} strokeWidth={isSel ? 2 : 1} pointerEvents="none" />}
+        {!_形P && !_円の道 && blocks.map((b, bi) => {
           const pts = b.points;
           const edges = [];
           for (let j = 0; j < pts.length; j++) {
@@ -27860,7 +27991,8 @@ window.App = function App() {
                       if (_山) { const g = _山の付け根.get(it.id); if (g && _cabHillHidesPt(g.cx, g.cy, _bldZPx(g.zTop))) return true; }
                       return false; };
                 const _st = {};
-                const _出 = pdcBldNamePick(_候, { mode: _mode, hoverId: _hovBldIdNow, selectedId: selectedBld, fontPx: _lm.fs, padPx: 3 / _csc, hidden: _隠れ, stats: _st, prefilteredSmall: _前で小 });
+                const _出 = pdcBldNamePick(_候, { mode: _mode, hoverId: _hovBldIdNow, selectedId: selectedBld, fontPx: _lm.fs, padPx: 3 / _csc, hidden: _隠れ, stats: _st, prefilteredSmall: _前で小,
+                  prevDir: (id) => { const r = _名前の出入りRef.current.cab.get(id); return r && r.item ? r.item.dir : null; } });
                 if (typeof window !== 'undefined') window.__cabBldNameStats = Object.assign(_st, { 画面に入った: _前 ? _入った : _候.length, 前ふるい: _前 ? _前で小 : null, 例: _候.slice(0, 3).map(it => ({ id: it.id, size: +it.size.toFixed(1), w: +pdcLabelWidth(it.label, _lm.fs).toFixed(1) })) });
                 // 検査用（旗 __CAB_NAME_POS のときだけ）: 候補ごとの置き場・大きさ・文字の幅（図の座標）
                 if (typeof window !== 'undefined' && window.__CAB_NAME_POS) window.__cabNameCand = _候.map(it => ({ id: it.id, label: it.label, x: +it.q.x.toFixed(1), y: +it.q.y.toFixed(1),
@@ -27880,7 +28012,7 @@ window.App = function App() {
                   _renderLabelLayer({
                     key: 'cbn-' + it.id, text: it.label, lm: _lm, scale: _lm.csc, anchor: 'middle', into: _out,
                     fadeStyle: (typeof pdcNameFadeStyle === 'function') ? pdcNameFadeStyle(it.出入り) : null, fadeState: it.出入り,
-                    at: { x: it.q.x, y: it.q.y - _lm.gap }, dataAttr: _去る ? 'data-cab-bld-name-out' : 'data-cab-bld-name', 入力: _去る ? 'none' : 置いた物が入力を受けるか(),
+                    at: { x: it.q.x + (it.ox || 0), y: it.q.y - _lm.gap + (it.oy || 0) }, dataAttr: _去る ? 'data-cab-bld-name-out' : 'data-cab-bld-name', 入力: _去る ? 'none' : 置いた物が入力を受けるか(),
                     selected: selectedBld === it.id, hovered: false,
                     onEnter: () => { setHovBldId(it.id); setHovBldView('cab'); },
                     onLeave: () => { setHovBldId(null); setHovBldView(null); },

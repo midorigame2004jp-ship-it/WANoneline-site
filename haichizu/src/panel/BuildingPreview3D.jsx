@@ -890,6 +890,12 @@ function BuildingPreview3D({ building, floorId, pnDeg = 0, setPnDeg = null,
             }),
             // 辺ごとに描くか（分割で生まれた内部の辺は引かない）。開口のあるセル壁で使う
             edges: f.edges || null,
+            // 【円柱の側面は継ぎ目の線を引かない・2026-12-09 ユーザー報告「円柱ではなく円に見える多角形に高さをつけたもの。Fusion360 であれば途切れのない円柱」】
+            //   円のブロック（立体に _circle の印）の側面の小面は、縦の継ぎ目も上下の縁も引かない（上下の縁は上面・下面の円が引く）。
+            //   見た目の輪郭（左右の端＝手前向きと裏向きの小面の境目）だけ、描くときに縦の線を足す（cylKey・cylI）。
+            //   旗 window.__ROUND_SIDE_SMOOTH = false で従来（小面ごとに枠線）
+            ...((s._circle && f.type === 'wall' && f._edgeIdx != null && !(typeof window !== 'undefined' && window.__ROUND_SIDE_SMOOTH === false))
+              ? { edges: [false, false, false, false], cylKey: s.id, cylI: f._edgeIdx } : {}),
             // 面上の点を解くための元の3D頂点（グリッドx,y＋メートルz）。
             // 画面→面上の逆投影は _bp3PointOnFace が投影点との対応から厳密に解く
             faceVerts: f.vertices,
@@ -1624,6 +1630,18 @@ function BuildingPreview3D({ building, floorId, pnDeg = 0, setPnDeg = null,
     // 同じ投影を2度計算しない（走査中に答えが出ているなら後処理で再計算しない）。
     // ここで ref に書き出すことがこの効果のもう1つの成果物である、と明示しておく
     drawListRef.current = { list: drawList, cW, cH };
+    // 円柱の見た目の輪郭: 隣り合う側面の小面で、画面での回り方（手前向き・裏向き）が変わる所の縦の辺だけ線を引く
+    {
+      const 柱 = new Map();
+      for (const it of drawList) { const q = it.poly; if (!q.cylKey) continue;
+        let a = 0; const P = it.sp; for (let i = 0; i < P.length; i++) { const u = P[i], v = P[(i + 1) % P.length]; a += u.x * v.y - v.x * u.y; }
+        it._cylSign = a > 0 ? 1 : -1; it.edgesOverride = null;
+        let g = 柱.get(q.cylKey); if (!g) 柱.set(q.cylKey, g = new Map()); g.set(q.cylI, it); }
+      for (const g of 柱.values()) { let n = 0; for (const i of g.keys()) if (i + 1 > n) n = i + 1;
+        for (const [i, it] of g) { const nx = g.get((i + 1) % n); if (nx && nx._cylSign !== it._cylSign) it.edgesOverride = [false, true, false, false]; } }
+      if (typeof window !== 'undefined') { window.__bp3CylSilhouettes = drawList.filter(it => it.edgesOverride).length; window.__bp3CylWalls = drawList.filter(it => it.poly.cylKey).length;
+        window.__bp3ShellWallEdgesDrawn = drawList.filter(it => it.poly.isShell && it.poly.faceType === 'wall').reduce((a, it) => { const E = it.edgesOverride || it.poly.edges; return a + (E ? E.filter(Boolean).length : it.sp.length); }, 0); }
+    }
     // 【診断・2026-09-04】画面のある1点を覆っている面を、実際に塗った順で並べて返す。
     // 前後関係の不具合を「推測でなく実データ」で切り分けるための唯一の窓口。
     // 使い方: 建物エディタの3Dで、重なりがおかしい場所の座標を渡す
@@ -1892,6 +1910,7 @@ function BuildingPreview3D({ building, floorId, pnDeg = 0, setPnDeg = null,
     for (let _i = 0; _i < drawList.length; _i++) {
       const item = drawList[_i];
       const { sp, poly } = item;
+      const _edges = item.edgesOverride || poly.edges;   // 円柱の輪郭（見た目の左右の端）は描くときに決める
       const _due = _paintAtIndex.get(_i);
       if (_due) for (const pp2 of _due) { _paintPanelUnit(pp2); _painted.add(pp2); }
       if (poly.paintPanel) continue;   // 箱の面自体は塗らない（掴む当たり判定にだけ使う）
@@ -1948,10 +1967,10 @@ function BuildingPreview3D({ building, floorId, pnDeg = 0, setPnDeg = null,
         // 内部の辺（中央平面での切り口など）までオレンジで描かれ、
         // 交差部に無い線が入る（2026-08-25 ユーザー指摘）
         ctx.strokeStyle = BC_UI.accent; ctx.lineWidth = BP3_HOT_LINE_W;
-        if (poly.edges) {
+        if (_edges) {
           ctx.beginPath();
           for (let kk = 0; kk < sp.length; kk++) {
-            if (!poly.edges[kk]) continue;
+            if (!_edges[kk]) continue;
             const q0 = sp[kk], q1 = sp[(kk + 1) % sp.length];
             ctx.moveTo(q0.x, q0.y); ctx.lineTo(q1.x, q1.y);
           }
@@ -1961,12 +1980,12 @@ function BuildingPreview3D({ building, floorId, pnDeg = 0, setPnDeg = null,
         }
       } else if (poly.stroke) {
         ctx.strokeStyle = poly.stroke; ctx.lineWidth = 1;
-        if (poly.edges) {
+        if (_edges) {
           // 辺単位で描く。分割で生まれた内部の辺（帯の境目・切断端）は引かない。
           // 四角形まるごと stroke すると帯の境目に横線が出る（ユーザー指摘）
           ctx.beginPath();
           for (let k = 0; k < sp.length; k++) {
-            if (!poly.edges[k]) continue;
+            if (!_edges[k]) continue;
             const q0 = sp[k], q1 = sp[(k + 1) % sp.length];
             ctx.moveTo(q0.x, q0.y); ctx.lineTo(q1.x, q1.y);
           }

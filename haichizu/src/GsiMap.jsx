@@ -500,7 +500,8 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
       }
       const lm = pdcLabelMetrics(1, 1, true, {});
       const _st = {};
-      let 出 = pdcBldNamePick(候, { mode: bldNameMode == null ? 1 : bldNameMode, hoverId: ホバー建物, selectedId: selectedBldId, fontPx: lm.fs, stats: _st });
+      let 出 = pdcBldNamePick(候, { mode: bldNameMode == null ? 1 : bldNameMode, hoverId: ホバー建物, selectedId: selectedBldId, fontPx: lm.fs, stats: _st,
+        prevDir: (id) => { const r = 名前の出入りRef.current.get(id); return r && r.item ? r.item.dir : null; } });
       if (typeof window !== 'undefined') window.__gsiBldNameStats = _st;   // 観測（製品は読まない）
       // じわっと出し入れ（3次元図・平面図と同じ pdcNameFadeTrack）。消えていく名前の位置は今の候補から引く（画面の外なら消す）
       if (typeof pdcNameFadeOn === 'function' && pdcNameFadeOn()) {
