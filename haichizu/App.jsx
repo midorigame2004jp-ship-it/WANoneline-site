@@ -8752,7 +8752,10 @@ window.App = function App() {
             主スレッドms: 主 == null ? null : +主.toFixed(1), スクリプトms: +脚.toFixed(1), 配置と塗りms: +配塗.toFixed(1), 重かった仕事: 重上,
             長いコマ: 長.length,
             // 主スレッド＝マウスを動かしてから、それで走った作り直し・描画が終わるまで（1コマの中央値）。残りは GPU・合成の待ち
-            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・主スレッド ' + 内中.toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
+            // 【主スレッドは「長いコマ」の記録も見る・2026-12-09】知らせ（MessageChannel）はコマの描画（requestAnimationFrame の中の仕事）より前に届くので、
+            //   描画の呼び出しの中の計算を数えていなかった（利用者の表: 主スレッド 7ms なのに FrameRequestCallback 165ms＝実際は計算が重かった）。
+            //   長いコマの記録のうちスクリプトの時間（1コマあたり）と比べて大きい方を出す（記録の長さそのものは描き終わりの待ちも含むので使わない）
+            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・主スレッド ' + Math.max(内中, 脚 || 0).toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
         }
       } finally {
         setCamAnglesSafe(元のカメラ[0], 元のカメラ[1]); setCamZoomSafe(元のカメラ[2]); setCamPanSafe(元のカメラ[3], 元のカメラ[4]);
@@ -8772,9 +8775,10 @@ window.App = function App() {
       const 効 = 結果.slice(0, -1).filter(x => !/^そのまま/.test(x.名) && x.fps >= 基 * 1.5 && x.fps - 基 >= 5).sort((a, b) => b.fps - a.fps);
       const 結論 = 効.length ? ('→ いちばん効いたのは「' + 効[0].名 + '」') : (結果.length && 結果[結果.length - 1].fps < 基 * 1.5 ? '→ 隠しても速くならない（描画面や窓ではなく、計算か画面全体の大きさが効いている）' : '→ 1つでは決まらない（複数が少しずつ効いている）');
       札.style.pointerEvents = 'auto';
-      const 外 = 素 ? Math.max(0, 素.中央ms - 素.ページの中ms) : 0;
-      const 内訳行 = 素 ? ('\n「そのまま」の1コマ ' + 素.中央ms.toFixed(0) + 'ms のうち、主スレッド ' + 素.ページの中ms.toFixed(0) + 'ms・それ以外（GPU・合成の待ち）' + 外.toFixed(0) + 'ms'
-          + (外 > 素.ページの中ms ? '＝重さは GPU・合成の側' : '＝重さは主スレッド（計算）の側')
+      const 素主 = 素 ? Math.max(素.ページの中ms, 素.スクリプトms || 0) : 0;   // 描画の呼び出しの中の計算も入れる（上の表と同じ）
+      const 外 = 素 ? Math.max(0, 素.中央ms - 素主) : 0;
+      const 内訳行 = 素 ? ('\n「そのまま」の1コマ ' + 素.中央ms.toFixed(0) + 'ms のうち、主スレッド ' + 素主.toFixed(0) + 'ms・それ以外（GPU・合成の待ち）' + 外.toFixed(0) + 'ms'
+          + (外 > 素主 ? '＝重さは GPU・合成の側' : '＝重さは主スレッド（計算）の側')
           + (素.長いコマ ? '\n主スレッドが50ms以上かかったコマ ' + 素.長いコマ + '/' + 素.コマ + '（そのコマで重かった仕事: ' + (素.重かった仕事.join('・') || '—') + '）'
             : (素.主スレッドms == null ? '\n（主スレッドの仕事の内訳はこのブラウザでは出せません。Chrome 123 以降）' : '\n主スレッドが50ms以上かかったコマは無し'))) : '';
       札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）\n' + 結果.map(x => x.表).join('\n') + '\n' + 結論 + ばらつき行 + 内訳行
@@ -12656,7 +12660,7 @@ window.App = function App() {
   // 【なぜ切り出すか】カメラを動かしている間は建物を canvas に描く（下の _useCabSolidsCanvas）。
   //   描く・描かない（裏面）と円柱の側面の束ね方を2か所に書くと、止めた瞬間に絵が変わる。
   // 【返すもの】allFaces の各要素 → { 飛ばす } ／ { 円柱: [{ 明, fill, 面ら }] }（その立体の側面の1枚目だけ） ／ { 面: 明るさ }
-  const _cabSolidsPlan = useCallback((allFaces, frontSign, solidSign) => {
+  const _cabSolidsPlan = useCallback((allFaces, frontSign, solidSign, GPU深) => {   // GPU深: GPU で奥行きを使う＝中身の無い建屋の裏落とし不要（_GPUで裏落とし不要）
     const 決 = new Map(), _帯済 = new Set();
     const _cylOne = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
     const _cullOn = (typeof window !== 'undefined' && window.__CAB_BACKFACE_CULL === true);
@@ -12672,7 +12676,7 @@ window.App = function App() {
       const { face, solid, area2 } = it;
       // 裏を向いた三角形は描かない（閉じた立体なので外形はこれで出る）
       if (frontSign && solid._csg && area2 * frontSign <= 0) { 決.set(it, { 飛ばす: true }); continue; }
-      const _空裏 = _空の殻を裏落とし(solid);
+      const _空裏 = !GPU深 && _空の殻を裏落とし(solid);
       const _不透明 = !!(solid._csg || _空裏 || (typeof bcIsSmoothSolid === 'function' && bcIsSmoothSolid(solid)));
       if ((_cullOn || _空裏) && _不透明 && !solid._preview) {
         const _ss = solidSign && solidSign.get(solid.id);
@@ -12715,20 +12719,29 @@ window.App = function App() {
   const _cabSmoothMemo = useRef(new WeakMap()).current;
   const _cabSmooth = (sd) => { let v = _cabSmoothMemo.get(sd); if (v === undefined) { v = !!(typeof bcIsSmoothSolid === 'function' && bcIsSmoothSolid(sd)); _cabSmoothMemo.set(sd, v); } return v; };
   const _cabPlanFastOn = () => !(typeof window !== 'undefined' && window.__CAB_PLAN_FAST === false);
-  const _cabPlanVaries = (it, 束ねる, 裏落とし) => { const sd = it.solid;
+  // 【GPU で奥行きを使うときは、中身の無い建屋の裏落としを掛けない・2026-12-09 ユーザー報告「重い」（自己診断 6fps・1コマの描画の呼び出し 165ms）】
+  //   裏落とし（2026-12-08）で、取り込んだ建物の面が全部「向きで描く・描かないが変わる面」に入り、GPU の並べ直しのたびに
+  //   数万面の決め（_cabSolidsPlan）をやり直していた（入れ物1つの既定では並べ直しを分けないので1コマに丸ごと乗る）。
+  //   GPU は不透明な面を奥行きで比べて描く（solidsGL.js の solidsGLDepthBegin）ので、裏の面を描いても手前の面に隠れる＝落とす必要が無い。
+  //   GPU の並べ順を作る所（4か所）だけがこの印を渡す。SVG・canvas の描き方とマウスの下の面を探す列は今までどおり落とす。
+  //   印は _drawSolidsGL が描くたびに決める（奥行きの入れ物がある・旗 __GL_OPAQUE_DEPTH が切れていない）。
+  //   旗 window.__GL_EMPTY_CULL_SKIP = false で従来（GPU でも落とす）
+  const _GPU深Ref = useRef(false);
+  const _GPUで裏落とし不要 = () => !!_GPU深Ref.current && !(typeof window !== 'undefined' && window.__GL_EMPTY_CULL_SKIP === false);
+  const _cabPlanVaries = (it, 束ねる, 裏落とし, GPU深) => { const sd = it.solid;
     if (sd._csg) return true;
-    if (!sd._preview && _空の殻を裏落とし(sd)) return true;   // 不透明な殻の裏向きの面は向きで描く・描かないが変わる
+    if (!GPU深 && !sd._preview && _空の殻を裏落とし(sd)) return true;   // 不透明な殻の裏向きの面は向きで描く・描かないが変わる（GPU で奥行きを使うときは除く）
     if (束ねる && sd._circle && it.face.type !== 'top' && it.face.type !== 'bottom') return true;
     if (裏落とし && !sd._preview && _cabSmooth(sd)) return true;
     return false; };
   // 返すのは _cabSolidsPlan と同じ「get(面) → 決め」（向きで変わらない面は呼ばれたときに作る）と、向きで変わるかの判定
-  const _cabSolidsPlanFast = (allFaces, frontSign, solidSign) => {
-    if (!_cabPlanFastOn()) { const M = _cabSolidsPlan(allFaces, frontSign, solidSign); return { get: (it) => M.get(it), 変わる: () => true }; }
+  const _cabSolidsPlanFast = (allFaces, frontSign, solidSign, GPU深) => {
+    if (!_cabPlanFastOn()) { const M = _cabSolidsPlan(allFaces, frontSign, solidSign, GPU深); return { get: (it) => M.get(it), 変わる: () => true }; }
     const 束ねる = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
     const 裏落とし = (typeof window !== 'undefined' && window.__CAB_BACKFACE_CULL === true);
-    const 変わる = (it) => _cabPlanVaries(it, 束ねる, 裏落とし);
+    const 変わる = (it) => _cabPlanVaries(it, 束ねる, 裏落とし, GPU深);
     const 可変 = []; for (const it of allFaces) if (変わる(it)) 可変.push(it);
-    const M = 可変.length ? _cabSolidsPlan(可変, frontSign, solidSign) : new Map();
+    const M = 可変.length ? _cabSolidsPlan(可変, frontSign, solidSign, GPU深) : new Map();
     return { get: (it) => M.get(it) || (変わる(it) ? undefined : { 面: _cabFaceBright(it.face.normal) }), 変わる, 決め: M };
   };
   // ══ 平面を面の並びの正しい位置に差し込む（SVG・canvas が同じこれを呼ぶ）・2026-12-04（統合 2026-12-05）══
@@ -19093,7 +19106,7 @@ window.App = function App() {
         if (!余り()) break;
       } else if (J.相 === 3) {   // 裏面の符号・描く／束ねるの決め（どちらも1回で済む軽さ）
         const sg = _cabFaceSigns(J.allFaces); J.frontSign = sg.frontSign; J.solidSign = sg.solidSign;
-        J.plan = _cabSolidsPlanFast(J.allFaces, J.frontSign, J.solidSign);
+        J.plan = _cabSolidsPlanFast(J.allFaces, J.frontSign, J.solidSign, _GPUで裏落とし不要());   // GPU で描くときは裏落としを掛けない（数万面の決めで1回 50ms 止まっていた・2026-12-09）
         J.相 = 4; J.fi = 0;
         if (!余り()) break;
       } else if (J.相 === 4) {   // 当たりの形: 描く面（円柱の側面は束ねた代表の面に、側面ぜんぶの形をつける）。後ろの番号ほど手前
@@ -19395,7 +19408,7 @@ window.App = function App() {
       const 作る = (速い) => { if (速い && _cabPlanFastOn() && _cabGLSortTypedOn()) { const R = _cabGLOrderTyped(D, c5); return Array.from(R.順.subarray(0, R.m)); }
         const 前 = window.__CAB_PLAN_FAST; window.__CAB_PLAN_FAST = 速い ? undefined : false;
         const A = (速い && D.前順 ? D.前順.slice() : D.列.slice()).sort(速い ? ((a, b) => (b.depth - a.depth) || (a.i - b.i)) : ((a, b) => b.depth - a.depth));
-        const { frontSign, solidSign } = _cabFaceSigns(A); const 決 = _cabSolidsPlanFast(A, frontSign, solidSign); const o = [];
+        const { frontSign, solidSign } = _cabFaceSigns(A); const 決 = _cabSolidsPlanFast(A, frontSign, solidSign, _GPUで裏落とし不要()); const o = [];
         for (const it of A) { if (!決.変わる(it)) { o.push(it.piece); continue; } const d = 決.get(it); if (!d || d.飛ばす) continue;
           if (d.円柱) { for (const t of d.円柱) for (const q of t.面ら) o.push(q.piece); continue; } o.push(it.piece); }
         window.__CAB_PLAN_FAST = 前; return o; };
@@ -19482,9 +19495,10 @@ window.App = function App() {
     }
     const 束ねる = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
     const 裏落とし = (typeof window !== 'undefined' && window.__CAB_BACKFACE_CULL === true);
-    const vk = (束ねる ? 1 : 0) + (裏落とし ? 2 : 0);
+    const GPU深 = _GPUで裏落とし不要();
+    const vk = (束ねる ? 1 : 0) + (裏落とし ? 2 : 0) + (GPU深 ? 4 : 0);
     let 可変 = T.可変[vk];
-    if (!可変) { 可変 = T.可変[vk] = new Uint8Array(n); for (let i = 0; i < n; i++) 可変[i] = _cabPlanVaries(列[i], 束ねる, 裏落とし) ? 1 : 0; }
+    if (!可変) { 可変 = T.可変[vk] = new Uint8Array(n); for (let i = 0; i < n; i++) 可変[i] = _cabPlanVaries(列[i], 束ねる, 裏落とし, GPU深) ? 1 : 0; }
     const cosA = Math.cos(c5[0]), sinA = Math.sin(c5[0]), cosE = Math.cos(c5[1]), sinE = Math.sin(c5[1]);
     const z2 = (c5[2] || 1) * (c5[2] || 1), wx = -sinA * cosE, wy = cosA * cosE, wz = sinE;
     const { cx, cy, cz, 値, 桁, 鍵hi, 鍵lo } = T;
@@ -19526,7 +19540,7 @@ window.App = function App() {
     // 向きで変わる面だけ（奥→手前の順）で符号と決めを作る
     const 変 = []; for (let k = 0; k < n; k++) { const i = 並[k]; if (可変[i]) 変.push(列[i]); }
     let M = null;
-    if (変.length) { const { frontSign, solidSign } = _cabFaceSigns(変); M = _cabSolidsPlan(変, frontSign, solidSign); yield 3; }
+    if (変.length) { const { frontSign, solidSign } = _cabFaceSigns(変); M = _cabSolidsPlan(変, frontSign, solidSign, GPU深); yield 3; }
     // 1つの面は多くても1回しか入らない（円柱の側面は1枚目の所でまとめて入り、2枚目以降は飛ばす）＝長さ n で足りる
     const 順 = T.順, piece = T.piece; let m = 0;
     for (let k = 0; k < n; k++) {
@@ -19576,14 +19590,15 @@ window.App = function App() {
     // ③ 向きで変わる面（CSG・円柱の側面など）の決めは、平面で分けた側（層）ごとに（_cabSolidsPlanLayered と同じ考え）
     const 束ねる = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
     const 裏落とし = (typeof window !== 'undefined' && window.__CAB_BACKFACE_CULL === true);
+    const GPU深 = _GPUで裏落とし不要();
     const 可変 = [], 層ごと = new Map();
     for (const e of r.列) {
-      if (e.種 !== '面' || !_cabPlanVaries(e.元, 束ねる, 裏落とし)) continue;
+      if (e.種 !== '面' || !_cabPlanVaries(e.元, 束ねる, 裏落とし, GPU深)) continue;
       可変.push(e.元); let a = 層ごと.get(e.層); if (!a) 層ごと.set(e.層, a = []); a.push(e.元);
     }
     const M = new Map();
     if (可変.length) { const { frontSign, solidSign } = _cabFaceSigns(可変);
-      for (const a of 層ごと.values()) for (const [k, v] of _cabSolidsPlan(a, frontSign, solidSign)) M.set(k, v); }
+      for (const a of 層ごと.values()) for (const [k, v] of _cabSolidsPlan(a, frontSign, solidSign, GPU深)) M.set(k, v); }
     // ④ piece の番号の列と、平面を挟む位置（建物の番号の何個目の後か。solidsGLOrder が送る数と同じ数え方）
     const B = D.B, 範 = B.範囲, 塗 = (線なし && B.塗り終わり) ? B.塗り終わり : null;
     const 順 = new Int32Array(Math.max(1, n));
@@ -19592,7 +19607,7 @@ window.App = function App() {
     for (const e of r.列) {
       if (e.種 === '平面') { 段.push({ at, 平面: e.元.項目, vs: e.vs, edges: e.edges }); continue; }
       const it = e.元;
-      if (!_cabPlanVaries(it, 束ねる, 裏落とし)) { 入れる(it.piece); continue; }
+      if (!_cabPlanVaries(it, 束ねる, 裏落とし, GPU深)) { 入れる(it.piece); continue; }
       const d = M.get(it); if (!d || d.飛ばす) continue;
       if (d.円柱) { for (const t of d.円柱) for (const q of t.面ら) 入れる(q.piece); continue; }
       入れる(it.piece);
@@ -19784,6 +19799,7 @@ window.App = function App() {
     }
     const G = solidsGLRef.current;
     if (!G || !G.gl) { _sglInfo({ 失敗: (G && G.失敗) || 'webgl が使えない' }); return false; }
+    _GPU深Ref.current = !!G.奥行きあり && !(typeof window !== 'undefined' && window.__GL_OPAQUE_DEPTH === false);   // 奥行きで前後を決める＝裏落とし不要（_GPUで裏落とし不要）
     if (solidsGLUsable(G) !== '使える') { _sglInfo({ 失敗: 'GPU がリセット中' }); return false; }
     const rect = cab.getBoundingClientRect();
     const cw = rect.width, ch = rect.height;
@@ -19970,7 +19986,7 @@ window.App = function App() {
       if (_fast) D.前順 = allFaces;
       const _t2 = performance.now();
       const { frontSign, solidSign } = _cabFaceSigns(allFaces);
-      const 決 = _cabSolidsPlanFast(allFaces, frontSign, solidSign);
+      const 決 = _cabSolidsPlanFast(allFaces, frontSign, solidSign, _GPUで裏落とし不要());
       D.内訳 = { 並べ: +(_t2 - _t1).toFixed(1), 決め: +(performance.now() - _t2).toFixed(1) };
       const 順 = D.順 || (D.順 = new Int32Array(allFaces.length));
       let m = 0;
