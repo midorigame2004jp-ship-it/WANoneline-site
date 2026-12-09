@@ -14217,6 +14217,10 @@ window.App = function App() {
     const lm = pdcLabelMetrics(1, z, true, {});
     const vis = _planVisible();
     const 候 = [];
+    // 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定】どの建物も同じ大きさ（基準の長さ）で比べ、画面の真ん中に近い建物から置く
+    const 距 = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
+    const 基準の大きさ = 距 ? PDC_LABEL.NAME_REF_M / _mppNow() : 0;
+    const 真ん中 = vis ? { x: (vis.x0 + vis.x1) / 2, y: (vis.y0 + vis.y1) / 2 } : { x: TW / 2, y: TH / 2 };
     for (const g of _cabBldNameGeo()) {
       if (vis && (g.x1 < vis.x0 - 40 || g.x0 > vis.x1 + 40 || g.y1 < vis.y0 - 40 || g.y0 > vis.y1 + 40)) continue;
       let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
@@ -14224,11 +14228,14 @@ window.App = function App() {
         const r = 回(px, py); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
       const c = 回(g.cx, g.cy);
       // 揃える規則（pdcBldNamePick）では、図面を回しても変わらない建物の実際の大きさ（外枠の長い辺）で比べる
+      const _dx = g.cx - 真ん中.x, _dy = g.cy - 真ん中.y, 距離 = _dx * _dx + _dy * _dy;
+      if (距) { 候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size: 基準の大きさ, order: 距離, 距離 }); continue; }
       const size = (typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn()) ? Math.max(g.x1 - g.x0, g.y1 - g.y0) : Math.max(x1 - x0, y1 - y0);
-      候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size, order: -size });
+      候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size, order: -size, 距離 });
     }
-    const 出 = pdcBldNamePick(候, { mode: uiSettingValue(uiSettings, 'bldNameShow'), hoverId: hovId, selectedId: selectedBld, fontPx: lm.fs, padPx: 3 / z });
-    if (typeof window !== 'undefined') window.__planBldNamesForCheck = 出.map(it => it.id);
+    const _st = {};
+    const 出 = pdcBldNamePick(候, { mode: uiSettingValue(uiSettings, 'bldNameShow'), hoverId: hovId, selectedId: selectedBld, fontPx: lm.fs, padPx: 3 / z, stats: _st });
+    if (typeof window !== 'undefined') { window.__planBldNamesForCheck = 出.map(it => it.id); window.__planBldNameStats = _st; }
     if (!出.length) return null;
     return (<g data-plan-bld-names="1" style={{ pointerEvents: 'none' }}>
       {出.map(it => { const w = 戻(it.x, it.y);
@@ -27507,6 +27514,9 @@ window.App = function App() {
                 const _lm = pdcLabelMetrics(1, _csc, true, {});
                 const _mode = uiSettingValue(uiSettings, 'bldNameShow');
                 const _uni = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn(), _cz = _camNow()[2] || 1;
+                // 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定】どの建物も同じ大きさ（基準の長さ）で比べ、手前から置く（pdcBldNameByDistanceOn）
+                const _距 = _uni && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
+                const _基準の大きさ = _距 ? (PDC_LABEL.NAME_REF_M / _mppNow()) * _cz : 0;
                 const _候 = [];
                 // 見えている範囲（図の座標）。横長の窓では図の枠（0〜CAB_W）の左右にも描かれるので、窓の大きさから求める
                 const _box = cabRef.current ? cabRef.current.getBoundingClientRect() : null;
@@ -27523,7 +27533,7 @@ window.App = function App() {
                 let _入った = 0, _前で小 = 0;
                 const _dbg = typeof window !== 'undefined' && window.__CAB_NAME_DEBUG;
                 for (const g of _cabBldNameGeo()) {
-                  const _sz0 = _uni ? Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz : 0;
+                  const _sz0 = _距 ? _基準の大きさ : _uni ? Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz : 0;
                   const _外す = _前 && g.bid !== _hovBldIdNow && g.bid !== selectedBld && (_mode !== 1 || !(_sz0 >= _最小));
                   const z = _bldZPx(g.zTop);
                   const q = proj(g.cx, g.cy, z);
@@ -27536,9 +27546,10 @@ window.App = function App() {
                     const r = proj(px, py, z); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
                   // 大きさ: 揃える規則では建物の実際の大きさ（外枠の長い辺・グリッド）×拡大率（図の座標/グリッド）＝向きで変わらない。
                   //   並べる順は大きい建物から、同じ大きさなら手前から（pdcBldNamePick の order・order2）
-                  if (_uni) { const _sz = Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz;
-                    _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _sz, order: -_sz, order2: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) }); }
-                  else _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: Math.max(x1 - x0, y1 - y0), order: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
+                  if (_距) _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _基準の大きさ, order: q.depth, order2: 0, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
+                  else if (_uni) { const _sz = Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz;
+                    _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _sz, order: -_sz, order2: q.depth, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) }); }
+                  else _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: Math.max(x1 - x0, y1 - y0), order: q.depth, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
                 }
                 // 隠れているか（止まっている間だけ。動かしている間は面の列を作らない＝重くしない）
                 // 旗 window.__BLD_NAME_OCCLUDE = false で隠れの判定をしない（陽性対照）

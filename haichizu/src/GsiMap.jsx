@@ -477,15 +477,23 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
         if (_環) a.環 = _環;
       }
       const 候 = [];
+      // 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定】どの建物も同じ大きさ（基準の長さ×この地図の画面px/m）で比べ、画面の真ん中に近い建物から置く
+      const 距 = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
+      const 基準の大きさ = 距 ? PDC_LABEL.NAME_REF_M * ppm : 0;
       for (const a of 集.values()) {
         if (!a.n || !a.label || a.x1 < -60 || a.y1 < -20 || a.x0 > size.w + 60 || a.y0 > size.h + 20) continue;
         const sz = (typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn()) ? Math.max(a.u1 - a.u0, a.v1 - a.v0) : Math.max(a.x1 - a.x0, a.y1 - a.y0);
         // 付け根は形の中の点（3次元図・平面図と同じ関数）。旗を切ると従来（点の平均）
         const _付 = (a.環 && typeof pdcBldNameAnchor === 'function' && typeof pdcBldNameAnchorOn === 'function' && pdcBldNameAnchorOn()) ? pdcBldNameAnchor(a.環) : null;
-        候.push({ id: a.id, label: a.label, x: _付 ? _付.x : a.sx / a.n, y: _付 ? _付.y : a.sy / a.n, size: sz, order: -sz });
+        const _x = _付 ? _付.x : a.sx / a.n, _y = _付 ? _付.y : a.sy / a.n;
+        const _dx = _x - size.w / 2, _dy = _y - size.h / 2, 距離 = _dx * _dx + _dy * _dy;
+        if (距) 候.push({ id: a.id, label: a.label, x: _x, y: _y, size: 基準の大きさ, order: 距離, 距離 });
+        else 候.push({ id: a.id, label: a.label, x: _x, y: _y, size: sz, order: -sz, 距離 });
       }
       const lm = pdcLabelMetrics(1, 1, true, {});
-      const 出 = pdcBldNamePick(候, { mode: bldNameMode == null ? 1 : bldNameMode, hoverId: ホバー建物, selectedId: selectedBldId, fontPx: lm.fs });
+      const _st = {};
+      const 出 = pdcBldNamePick(候, { mode: bldNameMode == null ? 1 : bldNameMode, hoverId: ホバー建物, selectedId: selectedBldId, fontPx: lm.fs, stats: _st });
+      if (typeof window !== 'undefined') window.__gsiBldNameStats = _st;   // 観測（製品は読まない）
       return { ppm, 字: 出.map(it => ({ id: it.id, label: it.label, x: it.x, y: it.y, lm, 選: it.id === selectedBldId, 乗: it.id === ホバー建物 })) };
     }
     const 全部 = pdcLabelMetrics(1, 1, false, { pxPerMeter: ppm });

@@ -1000,6 +1000,9 @@ function pdcIconLabelText(icon) {
 const PDC_LABEL = {
   SIZE_CSS: 13,           // 文字の大きさ[画面px]。**倍率によらず常にこれ**（2026-09-16 ユーザー「小さくて何と書いてあるか分からない」で 11→13）
   NAME_REF: '取込00',     // 建物の名前を「寄ったら出す」ときの基準の幅（この文字の幅より建物が大きく写れば出す。名前ごとの長さでは決めない・2026-12-03）
+  // 「大きさは無視して距離で決める」（2026-12-09）ときの寄り方の基準: 長さ NAME_REF_M が NAME_REF の幅（13px で約43px）ほどに写るまで寄ったら、どの建物も候補。
+  //   25m は国土地理院の地図の一番の拡大（18。1画面px≒0.43〜0.54m＝沖縄〜北海道）で必ず開き、17 では開かない値（10m だと地図では一度も出なかった）
+  NAME_REF_M: 25,
   SHOW_FROM_PX: 16,       // 本体がこれ未満に見えるときは出さない（隠す方針のときだけ）
   GAP_CSS: 4,             // 本体とのすき間[画面px]（選択しても変えない＝ラベルが動かない）
   HALO_CSS: 2,            // 縁取りの太さ[画面px]
@@ -1126,7 +1129,7 @@ function pdcLabelWidth(text, fs) {
 //   → 地図のラベルと同じ作り: 優先の高い順に置き、置いた名前と重なるものは出さない。3次元図では手前の建物に隠れた名前も出さない。
 // ・カーソルを当てた建物・選んでいる建物は必ず出す（ほかより先に置く）
 // ・mode 1（寄ったら出す）: 文字がその建物の画面上の大きさに収まるほど寄った建物だけ候補にする（遠いと出ず、寄るほど大きい建物から出る）
-// ・候補は order の小さい順（3次元図＝手前、平面図・地図＝大きい建物）に置く。既に置いた名前と重なるもの、hidden(it) が真のもの（隠れている）は出さない
+// ・候補は order の小さい順（3次元図＝手前、平面図・地図＝画面の真ん中に近い建物。2026-12-09 から。旗を切ると大きい建物）に置く。既に置いた名前と重なるもの、hidden(it) が真のもの（隠れている）は出さない
 // items: [{ id, label, x, y（文字の真ん中・画面px）, size（建物の実際の大きさ×拡大率＝画面上の大きさ。向きで変えない）, order, order2 }]。返すのは出すものだけ（pinned 付き）
 // 【出る出ないをそろえる・2026-12-03 ユーザー指摘「出る出ないの判定がばらばらで気持ち悪い。取込61の右隣はなぜでないのか」】
 //   「文字がその建物に収まるか」を名前ごとの文字の幅で見ていたので、同じ大きさの建物でも名前が長い（取込106・取込1202）ほど外れ、
@@ -1135,6 +1138,15 @@ function pdcLabelWidth(text, fs) {
 //     同じ大きさの建物は名前に依らず同じ判定になり、違いが出るのは「重なり」「隠れ」のときだけ。並べる順は大きい建物から（同じなら order2）。
 //   旗 window.__BLD_NAME_UNIFORM = false で従来（名前ごとの文字の幅・order だけ）
 function pdcBldNameUniformOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_UNIFORM === false); }
+// 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定「大きさは無視して距離で決める」】
+//   ユーザー報告「大きい建物は遠くても表示しているのか？印象としてはばらばらに表示されている」。
+//   従来は「建物の実際の大きさ×拡大率」で候補を決め、大きい順に置いていた。3次元図は奥行きで小さく写らないので、
+//   遠い大きな建物の名前が出て、手前の小さな建物の名前が出なかった。
+//   → 呼ぶ側は、どの建物にも同じ大きさ（NAME_REF_M＝25m の長さ×拡大率）を size として渡し、order に距離を渡す
+//     （3次元図＝手前ほど小さい奥行き、平面図・国土地理院の地図＝画面の真ん中からの距離）。
+//     出すか（寄ったか）は建物によらず拡大率だけで決まり、並べる順は近い順。重なり・隠れの扱いは同じ。
+//   旗 window.__BLD_NAME_BY_DISTANCE = false で従来（大きい建物から）
+function pdcBldNameByDistanceOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_BY_DISTANCE === false); }
 // 「寄ったら出す」の基準の幅（size がこれ以上の建物だけが候補）。pdcBldNamePick と、候補を作る側の前ふるい（2026-12-07）が同じこれを使う
 function pdcBldNameMinSize(fontPx, refLabel) { return pdcLabelWidth(refLabel || PDC_LABEL.NAME_REF, fontPx || PDC_LABEL.SIZE_CSS); }
 // 【建物の名前の付け根は形の中・2026-12-08 ユーザー報告「意味わからないところがラベル表示されている」】
@@ -1183,19 +1195,22 @@ function pdcBldNamePick(items, o) {
     // 揃える規則では「小さい」は並べる前に分かる（並べる数を減らす・2026-12-07。出す物・並び・理由は同じ）
     if (p) pin.push(it); else if (o.mode === 1) { if (揃 && !(it.size >= 基準)) 小.push(it); else 候.push(it); }
   }
-  for (const it of pin) { 置いた.push(箱(it)); 出.push(Object.assign({}, it, { pinned: true })); }
+  const st = o.stats || null;   // 観測（どの理由で出さなかったか・名前の箱と距離。製品は読まない）
+  if (st) { st.箱 = {}; st.距離 = {}; st.固定 = []; st.出 = []; }
+  for (const it of pin) { const b = 箱(it); 置いた.push(b); 出.push(Object.assign({}, it, { pinned: true }));
+    if (st) { st.箱[it.id] = b; st.距離[it.id] = it.距離; st.固定.push(it.id); st.出.push(it.id); } }
   候.sort((a, b) => (a.order - b.order) || (揃 ? ((a.order2 || 0) - (b.order2 || 0)) : 0));
-  const st = o.stats || null;   // 観測（どの理由で出さなかったか）
   if (st) { st.候補 = 候.length + 小.length + (o.prefilteredSmall || 0); st.小さい = 小.length + (o.prefilteredSmall || 0); st.重なり = 0; st.隠れ = 0; st.理由 = {};
     for (const it of 小) st.理由[it.id] = '小さい'; }
   for (const it of 候) {
     if (出.length >= max) break;
     if (揃 && !(it.size >= 基準)) { if (st) { st.小さい++; st.理由[it.id] = '小さい'; } continue; }   // 先に見る（箱は文字の幅を数えるので重い・結果は同じ）
     const b = 箱(it);
+    if (st) { st.箱[it.id] = b; st.距離[it.id] = it.距離; }
     if (!(it.size >= (揃 ? 基準 : b.w))) { if (st) { st.小さい++; st.理由[it.id] = '小さい'; } continue; }   // 建物が基準の幅ほどに写るまで寄っていない
     if (重なる(b)) { if (st) { st.重なり++; st.理由[it.id] = '重なり'; } continue; }             // 先に置いた名前と重なる
     if (o.hidden && o.hidden(it)) { if (st) { st.隠れ++; st.理由[it.id] = '隠れ'; } continue; }   // 手前の建物に隠れている（重い判定なので最後）
-    置いた.push(b); 出.push(Object.assign({}, it, { pinned: false }));
+    置いた.push(b); 出.push(Object.assign({}, it, { pinned: false })); if (st) st.出.push(it.id);
   }
   return 出;
 }
