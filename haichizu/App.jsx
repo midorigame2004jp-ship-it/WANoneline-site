@@ -20314,7 +20314,20 @@ window.App = function App() {
     // 終えたコマでは次の仕事を始めない（1コマに重い仕事を重ねない）
     if (!G.並べ仕事 && !_今終えた && !_並べ待ち && (D.az !== c5[0] || D.el !== c5[1] || G.並べ !== D.版 || G.線なし !== 線なし || _平順前 !== _平順鍵)) {
       D.並べた時 = performance.now(); G.線なし = 線なし;
-      if (_平順鍵) {
+      // 【平面は奥行きで隠す・2026-12-09 ユーザー報告「オフセット平面作ったらすこぶる重い」】
+      //   GPU が奥行きで前後を決めている間（_GPUで裏落とし不要）は、平面を並び順に差し込まない。建物を全部描いた後に平面を描けば、
+      //   建物の後ろの平面（と線）は奥行きで隠れる。差し込みは1面ずつ平面との重なりを調べ、大きな平面だと全部の面が当たる
+      //   （1万棟で向きが変わるたびに約170ms・利用者の画面で 13fps → 5fps）。半透明の建物の奥の平面は透けずに隠れる（違いはそこだけ）。
+      //   旗 window.__CAB_GL_PLANES_BY_DEPTH = false で従来（並びに差し込む）
+      const _平は奥行き = !!_平順鍵 && _GPUで裏落とし不要() && !(typeof window !== 'undefined' && window.__CAB_GL_PLANES_BY_DEPTH === false);
+      if (_平は奥行き) {
+        const _zk1 = _bldZPx(1);
+        cabPlanesGLRef.current = { 順鍵: _平順鍵, 版: ((cabPlanesGLRef.current && cabPlanesGLRef.current.版) || 0) + 1,
+          段: _平面ら.map(p => ({ at: 2147483647, 平面: p, vs: p.頂点.map(v => ({ x: v.x, y: v.y, z: (v.z || 0) * _zk1 })), edges: null })),
+          gpu: cabPlanesGLRef.current && cabPlanesGLRef.current.gpu, 形鍵: null, 奥行き: true };
+        if (typeof window !== 'undefined') window.__cabGLPlanesByDepth = (window.__cabGLPlanesByDepth || 0) + 1;   // 観測（製品は読まない）
+      }
+      if (_平順鍵 && !_平は奥行き) {
         const _t1 = performance.now();
         const R = _cabGLOrderWithPlanes(D, c5, _平面ら, 線なし);
         D.内訳 = { 並べと決め: +(performance.now() - _t1).toFixed(1), 平面: R.段.length };
@@ -20325,7 +20338,7 @@ window.App = function App() {
           gpu: cabPlanesGLRef.current && cabPlanesGLRef.current.gpu, 形鍵: null };
         並べた = true;
       } else {
-      if (cabPlanesGLRef.current) cabPlanesGLRef.current = { 順鍵: '', 段: [], 版: cabPlanesGLRef.current.版, gpu: cabPlanesGLRef.current.gpu, 形鍵: null };
+      if (cabPlanesGLRef.current && !_平は奥行き) cabPlanesGLRef.current = { 順鍵: '', 段: [], 版: cabPlanesGLRef.current.版, gpu: cabPlanesGLRef.current.gpu, 形鍵: null };
       // 全部の面に奥行き・向きを書く（分けるときは並べる計算の最初の区切りでやる＝同じ値・同じ順番）
       if (!(_分ける && _cabPlanFastOn() && _cabGLSortTypedOn())) _cabWriteDepths(D, c5);
       if (_cabPlanFastOn() && _cabGLSortTypedOn()) {
@@ -21384,6 +21397,18 @@ window.App = function App() {
   //   作図の状態に入る（いまの〔🏗 建屋〕を押して〔✏ 輪郭を描く〕を押したのと同じ）。
   //   作りかけの形は残し（〔✓ 終える〕と同じ）、輪郭は描き直し、断面は「図に描く」にする（Fusion と同じ）
   const スケッチを始める = () => {
+    // 【描きかけを捨てるときは知らせる・2026-12-09 ユーザー報告「長方形書いても線を選択したら長方形が消える」】
+    //   主な原因は、閉じるとソリッドのタブへ移り〔線〕が見えなかったこと（閉じてもスケッチのタブのままにした・fusionToolbar の スケッチ中）。
+    //   〔スケッチを作成〕は「描き直す」入口でもある（段U-5 で〔✕ 描き直す〕の代わり）ので捨てて始め直すのは変えない。
+    //   ただし黙って消さず「Ctrl+Z で戻せます」と知らせる（取り消しの帳簿に1段積まれるので戻る）。
+    //   旗 window.__SKETCH_CREATE_KEEPS = true で捨てずにスケッチのタブへ戻す（比べる用）
+    const _描きかけ = _複数の線か() && bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw' && !sweepMode
+      && !!((sketchCurves || []).length || (polyPoints || []).length || sketchDone);
+    if (_描きかけ && typeof window !== 'undefined' && window.__SKETCH_CREATE_KEEPS === true) {
+      const 文 = 'いま描いているスケッチがあります。描き足すには〔スケッチ〕タブの〔線〕〔長方形〕など。新しく始めるときは図を右クリック（描き直し）';
+      _作図の案内(文);
+      return { スケッチへ: true, 文 };
+    }
     作図をやめる(false);
     if (!bldEditMode) {
       setBldEditMode(true); setSelectedBld(null); setBldDraw(null);
@@ -21402,6 +21427,7 @@ window.App = function App() {
     //   Esc でスケッチごとやめる（作図を抜ける）。旗 window.__PICK_BASE_PLANES = false で従来（X-Y のまま描き始める）
     if (!(typeof window !== 'undefined' && window.__PICK_BASE_PLANES === false))
       set作業平面({ kind: 'pick', 戻り先: { kind: 'base', axis: 'plan' }, 作図を抜ける: true });
+    if (_描きかけ) return { 文: '描いていたスケッチを消して描き直します（Ctrl+Z で戻せます）' };
   };
   //   輪郭が閉じられるなら閉じる（始点クリック・ダブルクリックと同じ 輪郭を完成させる を通る）。
   //   閉じた輪郭がもうあるなら何もしない（ソリッドのタブへ戻るのはツールバーの側）。
@@ -21621,7 +21647,9 @@ window.App = function App() {
       return { 文: 形 === 'rect' ? (控 ? '対角の角をクリックすると長方形の輪郭ができます' : '長方形の1つ目の角をクリックします（対角の2点で描きます）')
         : (控 ? '円の上の点をクリックすると円の輪郭ができます（中心からの距離が半径）' : '円の中心をクリックします'), 印 }; } }
     if (!sketchDone) return { 文: '図をクリックして輪郭の点を置きます。' + 画面語.手順.輪郭を閉じる + (_複数の線か() ? '。Esc で線を終えて面を選びます' : '') + '。右クリックで描き直し', 印 };
-    if (!sweepMode) return { 文: '輪郭ができました。〔押し出し〕(E)・〔回転〕・〔スイープ〕・〔らせん〕を押します', 印 };
+    if (!sweepMode) return { 文: _複数の線か()
+      ? '輪郭ができました。続けて〔スケッチ〕タブの〔線〕などで描き足せます。立体にするには〔ソリッド〕タブの〔押し出し〕(E キー)・〔回転〕・〔スイープ〕・〔らせん〕'
+      : '輪郭ができました。〔押し出し〕(E)・〔回転〕・〔スイープ〕・〔らせん〕を押します', 印 };
     if (sweepMode === 'revolve' && !(revolveAxis && revolveAxis.a)) return { 文: '回す軸の1点目を図でクリックしてください', 印 };
     if (sweepMode === 'revolve' && !revolveAxis.b) return { 文: '軸の2点目をクリックしてください（2点を結んだ線が回す軸）', 印 };
     if (sweepMode === 'path' && !((sweepWay || []).length >= 2)) return { 文: '図をクリックして通りの点を置きます（ダブルクリックで終わり）', 印 };

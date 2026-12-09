@@ -308,7 +308,10 @@ function FusionToolbar({ c }) {
   // スケッチ中（平面を選んだ後、輪郭を描いている間）はスケッチのタブ、輪郭を閉じたらソリッドのタブ。
   //   平面を選んでいる間はまだスケッチのタブを出さない（Fusion と同じ・段U-2）
   const スケッチのタブがある = !!(c.作図中 && !c.平面を選んでいる);
-  const スケッチ中 = !!(スケッチのタブがある && !(c.描き方 === 'sweep' && c.面ができた));
+  // 【段1-d・2026-12-09 ユーザー報告「長方形書いても線を選択したら長方形が消える」】線を何本も持つ作りでは、輪郭を閉じてもスケッチは続く
+  //   （Fusion と同じ。〔スケッチを終了〕か押し出しなどの操作を選ぶまでスケッチのタブ）。旧は閉じるとソリッドのタブへ移り、〔線〕が見えず、
+  //   ソリッドの先頭の鉛筆（スケッチを作成）を押して長方形が消えていた
+  const スケッチ中 = !!(スケッチのタブがある && !c.操作 && !(c.描き方 === 'sweep' && c.面ができた && !c.複数の線));
   React.useEffect(() => { setTab(スケッチ中 ? 'sketch' : 'solid'); setMenu(null); }, [スケッチ中]);
   React.useEffect(() => { if (!スケッチのタブがある && tab === 'sketch') setTab('solid'); }, [スケッチのタブがある, tab]);
 
@@ -327,7 +330,10 @@ function FusionToolbar({ c }) {
     setMenu(null); setTip(null);
     const st = fusionCmdState(row, cRef.current);
     if (!st.可) return false;     // 段のある行・使えない行は何も起きない（ユーザー回答②）
-    if (row.押す) row.押す(Object.assign({}, cRef.current, { 案内: (t) => setFlash(t) }));
+    const 結果 = row.押す ? row.押す(Object.assign({}, cRef.current, { 案内: (t) => setFlash(t) })) : null;
+    // 描いている途中のスケッチがあるときの〔スケッチを作成〕は捨てずに、スケッチのタブへ戻す（App が 'スケッチへ' を返す）
+    if (結果 && 結果.スケッチへ) setTab('sketch');
+    if (結果 && 結果.文) setFlash(結果.文);   // 描きかけを捨てて描き直したときの知らせ（Ctrl+Z で戻せる）など
     return true;
   };
 
