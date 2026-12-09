@@ -7621,6 +7621,22 @@ window.App = function App() {
     return list;
   };
   if (typeof window !== 'undefined') window.__cabBldNameGeoForCheck = () => _cabBldNameGeo();   // 検査用（製品は読まない）: 名前の付け根と高さ
+  // 【建物の名前の出し始めの段・2026-12-09 ユーザー指示「グーグルマップなりアースでどうなっているか確認して同様にしろ」】
+  //   建物ごとの「出し始めの段」（pdcBldNameLevels。くじの番号とます目で決まる）を、建物の集まりが変わったときだけ作る。
+  //   3次元図・平面図・国土地理院の地図が同じ表を使う＝同じ寄り方なら同じ建物の名前が出る。
+  //   押し出しの矢印を引いている間は棟の形が毎回変わるが、名前の付け根（位置）と顔ぶれが同じなら作り直さない（指紋で見る）
+  const _bldNameLevelsRef = useRef({ 指紋: null, m: null });
+  const _bldNameLevels = () => {
+    const L = _cabBldNameGeo(), c = _bldNameLevelsRef.current;
+    let h = L.length;
+    for (const g of L) { h = (h * 31 + Math.round(g.cx) * 7 + Math.round(g.cy) * 13) | 0; const id = String(g.bid); for (let i = 0; i < id.length; i++) h = (h * 33 + id.charCodeAt(i)) | 0; }
+    if (c.m && c.指紋 === h) return c.m;
+    const mpp = _mppNow();
+    const m = (typeof pdcBldNameLevels === 'function') ? pdcBldNameLevels(L.map(g => ({ id: g.bid, xm: g.cx * mpp, ym: g.cy * mpp }))) : new Map();
+    _bldNameLevelsRef.current = { 指紋: h, m };
+    return m;
+  };
+  if (typeof window !== 'undefined') window.__bldNameLevelsForCheck = () => _bldNameLevels();   // 検査用（製品は読まない）
   const _renderCabFloorIconLabels = () => {
     if (!buildingIconGeoms.length) return null;
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
@@ -14218,7 +14234,10 @@ window.App = function App() {
     const vis = _planVisible();
     const 候 = [];
     // 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定】どの建物も同じ大きさ（基準の長さ）で比べ、画面の真ん中に近い建物から置く
-    const 距 = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
+    // 【地図と同じ作り・2026-12-09】ます目の段で少しずつ出す（順位は建物ごとのくじ・画面の位置で変わらない）
+    const 網 = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameGridOn === 'function' && pdcBldNameGridOn();
+    const 段 = 網 ? _bldNameLevels() : null, 今の段 = 網 ? pdcBldNameLevelAt(z / _mppNow()) : -1;
+    const 距 = !網 && typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
     const 基準の大きさ = 距 ? PDC_LABEL.NAME_REF_M / _mppNow() : 0;
     const 真ん中 = vis ? { x: (vis.x0 + vis.x1) / 2, y: (vis.y0 + vis.y1) / 2 } : { x: TW / 2, y: TH / 2 };
     for (const g of _cabBldNameGeo()) {
@@ -14229,6 +14248,8 @@ window.App = function App() {
       const c = 回(g.cx, g.cy);
       // 揃える規則（pdcBldNamePick）では、図面を回しても変わらない建物の実際の大きさ（外枠の長い辺）で比べる
       const _dx = g.cx - 真ん中.x, _dy = g.cy - 真ん中.y, 距離 = _dx * _dx + _dy * _dy;
+      if (網) { const 始 = 段.has(g.bid) ? 段.get(g.bid) : 99;
+        候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size: 0, ok: pdcBldNameEligible(g.bid, 始, 今の段), order: 始, order2: pdcHash01(String(g.bid) + '#段'), 距離: 始 + pdcHash01(String(g.bid) + '#段'), 段: 始 }); continue; }
       if (距) { 候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size: 基準の大きさ, order: 距離, 距離 }); continue; }
       const size = (typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn()) ? Math.max(g.x1 - g.x0, g.y1 - g.y0) : Math.max(x1 - x0, y1 - y0);
       候.push({ id: g.bid, label: g.label, x: c.x, y: c.y, size, order: -size, 距離 });
@@ -22522,6 +22543,7 @@ window.App = function App() {
             onSelectBld={(bid) => _selectBuilding(bid || null, 'gsi')}
             onHoverBld={(bid) => { setHovBldId(bid || null); setHovBldView(bid ? 'gsi' : null); }}
             bldNameMode={uiSettingValue(uiSettings, 'bldNameShow')}
+            bldNameLevels={uiSettingValue(uiSettings, 'bldNameShow') === 1 && typeof pdcBldNameGridOn === 'function' && pdcBldNameGridOn() ? _bldNameLevels() : null}
             onFocusBld={focusBld}
             onDeleteBld={_deleteBldFromBadge}
             impColorPresets={(typeof BLD_COLORS !== 'undefined') ? BLD_COLORS : null}
@@ -27515,7 +27537,12 @@ window.App = function App() {
                 const _mode = uiSettingValue(uiSettings, 'bldNameShow');
                 const _uni = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn(), _cz = _camNow()[2] || 1;
                 // 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定】どの建物も同じ大きさ（基準の長さ）で比べ、手前から置く（pdcBldNameByDistanceOn）
-                const _距 = _uni && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
+                // 【地図と同じ作り・2026-12-09】ます目の段で少しずつ出す。奥ほど寄り方を割り引く（Google Earth の遠くは小さく写るのと同じ）
+                const _網 = _uni && typeof pdcBldNameGridOn === 'function' && pdcBldNameGridOn();
+                const _段 = _網 ? _bldNameLevels() : null, _ppm網 = _網 ? _cabPxPerMeter() : 0, _傾き = _網 ? Math.max(0, Math.cos(_camNow()[1])) : 0;
+                // 一番手前（割り引きなし）で使う段。これより出し始めが遅い建物は、奥を測らずに外す（引いているときの仕事を減らす）
+                const _段上限 = _網 ? pdcBldNameLevelAt(_ppm網) : -1;
+                const _距 = !_網 && _uni && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
                 const _基準の大きさ = _距 ? (PDC_LABEL.NAME_REF_M / _mppNow()) * _cz : 0;
                 const _候 = [];
                 // 見えている範囲（図の座標）。横長の窓では図の枠（0〜CAB_W）の左右にも描かれるので、窓の大きさから求める
@@ -27534,9 +27561,15 @@ window.App = function App() {
                 const _dbg = typeof window !== 'undefined' && window.__CAB_NAME_DEBUG;
                 for (const g of _cabBldNameGeo()) {
                   const _sz0 = _距 ? _基準の大きさ : _uni ? Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz : 0;
-                  const _外す = _前 && g.bid !== _hovBldIdNow && g.bid !== selectedBld && (_mode !== 1 || !(_sz0 >= _最小));
                   const z = _bldZPx(g.zTop);
                   const q = proj(g.cx, g.cy, z);
+                  // ます目の段: 足元（地面）の画面の高さで奥を測る（屋根で測ると高い建物ほど奥扱いになる）。画面の下=0・上=1
+                  let _ok網 = null, _始 = 0;
+                  if (_網) { _始 = _段.has(g.bid) ? _段.get(g.bid) : 99;
+                    if (!(_始 <= _段上限)) _ok網 = false;
+                    else { const q0 = proj(g.cx, g.cy, 0); const _t = ((CAB_H + _vh) / 2 - q0.y) / (_vh || CAB_H);
+                      _ok網 = pdcBldNameEligible(g.bid, _始, pdcBldNameLevelAt(_ppm網 * pdcBldNamePerspective(_t, _傾き))); } }
+                  const _外す = _前 && g.bid !== _hovBldIdNow && g.bid !== selectedBld && (_mode !== 1 || !(_網 ? _ok網 : _sz0 >= _最小));
                   if (_dbg) (window.__cabNameDbg = window.__cabNameDbg || {})[g.bid] = [Math.round(q.x), Math.round(q.y), Math.round(_vx0), Math.round(_vx1), Math.round(_vy0), Math.round(_vy1)];
                   if (!(q.x > _vx0 && q.x < _vx1 && q.y > _vy0 && q.y < _vy1)) continue;
                   _入った++;
@@ -27546,7 +27579,8 @@ window.App = function App() {
                     const r = proj(px, py, z); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
                   // 大きさ: 揃える規則では建物の実際の大きさ（外枠の長い辺・グリッド）×拡大率（図の座標/グリッド）＝向きで変わらない。
                   //   並べる順は大きい建物から、同じ大きさなら手前から（pdcBldNamePick の order・order2）
-                  if (_距) _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _基準の大きさ, order: q.depth, order2: 0, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
+                  if (_網) _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: 0, ok: _ok網, order: _始, order2: q.depth, 距離: q.depth, 段: _始, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
+                  else if (_距) _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _基準の大きさ, order: q.depth, order2: 0, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
                   else if (_uni) { const _sz = Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz;
                     _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _sz, order: -_sz, order2: q.depth, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) }); }
                   else _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: Math.max(x1 - x0, y1 - y0), order: q.depth, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });

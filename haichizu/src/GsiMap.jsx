@@ -149,7 +149,7 @@ function ColorPickPop({ value, onChange, presets, defaultColor, anchor, onClose,
   return (typeof ReactDOM !== 'undefined' && ReactDOM.createPortal && typeof document !== 'undefined') ? ReactDOM.createPortal(中身, document.body) : 中身;
 }
 
-function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
+function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
                        impColorKinds, impColors, impColorDefaults, onImpColors, onRecolorImported, mapBuildings,
                        focusMarkClear, selectedBldId, showBldBadges, onSelectBld, onHoverBld, onFocusBld, onDeleteBld, impColorPresets }) {
   const boxRef = React.useRef(null);
@@ -478,7 +478,10 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
       }
       const 候 = [];
       // 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定】どの建物も同じ大きさ（基準の長さ×この地図の画面px/m）で比べ、画面の真ん中に近い建物から置く
-      const 距 = typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
+      // 【地図と同じ作り・2026-12-09】ます目の段で少しずつ出す（段の表は3次元図・平面図と同じ物を App から受け取る）
+      const 網 = !!bldNameLevels && typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameGridOn === 'function' && pdcBldNameGridOn();
+      const 今の段 = 網 ? pdcBldNameLevelAt(ppm) : -1;
+      const 距 = !網 && typeof pdcBldNameUniformOn === 'function' && pdcBldNameUniformOn() && typeof pdcBldNameByDistanceOn === 'function' && pdcBldNameByDistanceOn();
       const 基準の大きさ = 距 ? PDC_LABEL.NAME_REF_M * ppm : 0;
       for (const a of 集.values()) {
         if (!a.n || !a.label || a.x1 < -60 || a.y1 < -20 || a.x0 > size.w + 60 || a.y0 > size.h + 20) continue;
@@ -487,7 +490,9 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
         const _付 = (a.環 && typeof pdcBldNameAnchor === 'function' && typeof pdcBldNameAnchorOn === 'function' && pdcBldNameAnchorOn()) ? pdcBldNameAnchor(a.環) : null;
         const _x = _付 ? _付.x : a.sx / a.n, _y = _付 ? _付.y : a.sy / a.n;
         const _dx = _x - size.w / 2, _dy = _y - size.h / 2, 距離 = _dx * _dx + _dy * _dy;
-        if (距) 候.push({ id: a.id, label: a.label, x: _x, y: _y, size: 基準の大きさ, order: 距離, 距離 });
+        if (網) { const 始 = bldNameLevels.has(a.id) ? bldNameLevels.get(a.id) : 99;
+          候.push({ id: a.id, label: a.label, x: _x, y: _y, size: 0, ok: pdcBldNameEligible(a.id, 始, 今の段), order: 始, order2: pdcHash01(String(a.id) + '#段'), 距離: 始 + pdcHash01(String(a.id) + '#段'), 段: 始 }); }
+        else if (距) 候.push({ id: a.id, label: a.label, x: _x, y: _y, size: 基準の大きさ, order: 距離, 距離 });
         else 候.push({ id: a.id, label: a.label, x: _x, y: _y, size: sz, order: -sz, 距離 });
       }
       const lm = pdcLabelMetrics(1, 1, true, {});
@@ -516,7 +521,7 @@ function GsiMapPanel({ bldNameMode, onTerrain, terrain, gridN, demSource, onClos
       if (字.length >= 400) break;
     }
     return { ppm, 字 };
-  }, [建物の形, z, cx, cy, size.w, size.h, 回転, 建物表示, 飛倍, _建物を描ける, bldNameMode, ホバー建物, selectedBldId, _毎回]);
+  }, [建物の形, z, cx, cy, size.w, size.h, 回転, 建物表示, 飛倍, _建物を描ける, bldNameMode, bldNameLevels, ホバー建物, selectedBldId, _毎回]);
   // いまのフィールド（図面の範囲）を枠で出す
   const 枠 = (() => {
     const poly = (typeof getSavedFieldPolygon === 'function') ? getSavedFieldPolygon() : null;

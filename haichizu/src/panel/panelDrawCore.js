@@ -1138,6 +1138,8 @@ function pdcLabelWidth(text, fs) {
 //     同じ大きさの建物は名前に依らず同じ判定になり、違いが出るのは「重なり」「隠れ」のときだけ。並べる順は大きい建物から（同じなら order2）。
 //   旗 window.__BLD_NAME_UNIFORM = false で従来（名前ごとの文字の幅・order だけ）
 function pdcBldNameUniformOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_UNIFORM === false); }
+// 「寄ったら出す」の基準の幅（size がこれ以上の建物だけが候補）。pdcBldNamePick と、候補を作る側の前ふるい（2026-12-07）が同じこれを使う
+function pdcBldNameMinSize(fontPx, refLabel) { return pdcLabelWidth(refLabel || PDC_LABEL.NAME_REF, fontPx || PDC_LABEL.SIZE_CSS); }
 // 【大きさは無視して距離で決める・2026-12-09 ユーザー裁定「大きさは無視して距離で決める」】
 //   ユーザー報告「大きい建物は遠くても表示しているのか？印象としてはばらばらに表示されている」。
 //   従来は「建物の実際の大きさ×拡大率」で候補を決め、大きい順に置いていた。3次元図は奥行きで小さく写らないので、
@@ -1147,8 +1149,75 @@ function pdcBldNameUniformOn() { return !(typeof window !== 'undefined' && windo
 //     出すか（寄ったか）は建物によらず拡大率だけで決まり、並べる順は近い順。重なり・隠れの扱いは同じ。
 //   旗 window.__BLD_NAME_BY_DISTANCE = false で従来（大きい建物から）
 function pdcBldNameByDistanceOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_BY_DISTANCE === false); }
-// 「寄ったら出す」の基準の幅（size がこれ以上の建物だけが候補）。pdcBldNamePick と、候補を作る側の前ふるい（2026-12-07）が同じこれを使う
-function pdcBldNameMinSize(fontPx, refLabel) { return pdcLabelWidth(refLabel || PDC_LABEL.NAME_REF, fontPx || PDC_LABEL.SIZE_CSS); }
+// ══ 建物の名前を地図と同じ作りで少しずつ出す・2026-12-09 ユーザー指示 ══
+// 「ある拡大状態で突然全部表示し手前も奥も一緒くたになってしまう」「平面図は思ったよりも拡大しないとラベル表示されない」
+// 「グーグルマップは違和感なくラベルが見えるんだが同じようにできないのか？」「画面の真ん中から近い順ではない方がいいのではないのか？
+//  グーグルマップなりアースでどうなっているか確認して同様にしろ」
+//   地図（Google の特許・Mapbox／MapTiler／Tilezen の作り）は、①名前ごとに決まった順位（画面の位置で変わらない）で置き、
+//   ②置いた名前と重なるものは出さず、③名前ごとに「出し始める寄り方」があり、寄るほど少しずつ増える
+//   （地図をます目に分け、ます目ごとに順位の一番高い1つだけを残す。寄るとます目が細かくなり、残る数が増える）。
+//   傾けた3D（Google Earth・Mapbox の傾けた地図）は、遠い所ほど画面で小さく写るので、遠い所は名前が少ない。
+//   → ここでも同じ3つにする:
+//   ・順位: 建物ごとに決まったくじの番号（建物の名前〔id〕から作る。大きさは使わない＝2026-12-09 のご裁定）。
+//   ・出し始め: ます目の細かさ（段）。段 L のます目は PDC_BLDNAME_GRID.W0 / 2^L メートル角。建物は「その段で自分のます目の一番」になる最初の段
+//     （pdcBldNameLevels）から出せる。今の寄り方で使う段は pdcBldNameLevelAt（寄るほど細かい段）。
+//   ・3次元図だけ、画面の上（奥）ほど寄り方を割り引く（pdcBldNamePerspective。真上から見ると割り引かない）。
+//   旗 window.__BLD_NAME_GRID = false で従来（25m の基準で一斉に出す・§98）
+const PDC_BLDNAME_GRID = {
+  W0: 8192,         // 段0 のます目の大きさ[m]
+  LMAX: 18,         // 一番細かい段（8192/2^18 ≒ 3cm。ここまで来ればどの建物も自分のます目の一番）
+  PPM_START: 0.5,   // 名前を出し始める寄り方[画面px/m]（国土地理院の地図の 16 段目くらい）
+  S_START: 360,     // 出し始めのます目の大きさ[画面px]（画面に数件）
+  S_MIN: 100,       // 一番寄ったときのます目の大きさ[画面px]（これより細かくしても名前どうしが重なるだけ）
+  S_POW: 0.5,       // ます目が細かくなる速さ（寄り方の何乗で小さくなるか）
+  PERSP: 2,         // 3次元図で画面の一番上（奥）の割り引き（1 + PERSP×傾き で割る）
+};
+function pdcBldNameGridOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_GRID === false); }
+// 建物ごとのくじの番号（0〜1）。文字から作るので、いつ開いても同じ建物は同じ番号
+function pdcHash01(str) {
+  let h = 2166136261 >>> 0; const s = String(str);
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619) >>> 0; }
+  h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+// items: [{ id, xm, ym（建物の名前の付け根・メートル） }] → Map(id → 出し始めの段)。同じ建物の集まりなら1回だけ作ればよい
+function pdcBldNameLevels(items) {
+  const G = PDC_BLDNAME_GRID, out = new Map(), rank = new Map();
+  const L0 = (items || []).filter(it => it && it.id != null && Number.isFinite(it.xm) && Number.isFinite(it.ym));
+  for (const it of L0) rank.set(it.id, pdcHash01(it.id));
+  let rest = L0;
+  for (let L = 0; L <= G.LMAX && rest.length; L++) {
+    const w = G.W0 / Math.pow(2, L), best = new Map();
+    for (const it of rest) { const k = Math.floor(it.xm / w) + ',' + Math.floor(it.ym / w); const b = best.get(k);
+      if (!b || rank.get(it.id) < rank.get(b.id)) best.set(k, it); }
+    for (const it of best.values()) out.set(it.id, L);
+    rest = rest.filter(it => !out.has(it.id));
+  }
+  for (const it of rest) out.set(it.id, G.LMAX + 1);
+  return out;
+}
+// 今の寄り方（画面px/m）で使う段（端数つき）。出し始めより引いていれば -1（名前を出さない）
+//   段の境目で4倍に一気に増えないよう、端数ぶんだけ次の段の建物をくじの順に少しずつ足す（pdcBldNameEligible）
+function pdcBldNameLevelAt(ppm) {
+  const G = PDC_BLDNAME_GRID;
+  if (!(ppm >= G.PPM_START)) return -1;
+  const S = Math.max(G.S_MIN, G.S_START * Math.pow(G.PPM_START / ppm, G.S_POW));
+  const w = S / ppm;
+  return Math.max(0, Math.log2(G.W0 / w));
+}
+// その建物を今出してよいか（出し始めの段＋くじの端数 ≦ 今の段）。寄るほど増えるだけで減らない（一度出た建物は寄っても消えない）
+const _pdcBldNameFrac = new Map();   // くじの端数の控え（建物ごとに1回だけ計算する）
+function pdcBldNameEligible(id, minLevel, levelNow) {
+  if (!(levelNow >= 0) || !Number.isFinite(minLevel) || minLevel > levelNow) return false;
+  let u = _pdcBldNameFrac.get(id);
+  if (u === undefined) { if (_pdcBldNameFrac.size > 200000) _pdcBldNameFrac.clear(); u = pdcHash01(String(id) + '#段'); _pdcBldNameFrac.set(id, u); }
+  return minLevel + u <= levelNow;
+}
+// 3次元図の奥の割り引き（t: 画面の下=0・上=1、tilt: 傾き＝cos(仰角)。真上から見ると 0）
+function pdcBldNamePerspective(t, tilt) {
+  const tt = Math.max(0, Math.min(1.5, Number.isFinite(t) ? t : 0)), k = Math.max(0, Math.min(1, Number.isFinite(tilt) ? tilt : 0));
+  return 1 / (1 + PDC_BLDNAME_GRID.PERSP * k * tt);
+}
 // 【建物の名前の付け根は形の中・2026-12-08 ユーザー報告「意味わからないところがラベル表示されている」】
 //   外枠の真ん中（3次元図・平面図）や点の平均（国土地理院）を付け根にしていたので、コの字・L字の建物や中庭のある建物では
 //   付け根がくぼみ・中庭に落ち、名前が道路や別の建物の上に浮いていた（実測: 大分の臨海部 3,708件のうち57件。出ている名前40件のうち3件）。
@@ -1188,12 +1257,14 @@ function pdcBldNamePick(items, o) {
   const 箱 = (it) => { const w = pdcLabelWidth(it.label, fs);
     return { x0: it.x - w / 2 - pad, x1: it.x + w / 2 + pad, y0: it.y - fs * 0.6 - pad, y1: it.y + fs * 0.6 + pad, w }; };
   const 重なる = (b) => { for (const a of 置いた) if (!(b.x1 < a.x0 || b.x0 > a.x1 || b.y1 < a.y0 || b.y0 > a.y1)) return true; return false; };
+  // 寄ったか: 呼ぶ側が ok（真偽）を渡したらそれ（ます目の段・2026-12-09）、無ければ大きさ（size が基準の幅以上）
+  const 通る = (it) => (typeof it.ok === 'boolean') ? it.ok : (it.size >= 基準);
   const pin = [], 候 = [], 小 = [];
   for (const it of (items || [])) {
     if (!it || !it.label || !Number.isFinite(it.x) || !Number.isFinite(it.y)) continue;
     const p = (o.selectedId != null && it.id === o.selectedId) || (o.hoverId != null && it.id === o.hoverId);
     // 揃える規則では「小さい」は並べる前に分かる（並べる数を減らす・2026-12-07。出す物・並び・理由は同じ）
-    if (p) pin.push(it); else if (o.mode === 1) { if (揃 && !(it.size >= 基準)) 小.push(it); else 候.push(it); }
+    if (p) pin.push(it); else if (o.mode === 1) { if (揃 && !通る(it)) 小.push(it); else 候.push(it); }
   }
   const st = o.stats || null;   // 観測（どの理由で出さなかったか・名前の箱と距離。製品は読まない）
   if (st) { st.箱 = {}; st.距離 = {}; st.固定 = []; st.出 = []; }
@@ -1204,10 +1275,10 @@ function pdcBldNamePick(items, o) {
     for (const it of 小) st.理由[it.id] = '小さい'; }
   for (const it of 候) {
     if (出.length >= max) break;
-    if (揃 && !(it.size >= 基準)) { if (st) { st.小さい++; st.理由[it.id] = '小さい'; } continue; }   // 先に見る（箱は文字の幅を数えるので重い・結果は同じ）
+    if (揃 && !通る(it)) { if (st) { st.小さい++; st.理由[it.id] = '小さい'; } continue; }   // 先に見る（箱は文字の幅を数えるので重い・結果は同じ）
     const b = 箱(it);
     if (st) { st.箱[it.id] = b; st.距離[it.id] = it.距離; }
-    if (!(it.size >= (揃 ? 基準 : b.w))) { if (st) { st.小さい++; st.理由[it.id] = '小さい'; } continue; }   // 建物が基準の幅ほどに写るまで寄っていない
+    if (!(揃 ? 通る(it) : it.size >= b.w)) { if (st) { st.小さい++; st.理由[it.id] = '小さい'; } continue; }   // 建物が基準の幅ほどに写るまで寄っていない
     if (重なる(b)) { if (st) { st.重なり++; st.理由[it.id] = '重なり'; } continue; }             // 先に置いた名前と重なる
     if (o.hidden && o.hidden(it)) { if (st) { st.隠れ++; st.理由[it.id] = '隠れ'; } continue; }   // 手前の建物に隠れている（重い判定なので最後）
     置いた.push(b); 出.push(Object.assign({}, it, { pinned: false })); if (st) st.出.push(it.id);
