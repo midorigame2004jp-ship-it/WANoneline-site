@@ -4542,7 +4542,9 @@ window.App = function App() {
   // ゴム紐を出すか＝マウスを追うか（窓ごとに書かない）
   const 作図のマウスを追うか = () => {
     const 先 = 次のクリックの行き先();
-    return 先 === '輪郭' || 先 === '通り' || 先 === 'トリム' || 先 === '延長';
+    return 先 === '輪郭' || 先 === '通り' || 先 === 'トリム' || 先 === '延長'
+      // 面を選ぶ状態もマウスを追う（カーソルの下の面を光らせる・2026-12-10）。旗 __SKETCH_PROFILE_HOVER=false で従来
+      || (先 === '面を選ぶ' && !(typeof window !== 'undefined' && window.__SKETCH_PROFILE_HOVER === false));
   };
   // マウスの点を丸めずに使うか（トリムは線の上を指すので、グリッドへ丸めると斜めの線から外れる）
   const 作図のマウスは生か = () => { const 先 = 次のクリックの行き先(); return 先 === 'トリム' || 先 === '延長'; };
@@ -4663,12 +4665,18 @@ window.App = function App() {
       ? <polyline data-sketch-extend-preview={_延長の下見.線 + ':' + _延長の下見.端} points={_延長の下見.足す.map(写像).map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
           fill="none" stroke="#16A34A" strokeWidth={4 * u} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={(8 * u) + ',' + (4 * u)} /> : null;
     const _選んだ鍵 = (sketchDone && typeof sketchProfileKey === 'function') ? sketchProfileKey(polyPoints || []) : '';
+    // 【面が見える・2026-12-10】線で分かれた面の塗りが薄すぎて（0.06）分かれたことが見えなかった。少し濃くし（0.11）、
+    //   面を選ぶ状態（Esc の後・押し出しを押して面を待っている間）はカーソルの下の面を濃く光らせる（Fusion と同じ＝クリックで選べる面が分かる）。
+    //   当たりはクリックと同じ sketchProfileAt。旗 window.__SKETCH_PROFILE_HOVER = false で従来（薄いまま・光らない）
+    const _面を光らすか = !(typeof window !== 'undefined' && window.__SKETCH_PROFILE_HOVER === false);
+    const _光る面 = (_面を光らすか && 先 === '面を選ぶ' && 候補 && typeof sketchProfileAt === 'function') ? sketchProfileAt(スケッチの面ら, 候補) : null;
     const _面の絵 = _複数の線か() ? スケッチの面ら.map((f, i) => {
       const e = _展開(f.点, true).map(写像); if (e.length < 3) return null;
-      const 選 = f.鍵 === _選んだ鍵;
-      return <polygon key={'sf' + i} data-sketch-profile={i} data-sketch-profile-selected={選 ? '1' : '0'}
+      const 選 = f.鍵 === _選んだ鍵, 光 = !!_光る面 && f.鍵 === _光る面.鍵;
+      return <polygon key={'sf' + i} data-sketch-profile={i} data-sketch-profile-selected={選 ? '1' : '0'} data-sketch-profile-hover={光 ? '1' : '0'}
         points={e.map(p => 数(p.x) + ',' + 数(p.y)).join(' ')}
-        fill={選 ? 'rgba(37,99,235,0.16)' : 'rgba(37,99,235,0.06)'} stroke={選 ? '#1D4ED8' : 'none'} strokeWidth={選 ? 3 * u : 0} />;
+        fill={選 ? 'rgba(37,99,235,0.16)' : 光 ? 'rgba(37,99,235,0.26)' : (_面を光らすか ? 'rgba(37,99,235,0.11)' : 'rgba(37,99,235,0.06)')}
+        stroke={選 ? '#1D4ED8' : 光 ? '#2563EB' : 'none'} strokeWidth={選 ? 3 * u : 光 ? 2 * u : 0} />;
     }) : null;
     return (<g data-sketch-draft={先 || 'none'} data-sketch-profiles={_複数の線か() ? スケッチの面ら.length : ''}>
       {_面の絵}
