@@ -5637,6 +5637,12 @@ window.App = function App() {
     if (新 === 元) { if (元の棟) _棟を置き換える(元.buildingId, bi, 元の棟); return; }
     _押し引きを建屋へ書き戻す(元, 新);
   };
+  // 観測（製品は読まない）: 面の押し引きの口を検査から呼ぶ（3次元図の矢印・設定窓と同じ _面を押し引きする）
+  if (typeof window !== 'undefined') window.__pushPullForCheck = (solidId, faceId, d) => {
+    const 元 = (solidsRef.current || []).find(x => x.id === solidId); if (!元) return false;
+    const bld = (buildingsRef.current || []).find(b => b.id === 元.buildingId);
+    const bi = Number.isFinite(元.blockIdx) ? 元.blockIdx : 0;
+    _面を押し引きする(元, (bld && bld.blocks && bld.blocks[bi]) || null, faceId, d); return true; };
   // 建屋の面：押し始めた形から距離 d だけ押し引きした形にする（d=0 は押し始めた形そのもの＝キャンセルもこれ）
   const _プレスプルの形を当てる = (s, d) => {
     const _面0 = ((s.元の立体 && s.元の立体.faces) || []).find(f => f.id === s.faceId);
@@ -9040,6 +9046,9 @@ window.App = function App() {
         ['建物の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-cab-solids-gl],[data-cab-solids-canvas]')]],
         ['3次元図の線・文字（SVG）を隠す', () => [...cab.querySelectorAll('svg')]],
         ['ほかの窓をすべて隠す', 他の窓],
+        // 【2026-12-10】円柱（タンク）をなめらかに描いた分の重さを比べる（GPU に送る点が増える）
+        ['円柱を以前の細かさで（1面を4つに分ける）', 旗('__CAB_CYL_GL_SUB', 4)],
+        ['円柱をなめらかにしない（12/9 までの描き方）', 旗('__CAB_CYL_SMOOTH', false)],
         ['建物を GPU でなく従来の描き方で', 旗('__CAB_SOLIDS_WEBGL', false)],
         ['地面を GPU でなく従来の描き方で', 旗('__TERRAIN_WEBGL', false)],
         // 【2026-12-08】最初の「そのまま」だけ、とても長いコマが出て 1fps と出たことがある（利用者の表）。最後にもう一度測って見比べる
@@ -9502,6 +9511,7 @@ window.App = function App() {
       const zs = (sd.faces || []).flatMap(f => (f.vertices || []).map(v => v.z));
       return { id: sd.id, buildingId: sd.buildingId, 面数: (sd.faces || []).length, color: sd.color || null,
                掃引: !!sd._sweep, 経路: sd._sweep && sd._sweep.path && sd._sweep.path.kind || null,
+               円柱の印: sd._circle ? Object.assign({}, sd._circle) : null, 円柱として描く: !!_cabCylInfo(sd),
                並び: sd._patternIdx != null ? sd._patternIdx : null,
                zMin: zs.length ? Math.min.apply(null, zs) : null,
                zMax: zs.length ? Math.max.apply(null, zs) : null };
@@ -13011,11 +13021,24 @@ window.App = function App() {
   // 円柱の印（solid._circle）が今の面と合っているか。押し引き・壁の穴で形が変わっていたら円として描かない（null）。
   //   面の頂点がすべて円の上（壁は下端〜上端の高さ）にあるときだけ { cx, cy, r, zB, zT, 側面の数 } を返す。立体は不変なので控える
   const _cabCylInfoMemo = useRef(new WeakMap()).current;
+  // 【形で決める・2026-12-10 ユーザー報告「取り込まずに自分で円を描いて引き抜いたら円柱もどきになっている」】
+  //   印（_circle）が無い立体（スケッチの〔円〕を引き抜いた＝掃引の作り方）と、上面を押し引きして印の高さが古くなった立体も、
+  //   形が真上に立った円柱なら円柱として描く。判定は solidModel の solidUprightCylinder 1つ（面だけから決める）。
+  //   旗 window.__CAB_CYL_BY_SHAPE = false で従来（印がある物だけ・高さは印の値）
+  const _cabCylByShapeOn = () => !(typeof window !== 'undefined' && window.__CAB_CYL_BY_SHAPE === false);
   const _cabCylInfo = (solid) => {
-    if (!solid || !solid._circle || !solid.faces) return null;
+    if (!solid || !solid.faces) return null;
+    const 形で = _cabCylByShapeOn();
+    if (!solid._circle && !形で) return null;
+    if (!solid._circle && solid.faces.length < 18) return null;   // 箱などは調べずに落とす（毎コマ多くの面から呼ばれる）
     let v = _cabCylInfoMemo.get(solid);
     if (v !== undefined) return v;
     v = null;
+    if (形で && typeof solidUprightCylinder === 'function') {
+      v = solidUprightCylinder(solid, solid._circle || null);
+      _cabCylInfoMemo.set(solid, v);
+      return v;
+    }
     const c = solid._circle, r = c.r;
     if (Number.isFinite(c.cx) && Number.isFinite(c.cy) && r > 0 && Number.isFinite(c.zB) && Number.isFinite(c.zT) && c.zT > c.zB) {
       const tol = Math.max(0.5, r * 0.01), ztol = Math.max(0.02, (c.zT - c.zB) * 0.001);
@@ -13037,6 +13060,12 @@ window.App = function App() {
     _cabCylInfoMemo.set(solid, v);
     return v;
   };
+  // 円柱として扱う立体か（側面を1つにまとめる・上面と下面を楕円で描く の入口が全部これを見る）。
+  //   印がある物は従来どおり（押し引きで形が崩れたら印があっても帯で描く）。印が無い物は形が円柱のときだけ
+  //   毎コマ全部の側面から呼ばれる（建物1万件で約4万回）ので、印があれば即 true、面が少ない立体（箱など）は旗も読まずに false
+  const _cabIsCyl = (sd) => { if (!sd) return false; if (sd._circle) return true;
+    const fs = sd.faces; if (!fs || fs.length < 18) return false;
+    return _cabCylByShapeOn() && !!_cabCylInfo(sd); };
   // 側面の向き（グリッドの x・y の外向きの単位ベクトル）→ 色。明るさは面の明るさと同じ式（_cabFaceBright）を1/256に丸めて控える
   const _cabCylFillAt = (solid, nx, ny) => _cabCylFill(solid, Math.round(_cabFaceBright({ nx, ny, nz: 0 }) * 256) / 256);
   // 楕円の点の数: 弦と円のすき間が約0.3画素以下になる数（図の座標の半径から決める・48〜256。画面の画素は図の座標×倍率≦これ＝多めに取る）
@@ -13092,7 +13121,15 @@ window.App = function App() {
   const _cabCylPz = (C) => C._速 ? ((x, y, zm) => C._P(x, y, zm * C._zm)) : ((x, y, zm) => C.proj(x, y, zm * C._zk));
   // GPU 向け: 円柱の側面1枚を、本当の円の上の細い帯（1面を4つ）に分け、頂点ごとに向きの色を付ける。
   //   形が単純な4角（下2点・上2点）でなければ分けずに、頂点ごとの色だけ付ける（壁の穴で分かれた面など）
-  const _CAB_CYL_GL_SUB = 4;
+  // 【1面を2つに・2026-12-10 ユーザー報告「また重いけどね」（自己診断 21fps・タンク635件）】
+  //   4つに分けていたときは、タンク1つで GPU に送る点が約1,730増えていた（側面の帯・上下のふたの点・ふたの縁の線）。
+  //   利用者と同じ規模（建物約8,400件・うちタンク635件）で点の総数が 135万→245万（+81%）。
+  //   2つ（円の周りを96に分ける）でも、半径300画素のタンクで弦と円のすき間は約0.16画素（見て分からない）。点の総数は約175万に下がる。
+  //   旗 window.__CAB_CYL_GL_SUB = 4 で以前の細かさ（数を直接決める・1〜8）
+  const _CAB_CYL_GL_SUB_既定 = 2;
+  const _cabCylGLSig = () => _cabCylGLSub() + '|' + (_cabCylByShapeOn() ? 1 : 0);
+  const _cabCylGLSub = () => { const v = (typeof window !== 'undefined') ? Number(window.__CAB_CYL_GL_SUB) : NaN;
+    return (Number.isFinite(v) && v >= 1 && v <= 8) ? Math.round(v) : _CAB_CYL_GL_SUB_既定; };
   const _cabCylGLColor = (solid, nx, ny, 透) => { const c = sglParseColor(_cabCylFillAt(solid, nx, ny)) || [107, 122, 141, 1]; return [c[0], c[1], c[2], 透 * c[3]]; };
   const _cabCylGLSide = (solid, info, f, 透) => {
     const V = f.vertices, { cx, cy, r, zB, zT } = info, zt = Math.max(0.02, (zT - zB) * 0.001);
@@ -13100,7 +13137,7 @@ window.App = function App() {
     if (V.length === 4 && 下.length === 2 && 上.length === 2) {
       let a0 = Math.atan2(下[0].y - cy, 下[0].x - cx), a1 = Math.atan2(下[1].y - cy, 下[1].x - cx);
       let d = a1 - a0; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-      const K = _CAB_CYL_GL_SUB, pts = new Array(2 * K + 2), cols = new Array(2 * K + 2);
+      const K = _cabCylGLSub(), pts = new Array(2 * K + 2), cols = new Array(2 * K + 2);
       for (let j = 0; j <= K; j++) { const t = a0 + d * j / K, ct = Math.cos(t), st = Math.sin(t);
         const c = _cabCylGLColor(solid, ct, st, 透);
         pts[j] = { x: cx + r * ct, y: cy + r * st, z: zB }; cols[j] = c;
@@ -13146,7 +13183,7 @@ window.App = function App() {
   };
   // GPU 向け: 上面・下面を本当の円（側面と同じ細かさ）の点で。扇形に三角形を作る
   const _cabCylGLCap = (info, z) => {
-    const { cx, cy, r } = info, N = Math.max(48, info.側面の数 * _CAB_CYL_GL_SUB), pts = new Array(N), tris = [];
+    const { cx, cy, r } = info, N = Math.max(48, info.側面の数 * _cabCylGLSub()), pts = new Array(N), tris = [];
     for (let k = 0; k < N; k++) { const t = k / N * Math.PI * 2; pts[k] = { x: cx + r * Math.cos(t), y: cy + r * Math.sin(t), z }; }
     for (let k = 1; k < N - 1; k++) tris.push(0, k, k + 1);
     return { pts, tris };
@@ -13164,7 +13201,7 @@ window.App = function App() {
     // 円柱の側面を立体ごとに先に集める（allFaces の順＝奥→手前）
     const 側ら = new Map();
     if (_cylOne) for (const it of allFaces) {
-      if (!it.solid._circle || it.face.type === 'top' || it.face.type === 'bottom') continue;
+      if (!_cabIsCyl(it.solid) || it.face.type === 'top' || it.face.type === 'bottom') continue;
       const k = it.solid.id; if (!側ら.has(k)) 側ら.set(k, []); 側ら.get(k).push(it);
     }
     for (const it of allFaces) {
@@ -13178,7 +13215,7 @@ window.App = function App() {
         if (_ss && area2 * _ss.sign <= 0) { 決.set(it, { 飛ばす: true }); continue; }
       }
       // 円柱の側面は1枚目にまとめる（側面の中で一番手前の面の回り方を手前向きにする）
-      if (_cylOne && solid._circle && face.type !== 'top' && face.type !== 'bottom') {
+      if (_cylOne && _cabIsCyl(solid) && face.type !== 'top' && face.type !== 'bottom') {
         if (_帯済.has(solid.id)) { 決.set(it, { 飛ばす: true }); continue; }
         _帯済.add(solid.id);
         const _全側 = 側ら.get(solid.id) || [];
@@ -13247,7 +13284,7 @@ window.App = function App() {
   const _cabPlanVaries = (it, 束ねる, 裏落とし, GPU深) => { const sd = it.solid;
     if (sd._csg) return true;
     if (!GPU深 && !sd._preview && _空の殻を裏落とし(sd)) return true;   // 不透明な殻の裏向きの面は向きで描く・描かないが変わる（GPU で奥行きを使うときは除く）
-    if (束ねる && sd._circle && it.face.type !== 'top' && it.face.type !== 'bottom') return true;
+    if (束ねる && it.face.type !== 'top' && it.face.type !== 'bottom' && _cabIsCyl(sd)) return true;
     if (裏落とし && !sd._preview && _cabSmooth(sd)) return true;
     return false; };
   // 返すのは _cabSolidsPlan と同じ「get(面) → 決め」（向きで変わらない面は呼ばれたときに作る）と、向きで変わるかの判定
@@ -15404,6 +15441,27 @@ window.App = function App() {
   // 追加平面図・スクロールの補間）を2箇所に書くと、片方だけ「瞬間移動する」「一部の窓が
   // 取り残される」といった劣化が起きる（2026-08 に実際に発生）。
   // pos: {x, y, z} すべてグリッドpx。opts で倍率や高さ範囲を上書きできる。
+  // 対象の箱を3次元図の窓に収める倍率と真ん中（倍率1での画面の中心からのずれ・図の座標）。
+  //   box: { bxMin, bxMax, byMin, byMax, bzMin, bzMax }（すべてグリッドpx・高さもグリッドpx）
+  //   窓に見えている図の広さは _cabViewMap（meet＝縦横同じ倍率・余った側は余白＝図の外も見えている）から
+  const _cabFitZoomForBox = (box, margin) => {
+    if (!box || ![box.bxMin, box.bxMax, box.byMin, box.byMax].every(Number.isFinite)) return null;
+    const az = camAzRef.current, el = camElRef.current;
+    const z0 = Number.isFinite(box.bzMin) ? box.bzMin : 0, z1 = Number.isFinite(box.bzMax) ? box.bzMax : z0;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const x of [box.bxMin, box.bxMax]) for (const y of [box.byMin, box.byMax]) for (const z of [z0, z1]) {
+      const q = project3D(x, y, z * _mpp, az, el, 1, 0, 0);
+      const rx = q.x - CAB_W / 2, ry = q.y - CAB_H / 2;
+      if (rx < x0) x0 = rx; if (rx > x1) x1 = rx; if (ry < y0) y0 = ry; if (ry > y1) y1 = ry;
+    }
+    if (![x0, x1, y0, y1].every(Number.isFinite)) return null;
+    const vm = _cabViewMap();
+    const visW = vm ? CAB_W + 2 * vm.ox / vm.k : CAB_W, visH = vm ? CAB_H + 2 * vm.oy / vm.k : CAB_H;
+    const m = margin || 0.7, w = Math.max(x1 - x0, 1e-6), h = Math.max(y1 - y0, 1e-6);
+    const zoom = Math.max(0.1, Math.min(500, Math.min(visW * m / w, visH * m / h)));
+    if (!Number.isFinite(zoom)) return null;
+    return { zoom, midX: (x0 + x1) / 2, midY: (y0 + y1) / 2, 幅: w, 高さ: h, 見える幅: visW, 見える高さ: visH };
+  };
   const focusWorldPos = useCallback((pos, opts) => {
     if (!pos || !isFinite(pos.x) || !isFinite(pos.y)) return;
     // 既存アニメーションをキャンセル
@@ -15414,11 +15472,26 @@ window.App = function App() {
     const FOCUS_ZOOM = 3.0; // フォーカス時の最低zoom倍率（それ以上なら維持）
 
     // 3次元図: アイコンを中心にズーム維持（最低FOCUS_ZOOM）。配電盤は盤の大きさから算出した値を渡す
-    const targetCamZoom = (opts && isFinite(opts.camZoom) && opts.camZoom > 0)
-      ? opts.camZoom : Math.max(camZoomRef.current, FOCUS_ZOOM);
+    // 【3次元図も窓の大きさと対象の大きさから倍率を決める・2026-12-10 ユーザー報告「3次元図でカメラマーク押したのに
+    //   それなりのサイズに拡大してくれない。表示しているウインドウサイズを検出し対象のものを画面内に収まる程度の拡大状況にしろ」】
+    //   建屋の📷は倍率を 2.5 に決め打ちしていた（平面図・断面図・側面図は窓の大きさと対象の大きさから決めているのに、3次元図だけ）。
+    //   広い範囲を取り込んだ図では 2.5 だと町全体が見えたままで、建屋は豆粒のままだった。
+    //   対象の箱（opts.cabBox・グリッドpx）の8つの角をいまの向きで写し、窓に見えている図の広さ（meet の余白も含む）に
+    //   margin（平面図と同じ 0.7）で収まる倍率と、写した箱の真ん中が窓の真ん中に来る位置にする。
+    //   倍率の範囲はホイールと同じ 0.1〜500。倍率を渡された（配電盤）ときはそれを使う。旗 window.__CAB_FOCUS_FIT = false で従来（2.5）
+    let targetCamZoom = (opts && isFinite(opts.camZoom) && opts.camZoom > 0) ? opts.camZoom : null;
+    let _cabFitMid = null;
+    if (targetCamZoom == null && opts && opts.cabBox && !(typeof window !== 'undefined' && window.__CAB_FOCUS_FIT === false)) {
+      const f = _cabFitZoomForBox(opts.cabBox, (opts.fill && opts.fill.margin) || 0.7);
+      if (f) { targetCamZoom = f.zoom; _cabFitMid = f; }
+    }
+    if (targetCamZoom == null) targetCamZoom = (opts && isFinite(opts.camZoomDefault) && opts.camZoomDefault > 0)
+      ? opts.camZoomDefault : Math.max(camZoomRef.current, FOCUS_ZOOM);
     const p3 = project3D(pos.x, pos.y, (pos.z||0) * _mpp, camAzRef.current, camElRef.current, targetCamZoom, 0, 0);
-    const targetCamPanX = CAB_W / 2 - p3.x, targetCamPanY = CAB_H / 2 - p3.y;
+    const targetCamPanX = _cabFitMid ? -_cabFitMid.midX * targetCamZoom : CAB_W / 2 - p3.x;
+    const targetCamPanY = _cabFitMid ? -_cabFitMid.midY * targetCamZoom : CAB_H / 2 - p3.y;
     if (!isFinite(targetCamPanX) || !isFinite(targetCamPanY)) return;
+    if (typeof window !== 'undefined') window.__cabFocusLast = { zoom: targetCamZoom, panX: targetCamPanX, panY: targetCamPanY, 合わせた: !!_cabFitMid, box: (opts && opts.cabBox) || null };   // 観測（製品は読まない）
 
     // スクロールコンテナ
     const planSc = planRef.current?.parentElement?.parentElement;
@@ -15898,7 +15971,11 @@ window.App = function App() {
     } : null;
 
     focusWorldPos({ x: bcx, y: bcy, z: bczPx }, {
-      camZoom: (isFinite(camZoomOverride) && camZoomOverride > 0) ? camZoomOverride : CAB_FOCUS_ZOOM,
+      // 倍率を渡されたとき（配電盤）だけ決め打ち。建屋などは対象の箱を窓に収める倍率（focusWorldPos の _cabFitZoomForBox）。
+      //   箱が無い・旗 __CAB_FOCUS_FIT=false のときは従来の 2.5
+      camZoom: (isFinite(camZoomOverride) && camZoomOverride > 0) ? camZoomOverride : undefined,
+      camZoomDefault: CAB_FOCUS_ZOOM,
+      cabBox: bounds || null,
       fill,
       // 高さ範囲を持つ対象（建屋・配電盤）は、断面がその範囲を切っている追加平面図だけを動かす
       zSpan: bounds ? { zMin: bounds.bzMin, zMax: bounds.bzMax } : null,
@@ -16020,6 +16097,8 @@ window.App = function App() {
     focusGridPos(cx, cy, cz, bounds, undefined, { buildingId: bid });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flatBlocks, focusGridPos, sections, _図の形, ブロックの箱]);
+  // 観測（製品は読まない）: 建屋の📷と同じ寄り方を検査から呼ぶ
+  if (typeof window !== 'undefined') window.__focusBldForCheck = (bid) => focusBld(bid);
 
   // 建屋選択バッジ（📷 / ×）をHTMLオーバーレイで描画
   // cssX/cssY: SVGと同じCSS px座標（zoom前）
@@ -20021,7 +20100,7 @@ window.App = function App() {
           if (d.円柱) { for (const t of d.円柱) for (const q of t.面ら) o.push(q.piece); continue; } o.push(it.piece); }
         window.__CAB_PLAN_FAST = 前; return o; };
       const a = 作る(true), b = 作る(false); let 違い = 0; for (let k = 0; k < Math.max(a.length, b.length); k++) if (a[k] !== b[k]) 違い++;
-      return { 速い: a.length, 従来: b.length, 違い, 円柱: (solids || []).filter(sd => sd._circle).length + ((csgSolids || []).length) }; };
+      return { 速い: a.length, 従来: b.length, 違い, 円柱: (solids || []).filter(sd => _cabIsCyl(sd)).length + ((csgSolids || []).length) }; };
     window.__cabSelForCheck = () => ({ 建物: selectedBld || null, 矢印: cab3dArrow ? { solidId: cab3dArrow.solidId || null, faceId: cab3dArrow.faceId || null } : null }); }
   // 描く物の列（面ごとの形・色）は「向き（az・el）と立体」が同じ間は使い回す。
   //   移動（パン）と拡大縮小は平行投影なので形も前後関係も変わらず、画面上で平行移動・拡大するだけ
@@ -20380,7 +20459,7 @@ window.App = function App() {
             cx: mx - hw, cy: -(my - hh), cz: mz * _zk, Nx, Ny, Nz });
           continue;
         }
-        if (_cylOne && solid._circle && f.type !== 'top' && f.type !== 'bottom') {
+        if (_cylOne && f.type !== 'top' && f.type !== 'bottom' && _cabIsCyl(solid)) {
           // 円柱の側面は段の色（_cabSolidsPlan と同じ）。不透明度 0.95・線なし（canvas と同じ）
           const c = sglParseColor(_cabCylBand(solid, f.normal).fill) || [107, 122, 141, 1];
           fill = [c[0], c[1], c[2], 0.95 * c[3]];
@@ -20431,7 +20510,7 @@ window.App = function App() {
     const _zk = _bldZPx(1);
     let D = solidsGLDataRef.current;
     const _見の印 = _cabLookSig();   // 関数でなく「光っている CSG の立体」で比べる（_cabLookSig の説明を見よ）
-    const _同じ形 = D && D.lookSig === _見の印 && D.zk === _zk && D.滑 === _cabCylSmoothOn() && D.立体ら.every((a, k) => a === 立体ら[k]);
+    const _同じ形 = D && D.lookSig === _見の印 && D.zk === _zk && D.滑 === _cabCylSmoothOn() && D.円印 === _cabCylGLSig() && D.立体ら.every((a, k) => a === 立体ら[k]);
     if (!_同じ形) {
       // 形を置く（立体が変わったときだけ）。面の並び（立体の順・面の順）は _cabFaceList と同じ
       // 【建物の分は作り直さない・2026-12-08 ユーザー報告「面を作った後の引き抜きがすこぶる重い」】
@@ -20444,6 +20523,7 @@ window.App = function App() {
       const _基を使い回す = !(typeof window !== 'undefined' && window.__CAB_GL_BASE_REUSE === false);
       const _cylOne = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
       const _cylSmooth = _cabCylSmoothOn();
+      const _cylSig = _cabCylGLSig();   // 円柱の描き方の印（なめらか・分け方・形で決めるか）
       const _面を足す = (全, 列, pieces, 番0, 列0) => _sglAddFaces(全, 列, pieces, 番0, 列0, _zk, _cylOne, _cylSmooth);
       // 立体ごとに作った物（面の列の項目・頂点の組み立て）を控えて使い回す。立体は不変更新なので、同じ立体（参照）なら中身も同じ。
       //   見た目の印・高さの倍率・円柱の旗が変わったときだけ、その立体を作り直す（全部作り直していたときと同じ条件）
@@ -20456,11 +20536,11 @@ window.App = function App() {
         for (const solid of 全) {
           if (!solid || !solid.faces) continue;
           let c = 控え.get(solid);
-          if (c && c.lookSig === _見の印 && c.zk === _zk && c.cyl === _cylOne && c.滑 === _cylSmooth) _使い回した立体++;
+          if (c && c.lookSig === _見の印 && c.zk === _zk && c.cyl === _cylOne && c.滑 === _cylSmooth && c.円印 === _cylSig) _使い回した立体++;
           else {
             const 列s = [], ps = [];
             _面を足す([solid], 列s, ps, 0, 0);
-            c = { lookSig: _見の印, zk: _zk, cyl: _cylOne, 滑: _cylSmooth, 列: 列s, B: ps.length ? solidsGLBuild(ps) : null };
+            c = { lookSig: _見の印, zk: _zk, cyl: _cylOne, 滑: _cylSmooth, 円印: _cylSig, 列: 列s, B: ps.length ? solidsGLBuild(ps) : null };
             控え.set(solid, c);
             _作った面 += ps.length;
           }
@@ -20485,7 +20565,7 @@ window.App = function App() {
       const 版 = ((D && D.版) || 0) + 1;
       // 円柱（輪郭の線を毎コマ引く相手）。数は少ない（タンク・サイロ）ので、向きが変わるたびに2本ずつ引く仕事は円柱の数に比例
       const _円柱ら = _cylSmooth && _cylOne ? 全.filter(sd => sd && !sd._preview && _cabCylInfo(sd)) : [];
-      D = { 立体ら, lookSig: _見の印, zk: _zk, 滑: _cylSmooth, 円柱ら: _円柱ら, 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
+      D = { 立体ら, lookSig: _見の印, zk: _zk, 滑: _cylSmooth, 円印: _cylSig, 円柱ら: _円柱ら, 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
       solidsGLDataRef.current = D;
     }
     // GPU に置いた形が今の版でなければ送る（形が変わったとき・GPU がリセットから戻って作り直したとき）
@@ -20798,7 +20878,7 @@ window.App = function App() {
           continue;
         }
         const 見 = _cabFaceLook(it.solid, d.面, false);
-        const _蓋輪 = it.solid._circle ? _cabCylCapScreen(it.solid, it.face, _cabCylPz(_cabFaceProjCtx())) : null;   // 円柱の上面・下面は本当の楕円で
+        const _蓋輪 = _cabIsCyl(it.solid) ? _cabCylCapScreen(it.solid, it.face, _cabCylPz(_cabFaceProjCtx())) : null;   // 円柱の上面・下面は本当の楕円で
         描.push({ P: _蓋輪 || it.projected, fill: 見.fill, alpha: 見.fillOpacity,
           stroke: (見.stroke && 見.stroke !== 'none' && 見.strokeWidth > 0) ? 見.stroke : null, lw: 見.strokeWidth,
           継ぎ目: 見.shapeRendering === 'crispEdges',
@@ -26729,7 +26809,7 @@ window.App = function App() {
                     style={{ pointerEvents: _面が入力を受けるか(solid) }} />));
                 }
                 // 円柱の上面・下面は本当の円の楕円で（面の48角形の代わり・2026-12-10）
-                const _蓋輪 = solid._circle ? _cabCylCapScreen(solid, face, _cabCylPz(_cabFaceProjCtx())) : null;
+                const _蓋輪 = _cabIsCyl(solid) ? _cabCylCapScreen(solid, face, _cabCylPz(_cabFaceProjCtx())) : null;
                 const pts = (_蓋輪 || projected).map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
                 const n = face.normal || { nx: 0, ny: 0, nz: 1 };
                 // 【2026-09-26】CSGボディは三角形の集まりなので、面ごとに線を引くと

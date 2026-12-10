@@ -373,7 +373,21 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
             a[i * 2] = gsiLngToTileX(g.lng, 0); a[i * 2 + 1] = gsiLatToTileY(g.lat, 0); }
           if (ok2) 穴xy.push(a);
         }
-        if (ok) 出.push({ xy, x0, y0, x1, y1, color: b.color || '#94a3b8', id: b.id, label: b.label || '', ...(穴xy.length ? { 穴xy } : {}) });
+        // 【円は円で描く・2026-12-10 ユーザー回答「円で描く」】円のブロック（記録に shape の円・点列がその円のまま）は、
+        //   点列（48角形）でなく本当の円で塗って枠を引く（平面図と同じ判定 _bldCircleOf・旗 window.__BLD_CIRCLE_AS_ARC = false で従来）。
+        //   地図の座標（メルカトル）は狭い範囲では形を保つので、円は円のまま。中心と、中心から半径ぶん離れた点の距離を半径にする。
+        //   当てたかの判定・名前の付け根は今までどおり点列
+        let 円 = null;
+        const _c = (!穴xy.length && typeof _bldCircleOf === 'function') ? _bldCircleOf(blk) : null;
+        if (ok && _c) {
+          const g0 = gridToGeo(_c.cx, _c.cy), g1 = gridToGeo(_c.cx + _c.r, _c.cy);
+          if (g0 && g1 && Number.isFinite(g0.lat) && Number.isFinite(g1.lat)) {
+            const X = gsiLngToTileX(g0.lng, 0), Y = gsiLatToTileY(g0.lat, 0);
+            const R = Math.hypot(gsiLngToTileX(g1.lng, 0) - X, gsiLatToTileY(g1.lat, 0) - Y);
+            if (R > 0) 円 = { X, Y, R };
+          }
+        }
+        if (ok) 出.push({ xy, x0, y0, x1, y1, color: b.color || '#94a3b8', id: b.id, label: b.label || '', ...(穴xy.length ? { 穴xy } : {}), ...(円 ? { 円 } : {}) });
       }
     }
     return 出;
@@ -418,12 +432,13 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
     // 回した画面へ（CSS の rotate と同じ向き。画面へ と同じ式を配列向けに）
     ctx.translate(半W, 半H); if (回転) ctx.rotate(_角); ctx.translate(-半W, -半H);
     ctx.lineWidth = 1; ctx.lineJoin = 'round';
-    let 描いた = 0;
+    let 描いた = 0, 円で描いた = 0;
     for (const f of 建物の形) {
       if (f.x1 * k < 左 || f.x0 * k > 右 || f.y1 * k < 上 || f.y0 * k > 下) continue;
       ctx.beginPath();
       const xy = f.xy;
-      for (let i = 0; i < xy.length; i += 2) {
+      if (f.円) { ctx.arc(f.円.X * k - cx * GSI_TILE_SIZE + 半W, f.円.Y * k - cy * GSI_TILE_SIZE + 半H, f.円.R * k, 0, Math.PI * 2); 円で描いた++; }
+      else for (let i = 0; i < xy.length; i += 2) {
         const px = xy[i] * k - cx * GSI_TILE_SIZE + 半W, py = xy[i + 1] * k - cy * GSI_TILE_SIZE + 半H;
         if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
@@ -443,7 +458,7 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
       描いた++;
     }
     ctx.globalAlpha = 1; ctx.lineWidth = 1;
-    if (typeof window !== 'undefined') window.__gsiBldDrawn = 描いた;
+    if (typeof window !== 'undefined') { window.__gsiBldDrawn = 描いた; window.__gsiBldCircles = 円で描いた; }
   }, [size.w, size.h, 建物表示, 建物の形, z, cx, cy, 回転, selectedBldId, ホバー建物, _毎回]);
 
   // 【地図の建物の名前・2026-12-03 ユーザー要望「カーソルあてたときに建物名も出して。3次元図と同じ仕様」】

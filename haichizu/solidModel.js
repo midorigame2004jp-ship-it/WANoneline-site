@@ -4105,6 +4105,44 @@ function _circleFitRaw(points) {
   for (const q of points) err = Math.max(err, Math.abs(Math.hypot(q.x - cx, q.y - cy) - r) / r);
   return { cx, cy, r, err };
 }
+// ══ 立体が「真上に立った円柱」か（面だけから決める）・2026-12-10 ユーザー報告「取り込まずに自分で円を描いて引き抜いたら円柱もどきになっている」══
+//   3次元図のなめらかな円柱は、立体に付いた円柱の印（_circle）がある物だけだった。印を付けるのは「平面図の〔円〕で作った棟」と
+//   「円に補正した取り込みのタンク」の作り方（blockToSolid）だけで、スケッチの〔円〕を引き抜いた立体（掃引の作り方）には付かない。
+//   上面を押し引きした円柱も、印の高さが古いまま残り「面と合わない」で円柱として描かれなかった。
+//   → 作り方（印）でなく**形**で決める。上面1・下面1（水平・穴なし）、残りは側面で、上面の点が16以上、すべての点が1つの円の上
+//     （外れ 半径の1%・最低0.5グリッド）、高さは下面〜上面。中心と半径は印があればそれ、無ければ上面の点に円を当てはめる。高さは面から読む。
+//   返す: { cx, cy, r, zB, zT, 側面の数 } か null（形が円柱でない＝円錐・斜めの屋根・穴あき・横倒しの円柱など）
+function solidUprightCylinder(solid, hint) {
+  if (!solid || !Array.isArray(solid.faces) || solid.faces.length < 18) return null;
+  let 上 = null, 下 = null, 側 = 0;
+  for (const f of solid.faces) {
+    if (!f || !f.vertices || f.vertices.length < 3) continue;
+    if (f.type === 'top') { if (上) return null; 上 = f; }
+    else if (f.type === 'bottom') { if (下) return null; 下 = f; }
+    else 側++;
+  }
+  if (!上 || !下 || 上.vertices.length < 16 || 側 < 8) return null;
+  if ((上.holes && 上.holes.length) || (下.holes && 下.holes.length)) return null;
+  const zT = 上.vertices[0].z || 0, zB = 下.vertices[0].z || 0;
+  if (!(zT > zB) || !Number.isFinite(zT) || !Number.isFinite(zB)) return null;
+  const ztol = Math.max(0.02, (zT - zB) * 0.001);
+  let c = null;
+  if (hint && Number.isFinite(hint.cx) && Number.isFinite(hint.cy) && hint.r > 0) c = { cx: hint.cx, cy: hint.cy, r: hint.r };
+  else { const f = _circleFitRaw(上.vertices); if (f && f.err <= 0.01) c = { cx: f.cx, cy: f.cy, r: f.r }; }
+  if (!c) return null;
+  const tol = Math.max(0.5, c.r * 0.01);
+  for (const f of solid.faces) {
+    if (!f || !f.vertices || f.vertices.length < 3) continue;
+    const 蓋z = f === 上 ? zT : (f === 下 ? zB : null);
+    for (const p of f.vertices) {
+      if (Math.abs(Math.hypot(p.x - c.cx, p.y - c.cy) - c.r) > tol) return null;
+      const z = p.z || 0;
+      if (z < zB - ztol || z > zT + ztol) return null;
+      if (蓋z != null && Math.abs(z - 蓋z) > ztol) return null;
+    }
+  }
+  return { cx: c.cx, cy: c.cy, r: c.r, zB, zT, 側面の数: 側 };
+}
 function circleFitOutline(points) {
   const f = _circleFitRaw(points);
   return (f && f.err <= 0.25) ? { cx: f.cx, cy: f.cy, r: f.r } : null;
