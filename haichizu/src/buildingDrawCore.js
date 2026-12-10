@@ -130,6 +130,15 @@ const BC_WORDS = {
 //   【将来】本当は**辺ごとの二面角**で決めるのが正しい（円筒の上縁は本物の稜線なので、
 //     立体ひとまとめでは表せない）。そのときもここを書き換えれば全部が追随する。
 //   【陽性対照】window.__SMOOTH_SURFACE = false で従来（CSGだけ）に戻る
+// ══ 頂点の文字（a, b, c, …）・2026-12-10 ユーザー報告（画像: 円の周りに a〜z の後ろ「{ | } ~」と豆腐の文字）══
+//   文字コードに番号を足すだけだったので、27個目から記号・読めない文字になっていた。z の次は aa, ab, …（表計算の列と同じ数え方）。
+//   upper=true なら大文字（A, B, …, Z, AA, …）。頂点の文字を作る所は全部これを呼ぶ（App の平面図・3次元図、CesiumMap）
+function bcVertexLabel(i, upper) {
+  let n = Math.max(0, Math.floor(i)) + 1, s = '';
+  const base = upper ? 65 : 97;
+  while (n > 0) { const r = (n - 1) % 26; s = String.fromCharCode(base + r) + s; n = Math.floor((n - 1) / 26); }
+  return s;
+}
 function bcIsSmoothSolid(solid) {
   if (!solid) return false;
   if (typeof window !== 'undefined' && window.__SMOOTH_SURFACE === false) return !!solid._csg;

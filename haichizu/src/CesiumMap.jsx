@@ -2214,14 +2214,14 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
               const topGroup = groups.find(g => g.z === zTop);
               if (topGroup) {
                 topGroup.pts.forEach(pt => {
-                  pt._label = String.fromCharCode(97 + lowerIdx++); // a, b, c...
+                  pt._label = bcVertexLabel(lowerIdx++); // a, b, c...
                   pt._isBottom = false;
                 });
               }
               // 中間グループ（あれば）
               groups.filter(g => g.z !== zTop && g.z !== zBot).forEach(grp => {
                 grp.pts.forEach(pt => {
-                  pt._label = String.fromCharCode(97 + lowerIdx++); // 小文字続き
+                  pt._label = bcVertexLabel(lowerIdx++); // 小文字続き
                   pt._isBottom = false;
                 });
               });
@@ -2229,7 +2229,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
               const botGroup = groups.find(g => g.z === zBot);
               if (botGroup) {
                 botGroup.pts.forEach(pt => {
-                  pt._label = String.fromCharCode(65 + upperIdx++); // A, B, C...
+                  pt._label = bcVertexLabel(upperIdx++, true); // A, B, C...
                   pt._isBottom = true;
                 });
               }

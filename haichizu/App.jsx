@@ -1417,9 +1417,35 @@ function _ringRunsToCtx(ctx, ring, skip) {
 //   描くときは点列でなくこの円で描く（平面図の塗り・枠線）。円で描いてよいのは、点列がその円のまま（押し引き・頂点の編集で変わっていない）ときだけ
 //   ＝点列の全部の点が円の上（半径の 1% 以内）にあるとき。変わっていたら点列で描く（形を偽らない）。
 //   旗 window.__BLD_CIRCLE_AS_ARC = false で従来（48角形）
-function _bldCircleOf(blk) {
+// 【形で決める・2026-12-10 ユーザー報告（画像: スケッチの円を引き抜いた建物の平面図に頂点の文字が48個）「線の集合で書いてるからこうなるんだろ」】
+//   記録に円（shape）を持つのは平面図の〔円〕と円に補正したタンクだけで、スケッチの〔円〕を引き抜いた棟には無い（点列は48角形）。
+//   記録に円が無くても、描く点列が1つの円の上（点が16以上・外れ 半径の1%）なら円とする（3次元図の solidUprightCylinder と同じ考え）。
+//   描く点列を渡せる呼び手（平面図の絵＝立体から作った外形）はそれを、無ければ記録の点列を見る。点列ごとに控える。
+//   旗 window.__BLD_CIRCLE_BY_SHAPE = false で従来（記録に円があるものだけ）
+const _bldCircleFitMemo = new WeakMap();
+function _bldCircleFit(P) {
+  if (!Array.isArray(P) || P.length < 16 || typeof _circleFitRaw !== 'function') return null;
+  let v = _bldCircleFitMemo.get(P);
+  if (v !== undefined) return v;
+  v = null;
+  const f = _circleFitRaw(P.filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y)));
+  if (f && f.r > 0) {
+    const tol = Math.max(0.5, f.r * 0.01);
+    if (P.every(p => p && Math.abs(Math.hypot(p.x - f.cx, p.y - f.cy) - f.r) <= tol)) v = { cx: f.cx, cy: f.cy, r: f.r };
+  }
+  _bldCircleFitMemo.set(P, v);
+  return v;
+}
+function _bldCircleOf(blk, 描く点) {
   if (typeof window !== 'undefined' && window.__BLD_CIRCLE_AS_ARC === false) return null;
   const sh = blk && blk.shape;
+  if (!sh && blk && !(typeof window !== 'undefined' && window.__BLD_CIRCLE_BY_SHAPE === false)) {
+    const P = 描く点 || blk.points;
+    if (!Array.isArray(P) || P.length < 16) return null;   // 点の少ない形（ほとんどの建物）は調べずに落とす（平面図を描くたびに全部の建物から呼ばれる）
+    const H = (typeof blockHolesOf === 'function') ? blockHolesOf(blk) : null;
+    if (H && H.length) return null;   // 中庭のある形は円で描かない（穴を抜けない）
+    return _bldCircleFit(P);
+  }
   if (!sh || sh.type !== 'circle' || !(sh.r > 0) || !Number.isFinite(sh.cx) || !Number.isFinite(sh.cy)) return null;
   const P = blk.points || []; if (P.length < 3) return null;
   const tol = Math.max(0.5, sh.r * 0.01);
@@ -9047,8 +9073,10 @@ window.App = function App() {
         ['3次元図の線・文字（SVG）を隠す', () => [...cab.querySelectorAll('svg')]],
         ['ほかの窓をすべて隠す', 他の窓],
         // 【2026-12-10】円柱（タンク）をなめらかに描いた分の重さを比べる（GPU に送る点が増える）
-        ['円柱を以前の細かさで（1面を4つに分ける）', 旗('__CAB_CYL_GL_SUB', 4)],
-        ['円柱をなめらかにしない（12/9 までの描き方）', 旗('__CAB_CYL_SMOOTH', false)],
+        // 3つ目の true＝旗を切り替えると建物の GPU 向けの形を作り直すので、測る前に1回回して作り直しを済ませる
+        //   （2026-12-10 利用者の表で「以前の細かさ」が主スレッド 66ms と出た＝作り直しの時間まで測っていた）
+        ['円柱を以前の細かさで（1面を4つに分ける）', 旗('__CAB_CYL_GL_SUB', 4), true],
+        ['円柱をなめらかにしない（12/9 までの描き方）', 旗('__CAB_CYL_SMOOTH', false), true],
         ['建物を GPU でなく従来の描き方で', 旗('__CAB_SOLIDS_WEBGL', false)],
         ['地面を GPU でなく従来の描き方で', 旗('__TERRAIN_WEBGL', false)],
         // 【2026-12-08】最初の「そのまま」だけ、とても長いコマが出て 1fps と出たことがある（利用者の表）。最後にもう一度測って見比べる
@@ -9063,13 +9091,14 @@ window.App = function App() {
           札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）\n準備（測らずに1回回す）';
           await 回す(); await 待つ(500);
         }
-        for (const [名, 選ぶ] of 案) {
+        for (const [名, 選ぶ, 空回し] of 案) {
           札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
           const 選 = 選ぶ();
           const 旗戻し = 選.filter(x => x && x.__旗戻し).map(x => x.__旗戻し);
           const 戻す0 = 隠す(選.filter(x => x && !x.__旗戻し));
           const 戻す = () => { 戻す0(); for (const f of 旗戻し) f(); };
           await 待つ(400);
+          if (空回し && !(window.__PERF_PROBE_WARMUP === false)) { await 回す(); await 待つ(300); }
           // 【主スレッドの内訳・2026-11-30】ブラウザの「長いコマ」の記録（long-animation-frame・Chrome 123 以降）を行ごとに集める。
           //   1コマの間隔のうち、主スレッドが使った時間（スクリプト・配置と塗り）と、その残り（GPU・合成の待ち）に分ける
           const 長 = [];
@@ -14888,7 +14917,7 @@ window.App = function App() {
         const 外向 = _面2(k.points || []) >= 0;
         for (const h of H) 穴ら.push((_面2(h) >= 0) === 外向 ? [...h].reverse() : h); });
       // 円のブロックは円で描く（輪と同じ並び＝点が3つ以上のブロックだけ）。ブロックが1つだけのときに限る（共有辺を抜く必要が無い）
-      const 円ら = (b.blocks || []).filter(k => (k.points || []).filter(p => p && p.x != null && p.y != null).length >= 3).map(k => _bldCircleOf(k));
+      const 円ら = (b.blocks || []).filter(k => (k.points || []).filter(p => p && p.x != null && p.y != null).length >= 3).map(k => _bldCircleOf(k, 輪.length === 1 ? 輪[0] : null));
       const 円 = (輪.length === 1 && 円ら.length === 1) ? 円ら[0] : null;
       ctx.globalAlpha = 0.18; ctx.fillStyle = 色;
       ctx.beginPath();
@@ -14922,10 +14951,10 @@ window.App = function App() {
         if (bldEditMode) { const k0 = b.blocks[0] || {}; ctx.globalAlpha = 1; ctx.fillStyle = '#94A3B8'; ctx.font = '7px ' + 字体;
           ctx.fillText(Math.round((k0.zBottom || 0) * 10) / 10 + '~' + Math.round((k0.zTop != null ? k0.zTop : 40) * 10) / 10 + 'm', cx, cy + 14); }
         if (頂点も) { ctx.globalAlpha = 0.7; ctx.fillStyle = '#334155'; ctx.font = '600 7px ' + 字体;
-          (b.blocks || []).forEach(k => { if (k._sharedWall || k.shape) return; const vp = (k.points || []); if (vp.length < 3) return;
+          (b.blocks || []).forEach(k => { if (k._sharedWall || k.shape || _bldCircleOf(k)) return; const vp = (k.points || []); if (vp.length < 3) return;
             const vcx = vp.reduce((s, p) => s + p.x, 0) / vp.length, vcy = vp.reduce((s, p) => s + p.y, 0) / vp.length;
             vp.forEach((pt, vi) => { const dx = pt.x - vcx, dy = pt.y - vcy, d = Math.hypot(dx, dy);
-              ctx.fillText(String.fromCharCode(97 + vi), d > 0.1 ? pt.x + dx / d * 12 : pt.x, (d > 0.1 ? pt.y + dy / d * 12 : pt.y) + 3); }); }); }
+              ctx.fillText(bcVertexLabel(vi), d > 0.1 ? pt.x + dx / d * 12 : pt.x, (d > 0.1 ? pt.y + dy / d * 12 : pt.y) + 3); }); }); }
         ctx.globalAlpha = 1;
       }
     }
@@ -22778,8 +22807,8 @@ window.App = function App() {
         {/* 頂点ラベル (a, b, c, ...) — 箱の外側にオフセット */}
         {blocks.filter(b2 => !b2._sharedWall).map((b2, bi2) => {
           // 【2026-09-24】円柱は近似の多角形なので、48個の頂点ラベルを出すと図が埋まる。
-          // 円の自由度は中心と半径だけなので、頂点の飾りは出さない
-          if (b2.shape) return null;
+          // 円の自由度は中心と半径だけなので、頂点の飾りは出さない（記録に円が無くても形が円なら・2026-12-10）
+          if (b2.shape || _bldCircleOf(b2)) return null;
           // 【頂点ラベルは選んだ建屋だけ・2026-11-23 ユーザー報告「なぜ平面図が多くなるの？」】
           //   全建屋に a,b,c,… を出していたので、建屋が増えると**点の数だけ文字が増える**。
           //   実測: 141件の取り込みで平面図の文字が 805個（うち頂点ラベル 664個）。
@@ -22803,7 +22832,7 @@ window.App = function App() {
             const d = Math.sqrt(dx*dx + dy*dy);
             const ox = d > 0.1 ? pt.x + dx/d*VOFF : pt.x;
             const oy = d > 0.1 ? pt.y + dy/d*VOFF : pt.y;
-            return <text key={`vl${bi2}_${vi}`} x={ox} y={oy+3} textAnchor="middle" fontSize={7} fontWeight={600} fill="#334155" opacity={0.7} pointerEvents="none">{String.fromCharCode(97+vi)}</text>;
+            return <text key={`vl${bi2}_${vi}`} x={ox} y={oy+3} textAnchor="middle" fontSize={7} fontWeight={600} fill="#334155" opacity={0.7} pointerEvents="none">{bcVertexLabel(vi)}</text>;
           });
         })}
         {/* 平面図: 辺ハンドル（中央掴み=辺全体移動、端掴み=部分押し出し）+ 頂点ハンドル */}
@@ -26684,6 +26713,7 @@ window.App = function App() {
                 nonCarve.forEach((b2, bi2) => {
                   const vp = b2.points;
                   if (!vp || vp.length < 3) return;
+                  if (b2.shape || _bldCircleOf(b2)) return;   // 円は頂点の文字を出さない（平面図と同じ・2026-12-10）
                   const vcx = vp.reduce((s,p) => s+p.x, 0) / vp.length;
                   const vcy = vp.reduce((s,p) => s+p.y, 0) / vp.length;
                   const VOFF3 = 8;
@@ -26694,7 +26724,7 @@ window.App = function App() {
                     const oy = d > 0.1 ? pt.y + dy/d*VOFF3 : pt.y;
                     const sp = proj(ox, oy, _bldZPx(b2.zTop));
                     els.push(<text key={`cvl${bid}_${bi2}_${vi}`} x={sp.x} y={sp.y+3}
-                      textAnchor="middle" fontSize={6} fontWeight={600} fill="#1E40AF" opacity={0.8} pointerEvents="none">{String.fromCharCode(97+vi)}</text>);
+                      textAnchor="middle" fontSize={6} fontWeight={600} fill="#1E40AF" opacity={0.8} pointerEvents="none">{bcVertexLabel(vi)}</text>);
                   });
                 });
                 return els;
