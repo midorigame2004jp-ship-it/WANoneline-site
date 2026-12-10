@@ -258,7 +258,8 @@ function solidsGLBuild(pieces) {
   const tris = new Array(pieces.length);
   for (let k = 0; k < pieces.length; k++) {
     const p = pieces[k], n = p.pts.length;
-    const t = sglTriangulate(p.pts);
+    // p.tris … 三角形の番号を呼ぶ側が決めた片（円柱の側面の細い帯・円の上面の扇・2026-12-10）。無ければ耳切り
+    const t = Array.isArray(p.tris) ? p.tris : sglTriangulate(p.pts);
     tris[k] = t;
     nv += n; ni += t.length;
     // 線を引かない辺（p.edges[i] === false＝中庭の切れ目・壁のセルの内側の境目）は数えない
@@ -281,7 +282,9 @@ function solidsGLBuild(pieces) {
     const p = pieces[k], P = p.pts, n = P.length;
     範囲[k * 2] = ii;
     const base = vi;
-    for (let i = 0; i < n; i++) put(P[i], P[i], 0, p.fill);
+    // p.cols … 頂点ごとの色（円柱の側面の向きの濃淡・2026-12-10）。シェーダが三角形の中でなめらかに混ぜる。無ければ p.fill 1色
+    const C = Array.isArray(p.cols) && p.cols.length === n ? p.cols : null;
+    for (let i = 0; i < n; i++) put(P[i], P[i], 0, C ? C[i] : p.fill);
     for (const t of tris[k]) idx[ii++] = base + t;
     塗り終わり[k] = ii;
     if (p.stroke) {
@@ -542,6 +545,50 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ) {
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
   gl.drawElements(gl.TRIANGLES, G.番号, G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
   return G.番号;
+}
+
+// ══ 毎コマ引く少しの線を建物の上に重ねる（円柱の見た目の左右の端＝輪郭・2026-12-10）══
+//   建物（solidsGLDraw / cpgDraw）を描いた直後に呼ぶ。シェーダ・頂点の並びは建物と同じ（線は同じ「細い四角」）。
+//   奥行きは比べるが書かない（手前の建物に隠れる・後から描く物の邪魔をしない）。
+//   lines: [{ a: {x,y,z}, b: {x,y,z}, col: [r,g,b,a(0..1)], w: 太さ（CAB 座標） }]。数は円柱の数×2 なので毎回送ってよい
+function solidsGLDrawLines(G, lines, mat, dpr, sc, occ) {
+  if (!G || !G.gl || !lines || !lines.length) return 0;
+  const gl = G.gl, n = Math.min(lines.length, 16000);
+  if (!G.上線) G.上線 = { pos: gl.createBuffer(), other: gl.createBuffer(), side: gl.createBuffer(), col: gl.createBuffer(), idx: gl.createBuffer() };
+  const L = G.上線;
+  const pos = new Float32Array(n * 12), other = new Float32Array(n * 12), side = new Float32Array(n * 4), col = new Uint8Array(n * 16), idx = new Uint16Array(n * 6);
+  for (let k = 0; k < n; k++) {
+    const e = lines[k], w = e.w > 0 ? e.w : 0.5, c = e.col || [0, 0, 0, 1];
+    const A = e.a, B = e.b, ca = Math.max(0, Math.min(255, Math.round((c[3] == null ? 1 : c[3]) * 255)));
+    const 頂 = [[A, B, w], [A, B, -w], [B, A, w], [B, A, -w]];
+    for (let j = 0; j < 4; j++) { const v = k * 4 + j, [P, Q, s2] = 頂[j];
+      pos[v * 3] = P.x; pos[v * 3 + 1] = P.y; pos[v * 3 + 2] = P.z;
+      other[v * 3] = Q.x; other[v * 3 + 1] = Q.y; other[v * 3 + 2] = Q.z;
+      side[v] = s2; col[v * 4] = c[0]; col[v * 4 + 1] = c[1]; col[v * 4 + 2] = c[2]; col[v * 4 + 3] = ca; }
+    // solidsGLBuild の線と同じ組み方（a1 a2 b1 ／ a1 b1 b2）
+    const a1 = k * 4, a2 = a1 + 1, b1 = a1 + 2, b2 = a1 + 3;
+    idx.set([a1, a2, b1, a1, b1, b2], k * 6);
+  }
+  const 送る = (buf, data, 種) => { gl.bindBuffer(種, buf); gl.bufferData(種, data, gl.DYNAMIC_DRAW); };
+  送る(L.pos, pos, gl.ARRAY_BUFFER); 送る(L.other, other, gl.ARRAY_BUFFER); 送る(L.side, side, gl.ARRAY_BUFFER); 送る(L.col, col, gl.ARRAY_BUFFER);
+  送る(L.idx, idx, gl.ELEMENT_ARRAY_BUFFER);
+  const w = gl.canvas.width, h = gl.canvas.height;
+  gl.useProgram(G.prog);
+  gl.uniformMatrix4fv(G.uMVP, false, (G.隠す && occ && occ.matB) ? occ.matB : mat);
+  gl.uniform2f(G.uHalfView, w / 2, h / 2);
+  gl.uniform1f(G.uPxPerCab, (sc || 1) * (dpr || 1));
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  const 深 = gl.isEnabled(gl.DEPTH_TEST);
+  if (深) { gl.depthMask(false); gl.depthFunc(gl.LEQUAL); }
+  const at = (buf, loc, size, type, norm) => { if (loc < 0) return; gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, type, norm, 0, 0); };
+  at(L.pos, G.aPos, 3, gl.FLOAT, false); at(L.other, G.aOther, 3, gl.FLOAT, false); at(L.side, G.aSide, 1, gl.FLOAT, false); at(L.col, G.aCol, 4, gl.UNSIGNED_BYTE, true);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, L.idx);
+  gl.drawElements(gl.TRIANGLES, n * 6, gl.UNSIGNED_SHORT, 0);
+  if (深) gl.depthMask(true);
+  // 次に建物を描くときの番号の入れ物を戻しておく（solidsGLOrder が並べ直さないコマは bindBuffer しない所がある）
+  if (G.bufIdx) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
+  return n;
 }
 
 // 地面の三角形（山で隠すための奥行きだけ）を送る。pos＝三角形ごとに3頂点の (x, y, 高さ)（地面の WebGL と同じグリッド空間）

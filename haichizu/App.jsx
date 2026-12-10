@@ -12936,6 +12936,159 @@ window.App = function App() {
     return v; };
   const _cabCylBright = (normal) => Math.round(_cabFaceBright(normal) * _CAB_CYL_BANDS) / _CAB_CYL_BANDS;
   const _cabCylBand = (solid, normal) => { const 明 = _cabCylBright(normal); return { 明, fill: _cabCylFill(solid, 明) }; };
+  // ══ 円柱を「円もどき」でなく円柱に見せる・2026-12-10 ユーザー報告「建物エディタは改善したが、三次元図で見ると円もどきになっている」══
+  // 【何が円もどきだったか（直す前の撮影）】側面は48面を明るさ20段に丸めて塗っていたので、縦の帯に分かれて見えた。
+  //   輪郭（見た目の左右の端）と上下の縁の線は無く、上面・下面・側面のふちは48角形のまま。
+  // 【直し方（GPU・SVG・canvas の3つが同じ式を通る）】
+  //   ① 側面の明るさは段に丸めず、面の向き（中心から外向き）で連続に変える。GPU は頂点ごとの色（なめらかに混ざる）、
+  //      SVG・canvas は見た目の左右の端から端への濃淡（線形のぼかし）。式は _cabCylFillAt 1つ（向き→明るさ→色）
+  //   ② 形は本当の円で描く（上面・下面・側面のふちを細かい点の楕円にする）。当たり判定・押し引きは今までどおり48角形の面
+  //   ③ 見た目の左右の端（輪郭）2本の線を、上面の縁と同じ線で引く（建物エディタと同じ）
+  //   旗 window.__CAB_CYL_SMOOTH = false で従来（20段の帯・48角形・輪郭の線なし）＝陽性対照
+  const _cabCylSmoothOn = () => !(typeof window !== 'undefined' && window.__CAB_CYL_SMOOTH === false);
+  // 円柱の印（solid._circle）が今の面と合っているか。押し引き・壁の穴で形が変わっていたら円として描かない（null）。
+  //   面の頂点がすべて円の上（壁は下端〜上端の高さ）にあるときだけ { cx, cy, r, zB, zT, 側面の数 } を返す。立体は不変なので控える
+  const _cabCylInfoMemo = useRef(new WeakMap()).current;
+  const _cabCylInfo = (solid) => {
+    if (!solid || !solid._circle || !solid.faces) return null;
+    let v = _cabCylInfoMemo.get(solid);
+    if (v !== undefined) return v;
+    v = null;
+    const c = solid._circle, r = c.r;
+    if (Number.isFinite(c.cx) && Number.isFinite(c.cy) && r > 0 && Number.isFinite(c.zB) && Number.isFinite(c.zT) && c.zT > c.zB) {
+      const tol = Math.max(0.5, r * 0.01), ztol = Math.max(0.02, (c.zT - c.zB) * 0.001);
+      let ok = true, 側 = 0;
+      for (const f of solid.faces) {
+        if (!f.vertices || f.vertices.length < 3) continue;
+        const 蓋 = f.type === 'top' || f.type === 'bottom';
+        if (!蓋) 側++;
+        for (const p of f.vertices) {
+          if (Math.abs(Math.hypot(p.x - c.cx, p.y - c.cy) - r) > tol) { ok = false; break; }
+          const z = p.z || 0;
+          if (z < c.zB - ztol || z > c.zT + ztol) { ok = false; break; }
+          if (蓋 && Math.abs(z - (f.type === 'top' ? c.zT : c.zB)) > ztol) { ok = false; break; }
+        }
+        if (!ok) break;
+      }
+      if (ok && 側 >= 8) v = { cx: c.cx, cy: c.cy, r, zB: c.zB, zT: c.zT, 側面の数: 側 };
+    }
+    _cabCylInfoMemo.set(solid, v);
+    return v;
+  };
+  // 側面の向き（グリッドの x・y の外向きの単位ベクトル）→ 色。明るさは面の明るさと同じ式（_cabFaceBright）を1/256に丸めて控える
+  const _cabCylFillAt = (solid, nx, ny) => _cabCylFill(solid, Math.round(_cabFaceBright({ nx, ny, nz: 0 }) * 256) / 256);
+  // 楕円の点の数: 弦と円のすき間が約0.3画素以下になる数（図の座標の半径から決める・48〜256。画面の画素は図の座標×倍率≦これ＝多めに取る）
+  const _cabCylN = (info, Pz) => { const o = Pz(info.cx, info.cy, info.zB), pu = Pz(info.cx + info.r, info.cy, info.zB), pv = Pz(info.cx, info.cy + info.r, info.zB);
+    const R = Math.max(Math.hypot(pu.x - o.x, pu.y - o.y), Math.hypot(pv.x - o.x, pv.y - o.y));
+    return Math.max(48, Math.min(256, Math.ceil(Math.PI * Math.sqrt(Math.max(1, R) / 0.6) / 8) * 8)); };
+  const _cabCylRing = (info, z, Pz, N) => { const out = new Array(N);
+    for (let k = 0; k < N; k++) { const t = k / N * Math.PI * 2; out[k] = Pz(info.cx + info.r * Math.cos(t), info.cy + info.r * Math.sin(t), z); } return out; };
+  // 上面・下面を画面の楕円の点で（SVG・canvas が面の点の代わりに使う）。円として描けない立体・旗が切れていれば null
+  const _cabCylCapScreen = (solid, face, Pz) => {
+    if (!_cabCylSmoothOn() || !solid || solid._preview || !face || (face.type !== 'top' && face.type !== 'bottom')) return null;
+    const info = _cabCylInfo(solid); if (!info) return null;
+    return _cabCylRing(info, face.type === 'top' ? info.zT : info.zB, Pz, _cabCylN(info, Pz));
+  };
+  // 円柱を画面に写した形（SVG・canvas が同じこれを呼ぶ）。Pz(x, y, z[m]) → { x, y, depth }（_cabFaceProjCtx と同じ投影）
+  //   返す: { 側: 見える側面の外形の点列 | null（真上から見て側面が見えない）, 輪郭: [[下,上],[下,上]], 濃淡: { x1,y1,x2,y2, 段:[{o,色}] }, 上: 楕円の点列, 下: 楕円の点列 }
+  const _cabCylScreen = (solid, info, Pz) => {
+    const { cx, cy, r, zB, zT } = info;
+    const o = Pz(cx, cy, zB), oT = Pz(cx, cy, zT), pu = Pz(cx + r, cy, zB), pv = Pz(cx, cy + r, zB);
+    const u = { x: pu.x - o.x, y: pu.y - o.y }, v = { x: pv.x - o.x, y: pv.y - o.y }, a = { x: oT.x - o.x, y: oT.y - o.y };
+    const N = _cabCylN(info, Pz);
+    const 上 = _cabCylRing(info, zT, Pz, N), 下 = _cabCylRing(info, zB, Pz, N);
+    const aL = Math.hypot(a.x, a.y);
+    if (!(aL > 0.3)) return { 側: null, 輪郭: [], 濃淡: null, 上, 下 };
+    // 見た目の左右の端（輪郭）: 円の接線が縦（a）と平行になる角度。tan t = (v×a)/(u×a)
+    const cr = (w) => w.x * a.y - w.y * a.x;
+    const t0 = Math.atan2(cr(v), cr(u));
+    // 手前の半分（奥行きが小さい側）へ回る向き
+    const dP = Pz(cx + r * Math.cos(t0 + Math.PI / 2), cy + r * Math.sin(t0 + Math.PI / 2), zB).depth;
+    const dM = Pz(cx + r * Math.cos(t0 - Math.PI / 2), cy + r * Math.sin(t0 - Math.PI / 2), zB).depth;
+    const s = dP <= dM ? 1 : -1, M = N / 2;
+    const 下弧 = [], 上弧 = [];
+    for (let k = 0; k <= M; k++) { const t = t0 + s * Math.PI * k / M, ct = Math.cos(t), st = Math.sin(t);
+      下弧.push(Pz(cx + r * ct, cy + r * st, zB)); 上弧.push(Pz(cx + r * ct, cy + r * st, zT)); }
+    const 側 = 下弧.concat(上弧.slice().reverse());
+    // 濃淡: 縦の線（a の向き）の上は同じ色なので、a に直交する向きの線形のぼかし。端から端までを 0〜1 に
+    let g = { x: a.y / aL, y: -a.x / aL };
+    const B0 = 下弧[0], BM = 下弧[M];
+    if ((BM.x - B0.x) * g.x + (BM.y - B0.y) * g.y < 0) g = { x: -g.x, y: -g.y };
+    const L = (BM.x - B0.x) * g.x + (BM.y - B0.y) * g.y;
+    let 濃淡 = null;
+    if (L > 1e-6) {
+      const 段 = [], S = 32;
+      for (let k = 0; k <= S; k++) { const t = t0 + s * Math.PI * k / S, ct = Math.cos(t), st = Math.sin(t);
+        const q = Pz(cx + r * ct, cy + r * st, zB);
+        const off = Math.max(0, Math.min(1, ((q.x - B0.x) * g.x + (q.y - B0.y) * g.y) / L));
+        段.push({ o: off, 色: _cabCylFillAt(solid, ct, st) }); }
+      濃淡 = { x1: B0.x, y1: B0.y, x2: B0.x + g.x * L, y2: B0.y + g.y * L, 段 };
+    }
+    return { 側, 輪郭: [[下弧[0], 上弧[0]], [下弧[M], 上弧[M]]], 濃淡, 上, 下 };
+  };
+  // 投影の文脈（_cabFaceProjCtx）から、高さをメートルで受ける投影を作る（面の頂点と同じ写し方）
+  const _cabCylPz = (C) => C._速 ? ((x, y, zm) => C._P(x, y, zm * C._zm)) : ((x, y, zm) => C.proj(x, y, zm * C._zk));
+  // GPU 向け: 円柱の側面1枚を、本当の円の上の細い帯（1面を4つ）に分け、頂点ごとに向きの色を付ける。
+  //   形が単純な4角（下2点・上2点）でなければ分けずに、頂点ごとの色だけ付ける（壁の穴で分かれた面など）
+  const _CAB_CYL_GL_SUB = 4;
+  const _cabCylGLColor = (solid, nx, ny, 透) => { const c = sglParseColor(_cabCylFillAt(solid, nx, ny)) || [107, 122, 141, 1]; return [c[0], c[1], c[2], 透 * c[3]]; };
+  const _cabCylGLSide = (solid, info, f, 透) => {
+    const V = f.vertices, { cx, cy, r, zB, zT } = info, zt = Math.max(0.02, (zT - zB) * 0.001);
+    const 下 = V.filter(p => Math.abs((p.z || 0) - zB) <= zt), 上 = V.filter(p => Math.abs((p.z || 0) - zT) <= zt);
+    if (V.length === 4 && 下.length === 2 && 上.length === 2) {
+      let a0 = Math.atan2(下[0].y - cy, 下[0].x - cx), a1 = Math.atan2(下[1].y - cy, 下[1].x - cx);
+      let d = a1 - a0; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+      const K = _CAB_CYL_GL_SUB, pts = new Array(2 * K + 2), cols = new Array(2 * K + 2);
+      for (let j = 0; j <= K; j++) { const t = a0 + d * j / K, ct = Math.cos(t), st = Math.sin(t);
+        const c = _cabCylGLColor(solid, ct, st, 透);
+        pts[j] = { x: cx + r * ct, y: cy + r * st, z: zB }; cols[j] = c;
+        pts[2 * K + 1 - j] = { x: cx + r * ct, y: cy + r * st, z: zT }; cols[2 * K + 1 - j] = c; }
+      const tris = [];
+      for (let j = 0; j < K; j++) { const tj = 2 * K + 1 - j, tj1 = 2 * K - j; tris.push(j, j + 1, tj1, j, tj1, tj); }
+      return { pts, cols, tris };
+    }
+    const pts = V.map(p => ({ x: p.x, y: p.y, z: p.z || 0 }));
+    const cols = V.map(p => { const L = Math.hypot(p.x - cx, p.y - cy) || 1; return _cabCylGLColor(solid, (p.x - cx) / L, (p.y - cy) / L, 透); });
+    return { pts, cols, tris: null };
+  };
+  // GPU 向け: 円柱の見た目の左右の端（輪郭）の線（向きが変わるたびに決める）。線の色・太さは上面の縁と同じ（_cabFaceLook）。
+  //   線は面と同じ位置だと奥行きが面とほぼ同じで半分欠けるので、カメラの向き（画面の位置が変わらない向き）へ少し手前に出す
+  const _cabCylSilLines = (円柱ら, c5) => {
+    if (!円柱ら || !円柱ら.length || typeof makeProjector !== 'function') return [];
+    const P = makeProjector(c5[0], c5[1], c5[2], c5[3], c5[4]), _zk = _bldZPx(1), zm = _zk * (_mpp || 1);
+    const Pz = (x, y, z) => P(x, y, z * zm);
+    const out = [];
+    for (const sd of 円柱ら) {
+      const info = _cabCylInfo(sd); if (!info) continue;
+      const 見 = _cabFaceLook(sd, 1, false);
+      if (!見.stroke || 見.stroke === 'none' || !(見.strokeWidth > 0)) continue;
+      const k = sglParseColor(見.stroke); if (!k) continue;
+      const { cx, cy, r, zB, zT } = info;
+      const o = Pz(cx, cy, zB), ex = Pz(cx + 1, cy, zB), ey = Pz(cx, cy + 1, zB), ez = Pz(cx, cy, zB + 1);
+      const u = { x: ex.x - o.x, y: ex.y - o.y }, v = { x: ey.x - o.x, y: ey.y - o.y }, a = { x: ez.x - o.x, y: ez.y - o.y };
+      if (!(Math.hypot(a.x, a.y) * (zT - zB) > 0.3)) continue;   // 真上から見ている（側面が見えない）
+      const cr = (w) => w.x * a.y - w.y * a.x;
+      const t0 = Math.atan2(cr(v), cr(u));
+      // 画面の位置が変わらない向き（画面の x・y の行の外積）を手前へ。長さはグリッドで r の 2%（1以上）
+      let n0 = v.x * a.y - a.x * v.y, n1 = a.x * u.y - u.x * a.y, n2 = u.x * v.y - v.x * u.y;
+      const dd = Pz(cx + n0, cy + n1, zB + n2).depth - o.depth;
+      if (dd > 0) { n0 = -n0; n1 = -n1; n2 = -n2; }
+      const Ln = Math.hypot(n0, n1, n2 * _zk) || 1, δ = Math.max(1, r * 0.02) / Ln;
+      const ox = n0 * δ, oy = n1 * δ, oz = n2 * δ;
+      for (const t of [t0, t0 + Math.PI]) {
+        const x = cx + r * Math.cos(t) + ox, y = cy + r * Math.sin(t) + oy;
+        out.push({ a: { x, y, z: zB + oz }, b: { x, y, z: zT + oz }, col: k, w: 見.strokeWidth });
+      }
+    }
+    return out;
+  };
+  // GPU 向け: 上面・下面を本当の円（側面と同じ細かさ）の点で。扇形に三角形を作る
+  const _cabCylGLCap = (info, z) => {
+    const { cx, cy, r } = info, N = Math.max(48, info.側面の数 * _CAB_CYL_GL_SUB), pts = new Array(N), tris = [];
+    for (let k = 0; k < N; k++) { const t = k / N * Math.PI * 2; pts[k] = { x: cx + r * Math.cos(t), y: cy + r * Math.sin(t), z }; }
+    for (let k = 1; k < N - 1; k++) tris.push(0, k, k + 1);
+    return { pts, tris };
+  };
   // ══ 面を「描くか・どう束ねるか」を決める（SVG と canvas が同じこれを使う）・2026-11-28 ══
   // 【なぜ切り出すか】カメラを動かしている間は建物を canvas に描く（下の _useCabSolidsCanvas）。
   //   描く・描かない（裏面）と円柱の側面の束ね方を2か所に書くと、止めた瞬間に絵が変わる。
@@ -12967,6 +13120,27 @@ window.App = function App() {
         if (_帯済.has(solid.id)) { 決.set(it, { 飛ばす: true }); continue; }
         _帯済.add(solid.id);
         const _全側 = 側ら.get(solid.id) || [];
+        // 【なめらかな円柱・2026-12-10】段に分けず1束にする（滑: true）。SVG・canvas は面を使わず _cabCylScreen の外形で描く。
+        //   GPU は側面を全部（奥→手前の並びのまま）描く。手前向きの面だけだと、見た目の左右の端をまたぐ面が欠けて
+        //   輪郭が最大1面ぶん内側に入り、本当の円で描く上面からはみ出して見える（奥の面は手前の面に隠れる）
+        if (_cabCylSmoothOn() && !solid._preview && _cabCylInfo(solid) && _全側.length) {
+          // 手前向きの面と、その両隣の1面（輪郭をまたぐ面）だけ。裏の面を全部描くと、半透明（0.95）の手前の面ごしに
+          //   裏の下のふちが薄く透けて見えた（2026-12-10 撮影で確認）。辺の番号（_edgeIdx）で隣を決める
+          let _近2 = null;
+          for (const q of _全側) { if (Math.abs(q.area2) < 1e-9) continue; if (!_近2 || q.depth < _近2.depth) _近2 = q; }
+          const _符2 = _近2 ? (_近2.area2 > 0 ? 1 : -1) : 0;
+          let _描く側 = _全側;
+          if (_符2 && _全側.every(q => Number.isInteger(q.face._edgeIdx))) {
+            let _数 = 0; for (const q of _全側) _数 = Math.max(_数, q.face._edgeIdx + 1);
+            const 前 = new Set(); for (const q of _全側) if (q.area2 * _符2 > 0) 前.add(q.face._edgeIdx);
+            const 入れる = new Set(前);
+            for (const e of 前) { 入れる.add((e + 1) % _数); 入れる.add((e - 1 + _数) % _数); }
+            _描く側 = _全側.filter(q => 入れる.has(q.face._edgeIdx));
+          }
+          const _b = _全側.reduce((a, q) => a + _明(q.face.normal), 0) / _全側.length;
+          決.set(it, { 円柱: [{ 明: _b, 面ら: _描く側, fill: _cabCylFill(solid, _b) }], 帯色: false, 滑: true });
+          continue;
+        }
         let _近 = null;
         for (const q of _全側) { if (Math.abs(q.area2) < 1e-9) continue; if (!_近 || q.depth < _近.depth) _近 = q; }
         const _符 = _近 ? (_近.area2 > 0 ? 1 : -1) : 0;
@@ -20114,7 +20288,7 @@ window.App = function App() {
   };
   // 立体の並び（全）の面を、pieces と 列 の後ろへ足す（piece の番号・列の番号は先に入っている数から続ける）。
   //   _drawSolidsGL と検査の口（__sglEquivForCheck）が同じこれを使う
-  const _sglAddFaces = (全, 列, pieces, 番0, 列0, _zk, _cylOne) => {
+  const _sglAddFaces = (全, 列, pieces, 番0, 列0, _zk, _cylOne, _cylSmooth = _cabCylSmoothOn()) => {
     const hw = TW / 2, hh = TH / 2;
     for (const solid of 全) {
       if (!solid || !solid.faces) continue;
@@ -20134,6 +20308,16 @@ window.App = function App() {
         }
         const 明 = _cabFaceBright(f.normal);
         let fill, stroke = null, lw = 0;
+        // 【なめらかな円柱・2026-12-10】側面は本当の円の上の細い帯＋頂点ごとの向きの色、上面・下面は本当の円（_cabCylGLSide・_cabCylGLCap）
+        //   列（並べ順・面の当たり）は元の面のまま。形（pieces）だけ細かくする。旗 __CAB_CYL_SMOOTH = false で従来
+        const _円 = (_cylOne && _cylSmooth && !solid._preview) ? _cabCylInfo(solid) : null;
+        if (_円 && f.type !== 'top' && f.type !== 'bottom') {
+          const g = _cabCylGLSide(solid, _円, f, 0.95);
+          pieces.push({ pts: g.pts, cols: g.cols, tris: g.tris, fill: g.cols[0], stroke: null, lw: 0, edges: null });
+          列.push({ face: f, solid, depth: 0, area2: 0, piece: 番0 + pieces.length - 1, i: 列0 + 列.length,
+            cx: mx - hw, cy: -(my - hh), cz: mz * _zk, Nx, Ny, Nz });
+          continue;
+        }
         if (_cylOne && solid._circle && f.type !== 'top' && f.type !== 'bottom') {
           // 円柱の側面は段の色（_cabSolidsPlan と同じ）。不透明度 0.95・線なし（canvas と同じ）
           const c = sglParseColor(_cabCylBand(solid, f.normal).fill) || [107, 122, 141, 1];
@@ -20148,6 +20332,10 @@ window.App = function App() {
           }
         }
         // 線を引かない辺（中庭の切れ目・壁のセルの内側の境目）は面の edges を渡す（2026-12-08）
+        if (_円 && (f.type === 'top' || f.type === 'bottom')) {
+          const g = _cabCylGLCap(_円, f.type === 'top' ? _円.zT : _円.zB);
+          pieces.push({ pts: g.pts, tris: g.tris, fill, stroke, lw, edges: null });
+        } else
         pieces.push({ pts: V.map(v => ({ x: v.x, y: v.y, z: v.z || 0 })), fill, stroke, lw, edges: Array.isArray(f.edges) ? f.edges : null });
         列.push({ face: f, solid, depth: 0, area2: 0, piece: 番0 + pieces.length - 1, i: 列0 + 列.length,
           cx: mx - hw, cy: -(my - hh), cz: mz * _zk, Nx, Ny, Nz });
@@ -20181,7 +20369,7 @@ window.App = function App() {
     const _zk = _bldZPx(1);
     let D = solidsGLDataRef.current;
     const _見の印 = _cabLookSig();   // 関数でなく「光っている CSG の立体」で比べる（_cabLookSig の説明を見よ）
-    const _同じ形 = D && D.lookSig === _見の印 && D.zk === _zk && D.立体ら.every((a, k) => a === 立体ら[k]);
+    const _同じ形 = D && D.lookSig === _見の印 && D.zk === _zk && D.滑 === _cabCylSmoothOn() && D.立体ら.every((a, k) => a === 立体ら[k]);
     if (!_同じ形) {
       // 形を置く（立体が変わったときだけ）。面の並び（立体の順・面の順）は _cabFaceList と同じ
       // 【建物の分は作り直さない・2026-12-08 ユーザー報告「面を作った後の引き抜きがすこぶる重い」】
@@ -20193,7 +20381,8 @@ window.App = function App() {
       //   旗 window.__CAB_GL_BASE_REUSE = false で従来（全部作り直す）
       const _基を使い回す = !(typeof window !== 'undefined' && window.__CAB_GL_BASE_REUSE === false);
       const _cylOne = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
-      const _面を足す = (全, 列, pieces, 番0, 列0) => _sglAddFaces(全, 列, pieces, 番0, 列0, _zk, _cylOne);
+      const _cylSmooth = _cabCylSmoothOn();
+      const _面を足す = (全, 列, pieces, 番0, 列0) => _sglAddFaces(全, 列, pieces, 番0, 列0, _zk, _cylOne, _cylSmooth);
       // 立体ごとに作った物（面の列の項目・頂点の組み立て）を控えて使い回す。立体は不変更新なので、同じ立体（参照）なら中身も同じ。
       //   見た目の印・高さの倍率・円柱の旗が変わったときだけ、その立体を作り直す（全部作り直していたときと同じ条件）
       const 控え = solidsGLPieceCacheRef.current;
@@ -20205,11 +20394,11 @@ window.App = function App() {
         for (const solid of 全) {
           if (!solid || !solid.faces) continue;
           let c = 控え.get(solid);
-          if (c && c.lookSig === _見の印 && c.zk === _zk && c.cyl === _cylOne) _使い回した立体++;
+          if (c && c.lookSig === _見の印 && c.zk === _zk && c.cyl === _cylOne && c.滑 === _cylSmooth) _使い回した立体++;
           else {
             const 列s = [], ps = [];
             _面を足す([solid], 列s, ps, 0, 0);
-            c = { lookSig: _見の印, zk: _zk, cyl: _cylOne, 列: 列s, B: ps.length ? solidsGLBuild(ps) : null };
+            c = { lookSig: _見の印, zk: _zk, cyl: _cylOne, 滑: _cylSmooth, 列: 列s, B: ps.length ? solidsGLBuild(ps) : null };
             控え.set(solid, c);
             _作った面 += ps.length;
           }
@@ -20232,7 +20421,9 @@ window.App = function App() {
         window.__sglLastBuild = { 作り直した面: _作った面, 面: 列.length, 使い回した立体: _使い回した立体, ms: +(performance.now() - t0).toFixed(1), 変わった, 同じ頂点: B.同じ頂点 || 0, 頂点: B.頂点 };
         (window.__sglBuildLog = window.__sglBuildLog || []).push(変わった); if (window.__sglBuildLog.length > 200) window.__sglBuildLog.shift(); }
       const 版 = ((D && D.版) || 0) + 1;
-      D = { 立体ら, lookSig: _見の印, zk: _zk, 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
+      // 円柱（輪郭の線を毎コマ引く相手）。数は少ない（タンク・サイロ）ので、向きが変わるたびに2本ずつ引く仕事は円柱の数に比例
+      const _円柱ら = _cylSmooth && _cylOne ? 全.filter(sd => sd && !sd._preview && _cabCylInfo(sd)) : [];
+      D = { 立体ら, lookSig: _見の印, zk: _zk, 滑: _cylSmooth, 円柱ら: _円柱ら, 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
       solidsGLDataRef.current = D;
     }
     // GPU に置いた形が今の版でなければ送る（形が変わったとき・GPU がリセットから戻って作り直したとき）
@@ -20413,6 +20604,13 @@ window.App = function App() {
       : (_平順鍵 && cabPlanesGLRef.current && cabPlanesGLRef.current.順鍵 === _平順鍵)
         ? _cabGLPlanesDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, c5, _平面ら, _occ)
         : solidsGLDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, _occ);
+    // 円柱の輪郭（見た目の左右の端）の線を建物の上に重ねる（奥行きで手前の建物に隠れる・2026-12-10）
+    if (D.円柱ら && D.円柱ら.length && !線なし && !(typeof window !== 'undefined' && window.__PROBE_SKIP_SOLIDS_GL === true)
+        && typeof solidsGLDrawLines === 'function') {
+      const _線ら = _cabCylSilLines(D.円柱ら, c5);
+      const _引 = solidsGLDrawLines(G, _線ら, _M, dpr * _cabGLScale(), sc, _occ);
+      if (typeof window !== 'undefined') window.__cabCylSilDrawn = { 線: _引, 円柱: D.円柱ら.length };   // 観測（製品は読まない）
+    }
     // 並べ直しの仕事が残っていれば、カメラが止まっていても次のコマで続ける（ボタンを押したまま手を止めた間も進む）
     if (G.並べ仕事 && !G.並べ予約 && typeof requestAnimationFrame === 'function') {
       G.並べ予約 = requestAnimationFrame(() => { G.並べ予約 = 0;
@@ -20521,6 +20719,16 @@ window.App = function App() {
         // 継ぎ目: SVG は crispEdges（ふちをぼかさない）で隣の面との間に筋が出ないが、canvas はふちをぼかすので
         //   同じ色の細い線でなぞって筋を消す（円柱の側面・なめらかな立体）
         // 円柱の側面: 段と段の境目に地面が透ける筋が出るので、側面全体を真ん中の段の色で下塗りしてから段を重ねる
+        // 【なめらかな円柱・2026-12-10】SVG と同じ外形・濃淡・輪郭（_cabCylScreen）。真上から見て側面が見えなければ描かない
+        if (d.円柱 && d.滑) {
+          const _円 = _cabCylInfo(it.solid);
+          const _形 = _円 ? _cabCylScreen(it.solid, _円, _cabCylPz(_cabFaceProjCtx())) : null;
+          if (_形 && !_形.側) continue;
+          if (_形) { const _見上 = _cabFaceLook(it.solid, 1, false);
+            描.push({ 滑円柱: 1, P: _形.側, 濃淡: _形.濃淡, fill: d.円柱[0].fill, alpha: 0.95, 輪郭: _形.輪郭,
+              stroke: (_見上.stroke && _見上.stroke !== 'none' && _見上.strokeWidth > 0) ? _見上.stroke : null, lw: _見上.strokeWidth });
+            continue; }
+        }
         if (d.円柱) {
           const 中段 = d.円柱[Math.floor(d.円柱.length / 2)];
           描.push({ 円柱: d.円柱.flatMap(t => t.面ら.map(q => q.projected)), fill: 中段.fill, alpha: 0.95 });
@@ -20528,7 +20736,8 @@ window.App = function App() {
           continue;
         }
         const 見 = _cabFaceLook(it.solid, d.面, false);
-        描.push({ P: it.projected, fill: 見.fill, alpha: 見.fillOpacity,
+        const _蓋輪 = it.solid._circle ? _cabCylCapScreen(it.solid, it.face, _cabCylPz(_cabFaceProjCtx())) : null;   // 円柱の上面・下面は本当の楕円で
+        描.push({ P: _蓋輪 || it.projected, fill: 見.fill, alpha: 見.fillOpacity,
           stroke: (見.stroke && 見.stroke !== 'none' && 見.strokeWidth > 0) ? 見.stroke : null, lw: 見.strokeWidth,
           継ぎ目: 見.shapeRendering === 'crispEdges',
           // 線を引かない辺（中庭の切れ目・壁のセルの内側の境目・2026-12-08）
@@ -20556,6 +20765,16 @@ window.App = function App() {
         ctx.strokeStyle = e.stroke; ctx.lineWidth = e.太さ * _画素;
         ctx.setLineDash(e.破線 ? e.破線.map(v => v * _画素) : []);
         ctx.stroke(); ctx.setLineDash([]);
+        continue;
+      }
+      if (e.滑円柱) {   // なめらかな円柱の側面（左右の端から端への濃淡）と輪郭の2本
+        ctx.beginPath(); _輪(e.P);
+        let 塗 = e.fill;
+        if (e.濃淡) { const g = ctx.createLinearGradient(e.濃淡.x1, e.濃淡.y1, e.濃淡.x2, e.濃淡.y2);
+          for (const t of e.濃淡.段) g.addColorStop(t.o, t.色); 塗 = g; }
+        ctx.globalAlpha = e.alpha; ctx.fillStyle = 塗; ctx.fill();
+        if (e.stroke) { ctx.globalAlpha = 1; ctx.strokeStyle = e.stroke; ctx.lineWidth = e.lw / k; ctx.beginPath();
+          for (const [p, q] of e.輪郭) { ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); } ctx.stroke(); }
         continue;
       }
       ctx.beginPath();
@@ -26399,6 +26618,30 @@ window.App = function App() {
                 if (_決.円柱 && !_部品にする) return null;
                 // 【円柱の側面をまとめる】上面・下面はそのまま。側面だけ明るさの段ごとに1枚にする
                 if (_決.円柱) {
+                  // 【なめらかな円柱・2026-12-10】面を使わず、画面に写した本当の円柱の外形を1枚の道で塗る（濃淡は左右の端から端へのぼかし）。
+                  //   見た目の左右の端（輪郭）の線は上面の縁と同じ線（_cabFaceLook）。真上から見て側面が見えなければ描かない
+                  if (_決.滑) {
+                    const _円 = _cabCylInfo(solid);
+                    const _形 = _円 ? _cabCylScreen(solid, _円, _cabCylPz(_cabFaceProjCtx())) : null;
+                    if (_形 && !_形.側) return null;
+                    if (_形) {
+                      const _f1 = (q) => q.x.toFixed(1) + ',' + q.y.toFixed(1);
+                      const _d = 'M' + _形.側.map(_f1).join('L') + 'Z';
+                      const _gid = 'cylg_' + String(solid.id).replace(/[^\w-]/g, '_') + _層名;
+                      const _濃 = !_常 && _形.濃淡;
+                      const _見上 = _cabFaceLook(solid, 1, false);
+                      const _線 = !_常 && _見上.stroke && _見上.stroke !== 'none' && _見上.strokeWidth > 0;
+                      return (<g key={`cyl_${solid.id}${_層名}`} data-cyl-smooth={solid.id}>
+                        {_濃 ? (<defs><linearGradient id={_gid} gradientUnits="userSpaceOnUse" x1={_形.濃淡.x1} y1={_形.濃淡.y1} x2={_形.濃淡.x2} y2={_形.濃淡.y2}>
+                          {_形.濃淡.段.map((t, k) => (<stop key={k} offset={t.o} stopColor={t.色} />))}</linearGradient></defs>) : null}
+                        <path {..._見えない部品} d={_d} fill={_濃 ? `url(#${_gid})` : _決.円柱[0].fill} fillOpacity={0.95}
+                          stroke="none" data-bld-face="1" data-cyl-side={solid.id}
+                          style={{ pointerEvents: _面が入力を受けるか(solid) }} />
+                        {_線 ? (<path d={_形.輪郭.map(([p, q]) => 'M' + _f1(p) + 'L' + _f1(q)).join('')} fill="none"
+                          stroke={_見上.stroke} strokeWidth={_見上.strokeWidth} data-cyl-silhouette={solid.id} style={{ pointerEvents: 'none' }} />) : null}
+                      </g>);
+                    }
+                  }
                   const _d列 = _決.円柱.map(t => t.面ら.map(it => 'M' + it.projected.map(q => q.x.toFixed(1) + ',' + q.y.toFixed(1)).join('L') + 'Z').join(''));
                   if (!_決.帯色) return (<path key={`cyl_${solid.id}${_層名}`} {..._見えない部品} d={_d列[0]} fill={_決.円柱[0].fill} fillOpacity={0.95}
                     stroke="none" shapeRendering="crispEdges"
@@ -26409,7 +26652,9 @@ window.App = function App() {
                     data-bld-face="1" data-cyl-side={solid.id}
                     style={{ pointerEvents: _面が入力を受けるか(solid) }} />));
                 }
-                const pts = projected.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+                // 円柱の上面・下面は本当の円の楕円で（面の48角形の代わり・2026-12-10）
+                const _蓋輪 = solid._circle ? _cabCylCapScreen(solid, face, _cabCylPz(_cabFaceProjCtx())) : null;
+                const pts = (_蓋輪 || projected).map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
                 const n = face.normal || { nx: 0, ny: 0, nz: 1 };
                 // 【2026-09-26】CSGボディは三角形の集まりなので、面ごとに線を引くと
                 // 「メッシュ」に見える（ユーザー報告）。線は引かず、**光の当たり方**で陰影を付ける。
