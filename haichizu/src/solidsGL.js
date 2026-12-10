@@ -30,6 +30,7 @@ const SGL_VS = [
   'uniform vec2 uHalfView;',  // canvas の画素の半分（幅/2, 高さ/2）
   'uniform float uPxPerCab;', // CAB 座標 1 が canvas の何画素か（letterbox の sc × dpr）
   'uniform float uDepth;',    // 1＝奥行きを使う（山で隠す・solidsGLDepthBegin の後）。0＝使わない（従来）
+  'uniform float uLineLift;', // 線を手前へ出す量（NDC）。並べ直さない線の層だけ使う・ふだんは 0
   'varying vec4 vCol;',
   'void main() {',
   '  vec4 p = uMVP * vec4(aPos, 1.0);',
@@ -49,7 +50,9 @@ const SGL_VS = [
   '  }',
   // 奥行きは使わない（painter's で並べてある）。0 にして奥行きの範囲で切られないようにする。
   //   山で隠すとき（uDepth=1）だけ奥行きを出す。範囲の外で切られないように -1〜1 に収める
-  '  gl_Position = vec4(p.xy, uDepth > 0.5 ? clamp(p.z, -1.0, 1.0) : 0.0, 1.0);',
+  // 線（aSide≠0）は uLineLift だけ手前へ（並べ直さずに後から描く不透明な建物の線が、自分の面と同じ奥行きで欠けないように・2026-12-10）
+  '  float zz = p.z - (aSide != 0.0 ? uLineLift : 0.0);',
+  '  gl_Position = vec4(p.xy, uDepth > 0.5 ? clamp(zz, -1.0, 1.0) : 0.0, 1.0);',
   '  vCol = vec4(aCol.rgb, aCol.a * k);',
   '}',
 ].join('\n');
@@ -149,6 +152,7 @@ function solidsGLCreate(canvas) {
     uHalfView: gl.getUniformLocation(prog, 'uHalfView'),
     uPxPerCab: gl.getUniformLocation(prog, 'uPxPerCab'),
     uDepth: gl.getUniformLocation(prog, 'uDepth'),
+    uLineLift: gl.getUniformLocation(prog, 'uLineLift'),
     奥行きあり: !!(gl.getContextAttributes && gl.getContextAttributes() && gl.getContextAttributes().depth),
     bufPos: gl.createBuffer(), bufOther: gl.createBuffer(), bufSide: gl.createBuffer(), bufCol: gl.createBuffer(),
     bufIdx: gl.createBuffer(),
@@ -269,6 +273,8 @@ function solidsGLBuild(pieces) {
   const side = new Float32Array(nv), col = new Uint8Array(nv * 4);
   const idx = new Uint32Array(ni), 範囲 = new Int32Array(pieces.length * 2);
   const 塗り終わり = new Int32Array(pieces.length);   // piece ごとに、塗りの番号が終わる所（ここから先が線）
+  // piece ごとに、塗りが不透明か（1）。不透明な面の線は回している間、並べ直しの外の「線の層」で描ける（solidsGLOrder の 静的）
+  const 不透明 = new Uint8Array(pieces.length);
   let vi = 0, ii = 0;
   const put = (a, b, s, c) => {
     pos[vi * 3] = a.x; pos[vi * 3 + 1] = a.y; pos[vi * 3 + 2] = a.z;
@@ -287,6 +293,7 @@ function solidsGLBuild(pieces) {
     for (let i = 0; i < n; i++) put(P[i], P[i], 0, C ? C[i] : p.fill);
     for (const t of tris[k]) idx[ii++] = base + t;
     塗り終わり[k] = ii;
+    { const a = (p.fill && p.fill[3] != null) ? p.fill[3] : 1; 不透明[k] = (!C && a >= 0.999) ? 1 : 0; }
     if (p.stroke) {
       const w = p.lw > 0 ? p.lw : 0.5;
       for (let i = 0; i < n; i++) {
@@ -301,7 +308,7 @@ function solidsGLBuild(pieces) {
     }
     範囲[k * 2 + 1] = ii;
   }
-  return { pos, other, side, col, idx, 範囲, 塗り終わり, 頂点: vi };
+  return { pos, other, side, col, idx, 範囲, 塗り終わり, 不透明, 頂点: vi };
 }
 
 // いくつもの組み立て結果を順につなぐ（2026-12-08）。中身は全部の pieces を順に solidsGLBuild したのと同じ
@@ -321,14 +328,14 @@ function solidsGLConcatMany(parts, 前) {
     const 旧 = 前.部品;
     while (k0 < parts.length && k0 < 旧.length && parts[k0] === 旧[k0]) { const P = parts[k0]; v += P.頂点; i += P.idx.length; p += P.塗り終わり.length; k0++; }
   }
-  let pos, other, side, col, idx, 範囲, 塗り終わり;
-  const 入る = 使う && k0 > 0 && 前.side.length >= n && 前.idx.length >= ni && 前.塗り終わり.length >= np;
+  let pos, other, side, col, idx, 範囲, 塗り終わり, 不透明;
+  const 入る = 使う && k0 > 0 && 前.side.length >= n && 前.idx.length >= ni && 前.塗り終わり.length >= np && !!前.不透明 && 前.不透明.length >= np;
   if (入る) {
-    ({ pos, other, side, col, idx, 範囲, 塗り終わり } = 前);
+    ({ pos, other, side, col, idx, 範囲, 塗り終わり, 不透明 } = 前);
   } else {
     const cn = Math.ceil(n * 1.25) + 1024, ci = Math.ceil(ni * 1.25) + 4096, cp = Math.ceil(np * 1.25) + 256;
     pos = new Float32Array(cn * 3); other = new Float32Array(cn * 3); side = new Float32Array(cn); col = new Uint8Array(cn * 4);
-    idx = new Uint32Array(ci); 範囲 = new Int32Array(cp * 2); 塗り終わり = new Int32Array(cp);
+    idx = new Uint32Array(ci); 範囲 = new Int32Array(cp * 2); 塗り終わり = new Int32Array(cp); 不透明 = new Uint8Array(cp);
     k0 = 0; v = 0; i = 0; p = 0;
   }
   const 同じ頂点 = v;
@@ -341,10 +348,11 @@ function solidsGLConcatMany(parts, 前) {
     const pp = P.塗り終わり.length, pr = P.範囲, pe = P.塗り終わり;
     for (let q = 0; q < pp * 2; q++) 範囲[p * 2 + q] = pr[q] + i;
     for (let q = 0; q < pp; q++) 塗り終わり[p + q] = pe[q] + i;
+    if (P.不透明) 不透明.set(P.不透明.subarray(0, pp), p); else 不透明.fill(0, p, p + pp);
     v += nv; i += L; p += pp;
   }
   if (前 && 入る) 前.部品 = null;   // 前回の結果はもう正しくない（入れ物を書き換えた）。次に誤って使われないように印を消す
-  return { pos, other, side, col, idx, 範囲, 塗り終わり, 頂点: n, 番号数: ni, 片数: np,
+  return { pos, other, side, col, idx, 範囲, 塗り終わり, 不透明, 頂点: n, 番号数: ni, 片数: np,
     部品: parts.slice(), 同じ頂点: 入る ? 同じ頂点 : 0, 番: ++_sglConcatSerial, 前番: (前 && 前.番) || 0 };
 }
 
@@ -403,12 +411,37 @@ function solidsGLUpload(G, B, 版) {
 
 // 並べ順（piece の番号の列）から三角形の番号を送る
 //   線なし … true なら塗りだけ送る（回している間に線を省く旗 __CAB_GL_MOVE_NO_LINES のとき・送る番号が約5分の1）
-function solidsGLOrder(G, 列, 長さ, 線なし) {
+//   静的 … true なら不透明な面は塗りだけを先に並べ、その線は並べ直しの外の「線の層」（solidsGLStaticLines）で描く。
+//     半透明な面（塗り＋線）はその後ろに今まで通り奥→手前で並べる（solidsGLDraw が 不透明の塗り → 線の層 → 半透明 の順に描く）。
+//     奥行きを書く描き方（solidsGLDepthBegin の 深）のときだけ呼ぶ側が立てる
+function solidsGLOrder(G, 列, 長さ, 線なし, 静的) {
   if (!G || !G.gl || !G.B) return 0;
   const gl = G.gl, B = G.B;
   const out = G.idxCpu;
   let o = 0;
-  if (typeof window !== 'undefined' && window.__CAB_GL_SORT_TYPED === false) {
+  G.不透明番号 = 0; G.静的 = false;
+  if (静的 && B.不透明 && !線なし && !(typeof window !== 'undefined' && window.__CAB_GL_SORT_TYPED === false)) {
+    // 【回している間も線を省かずに軽く・2026-12-10 ユーザー回答「回している間も線を省くな。ただし重くなるな」】
+    //   送る番号の約8割は線。不透明な面は奥行きで前後が決まるので、その線を並べ順に入れる必要は無い。
+    //   並べ直すたびに作って送る番号を塗りだけにし、線は形が変わったときに1回だけ送る（solidsGLStaticLines）
+    const idx = B.idx, 範 = B.範囲, 塗 = B.塗り終わり, 不 = B.不透明, u32 = G.u32;
+    for (let k = 0; k < 長さ; k++) {
+      const q = 列[k]; if (!不[q]) continue;
+      const s0 = 範[q * 2], e = 塗[q];
+      if (e <= s0) continue;
+      if (u32 && e - s0 > 64) { out.set(idx.subarray(s0, e), o); o += e - s0; }
+      else for (let i = s0; i < e; i++) out[o++] = idx[i];
+    }
+    G.不透明番号 = o;
+    for (let k = 0; k < 長さ; k++) {
+      const q = 列[k]; if (不[q]) continue;
+      const s0 = 範[q * 2], e = 範[q * 2 + 1];
+      if (e <= s0) continue;
+      if (u32 && e - s0 > 64) { out.set(idx.subarray(s0, e), o); o += e - s0; }
+      else for (let i = s0; i < e; i++) out[o++] = idx[i];
+    }
+    G.静的 = true;
+  } else if (typeof window !== 'undefined' && window.__CAB_GL_SORT_TYPED === false) {
     for (let k = 0; k < 長さ; k++) {
       const p = 列[k], s = B.範囲[p * 2], e = B.範囲[p * 2 + 1];
       if (e <= s) continue;
@@ -503,13 +536,36 @@ function solidsGLOrderStep(G, J, 予算ms) {
     // 差し替え（描くのは送り終えた入れ物）
     G.idxK = J.送り先; G.bufIdx = G.idxRing[J.送り先];
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
-    G.番号 = J.o;
+    G.番号 = J.o; G.静的 = false; G.不透明番号 = 0;   // 分けて作る並べは線の層を使わない（塗り＋線を全部並べる）
     G.送り直し = (G.送り直し || 0) + 1;
     J.段 = '済';
     return true;
   }
   return J.段 === '済';
 }
+
+// ══ 不透明な面の線の層（回している間・並べ直しの外）・2026-12-10 ══
+//   いま GPU にある形（G.B）の不透明な面の線の番号を1つの列にして送る。形が同じなら送らない（向きが変わっても作り直さない）
+function solidsGLStaticLines(G) {
+  if (!G || !G.gl || !G.B || !G.B.不透明) return 0;
+  if (G.線の層 && G.線の層.B === G.B) return G.線の層.数;
+  const gl = G.gl, B = G.B, 範 = B.範囲, 塗 = B.塗り終わり, 不 = B.不透明;
+  const np = B.片数 != null ? B.片数 : 塗.length;
+  let n = 0;
+  for (let q = 0; q < np; q++) if (不[q]) { const d = 範[q * 2 + 1] - 塗[q]; if (d > 0) n += d; }
+  const 列 = G.u32 ? new Uint32Array(n) : new Uint16Array(n), idx = B.idx;
+  let o = 0;
+  for (let q = 0; q < np; q++) if (不[q]) { const s0 = 塗[q], e = 範[q * 2 + 1]; for (let i = s0; i < e; i++) 列[o++] = idx[i]; }
+  if (!G.線の層) G.線の層 = { buf: gl.createBuffer() };
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.線の層.buf);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 列, gl.STATIC_DRAW);
+  if (G.bufIdx) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
+  G.線の層.B = G.B; G.線の層.数 = n;
+  G.線の層を作った = (G.線の層を作った || 0) + 1;
+  return n;
+}
+// 線を手前へ出す量（NDC）。奥行きの範囲 -1〜1 の 1/50000（地図の奥行きが数 km でも数 cm＝裏の辺は手前の面に隠れたまま）
+const SGL_LINE_LIFT = 2e-5;
 
 // 描く。mat は makeProjMatrix の列優先16要素。cw, ch は CSS 画素の大きさ、sc は letterbox の倍率
 // 【canvas の大きさ】変わったときだけ代入する（毎回代入すると中身が消える・確保し直しで重い）
@@ -542,8 +598,29 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ) {
   at(G.bufOther, G.aOther, 3, gl.FLOAT, false);
   at(G.bufSide, G.aSide, 1, gl.FLOAT, false);
   at(G.bufCol, G.aCol, 4, gl.UNSIGNED_BYTE, true);
+  const 型 = G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
+  if (G.uLineLift) gl.uniform1f(G.uLineLift, 0);
+  // 不透明の塗り → 線の層 → 半透明（塗り＋線）の順（solidsGLOrder の 静的）。不透明な面が先に奥行きを書くので、
+  //   半透明な面の後ろの不透明な線は今まで通り透けて見え、不透明な面の後ろの線は隠れる
+  if (G.静的 && gl.isEnabled(gl.DEPTH_TEST)) {
+    const n線 = solidsGLStaticLines(G), n不 = G.不透明番号 || 0;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
+    if (n不) gl.drawElements(gl.TRIANGLES, n不, 型, 0);
+    if (n線) {
+      if (G.uLineLift) gl.uniform1f(G.uLineLift, SGL_LINE_LIFT);
+      const 書く = gl.getParameter(gl.DEPTH_WRITEMASK);
+      gl.depthMask(false);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.線の層.buf);
+      gl.drawElements(gl.TRIANGLES, n線, 型, 0);
+      gl.depthMask(!!書く);
+      if (G.uLineLift) gl.uniform1f(G.uLineLift, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
+    }
+    if (G.番号 > n不) gl.drawElements(gl.TRIANGLES, G.番号 - n不, 型, n不 * (G.u32 ? 4 : 2));
+    return G.番号 + n線;
+  }
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
-  gl.drawElements(gl.TRIANGLES, G.番号, G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 0);
+  gl.drawElements(gl.TRIANGLES, G.番号, 型, 0);
   return G.番号;
 }
 

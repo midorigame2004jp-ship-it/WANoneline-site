@@ -307,7 +307,8 @@ function FusionToolbar({ c }) {
 
   // スケッチ中（平面を選んだ後、輪郭を描いている間）はスケッチのタブ、輪郭を閉じたらソリッドのタブ。
   //   平面を選んでいる間はまだスケッチのタブを出さない（Fusion と同じ・段U-2）
-  const スケッチのタブがある = !!(c.作図中 && !c.平面を選んでいる);
+  //   【2026-12-10】〔スケッチを終了〕を押した後（c.スケッチを終えた）はスケッチのタブを閉じる（Fusion と同じ。描いた線と面は残る）
+  const スケッチのタブがある = !!(c.作図中 && !c.平面を選んでいる && !c.スケッチを終えた);
   // 【段1-d・2026-12-09 ユーザー報告「長方形書いても線を選択したら長方形が消える」】線を何本も持つ作りでは、輪郭を閉じてもスケッチは続く
   //   （Fusion と同じ。〔スケッチを終了〕か押し出しなどの操作を選ぶまでスケッチのタブ）。旧は閉じるとソリッドのタブへ移り、〔線〕が見えず、
   //   ソリッドの先頭の鉛筆（スケッチを作成）を押して長方形が消えていた
@@ -345,7 +346,7 @@ function FusionToolbar({ c }) {
       const win = cRef.current.窓の要素 && cRef.current.窓の要素();
       if (!win || !win.matches(':hover')) return;
       const k = String(e.key || '').toUpperCase(); if (k.length !== 1) return;
-      const 見えるタブ = (cRef.current.作図中 && !cRef.current.平面を選んでいる) ? ['sketch', 'solid'] : ['solid'];
+      const 見えるタブ = (cRef.current.作図中 && !cRef.current.平面を選んでいる && !cRef.current.スケッチを終えた) ? ['sketch', 'solid'] : ['solid'];
       const row = 見えるタブ.map(t => FUSION_COMMANDS.find(r => r.タブ === t && r.キー === k)).find(Boolean);
       if (!row) return;
       e.preventDefault();

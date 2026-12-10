@@ -322,6 +322,7 @@ function _bldDimLabels(opts) {
     if (ang > 90 || ang < -90) ang += 180;
     const tx = (ax + bx) / 2 + nx * (fs2 * 0.45), ty = (ay + by) / 2 + ny * (fs2 * 0.45);
     out.push(<g key={keyPrefix + '-dim' + i} data-bld-dim={keyPrefix} data-bld-dim-m={(Math.round(e.m * 10) / 10)}
+      {...(e.前 ? { 'data-bld-dim-kind': 'diameter' } : {})}
       pointerEvents="none">
       <line x1={ax} y1={ay} x2={bx} y2={by} stroke={color} strokeWidth={lw} opacity={0.85} />
       <line x1={ax - nx * tick} y1={ay - ny * tick} x2={ax + nx * tick} y2={ay + ny * tick} stroke={color} strokeWidth={lw} opacity={0.85} />
@@ -330,13 +331,20 @@ function _bldDimLabels(opts) {
       <text x={tx} y={ty} textAnchor="middle" fontSize={fs2} fontWeight={700} fill={color}
         paintOrder="stroke" stroke="#FFFFFF" strokeWidth={fs2 * 0.42} strokeLinejoin="round"
         transform={'rotate(' + ang.toFixed(1) + ' ' + tx + ' ' + ty + ')'}>
-        {(Math.round(e.m * 10) / 10) + 'm'}
+        {(e.前 || '') + (Math.round(e.m * 10) / 10) + 'm'}
       </text>
     </g>);
   });
   return out;
 }
 
+// 【円の建物の寸法は直径1本・2026-12-10 ユーザー回答「直径を1本に」】円の建物を選ぶと、外接の四角の4辺（同じ長さ）が出ていた。
+//   円は中心と半径しか自由度が無いので、上の接線に沿った直径の寸法1本（φ）にする。平面図と3次元図が同じこれを呼ぶ。
+//   円かどうかは _bldCircleOf 1つ（平面図で円として描く判定と同じ）。旗 window.__BLD_DIM_DIAMETER = false で従来（外接の四角の4辺）
+function _bldDiameterDimOn() { return !(typeof window !== 'undefined' && window.__BLD_DIM_DIAMETER === false); }
+function _bldDiameterEdge(c, mpp) {
+  return { x1: c.cx - c.r, y1: c.cy - c.r, x2: c.cx + c.r, y2: c.cy - c.r, m: 2 * c.r * (mpp || 0.1), 前: 'φ' };
+}
 // ══ 建屋のガワ（外壁）の厚み ・2026-09-22 Codex監査済み ══
 // blocks[].wallThicknessM（メートル）。**未設定は 0＝厚みなし**で、既存の建屋の見た目を変えない。
 // 内側へオフセットした輪郭を1本作ると凹形状・L字で自己交差するので、**辺ごとの帯**として持つ。
@@ -1235,6 +1243,8 @@ function uiSettingDefault(d) { return (typeof d.既定 === 'function') ? d.既�
 //   旗 window.__IMPORT_COLOR_PICK = false で従来（選んだ色を使わず、表の色・通し番号の色で取り込む）。
 // 【建物の名前を3つの図で同じ見え方に・2026-12-03】3次元図・平面図・国土地理院の名前は panelDrawCore の pdcBldNamePick 1つで決める。
 //   旗 window.__BLD_NAME_UNIFIED = false で従来（3次元図は画面px/m の規則・平面図は図面の大きさの文字・国土地理院は §72 の作り）
+// 【回している間は3次元図の建物名を隠す・2026-12-10 ユーザー回答】旗 window.__CAB_NAMES_HIDE_ORBIT = false で従来（回している間も出す）
+function _cabNamesHiddenByOrbit() { return typeof window !== 'undefined' && window.__cabOrbiting === true && window.__CAB_NAMES_HIDE_ORBIT !== false; }
 function _bldNameUnifiedOn() { return !(typeof window !== 'undefined' && window.__BLD_NAME_UNIFIED === false) && typeof pdcBldNamePick === 'function'; }
 const IMP_COLOR_KINDS = [
   { key: '建物',   label: '建物（普通・堅ろう・高層）' },
@@ -4199,6 +4209,13 @@ window.App = function App() {
   //   選ぶ＝Esc の後（描く道具を離れた状態）に面をクリック（Fusion と同じ）。旗 window.__SKETCH_MULTI_CURVE = false で従来（輪郭1本）
   const [sketchCurves, setSketchCurves] = useState([]);
   const [sketchSelecting, setSketchSelecting] = useState(false);
+  // 【〔スケッチを終了〕を押した後・2026-12-10 ユーザー報告「スケッチを終了ボタンを押してもできない」】
+  //   線を何本も持つ作りでは閉じた後もスケッチが続く（Fusion と同じ）が、〔スケッチを終了〕は「閉じた輪郭があれば何もしない」作りで、
+  //   ツールバーもスケッチのタブのまま＝押しても何も起きなかった。Fusion と同じく、描いた線と面は残したまま
+  //   スケッチを終え、ソリッドのタブへ戻す（押し出しなどを押して面をクリックすれば立体になる）。これはその印。
+  //   描き直す・新しいスケッチ・作図をやめる・描く道具を選ぶ で外す。旗 window.__SKETCH_FINISH_KEEPS = false で従来
+  const [sketchFinished, setSketchFinished] = useState(false);
+  const _スケッチの終了で残すか = () => !(typeof window !== 'undefined' && window.__SKETCH_FINISH_KEEPS === false);
   const _複数の線か = () => !(typeof window !== 'undefined' && window.__SKETCH_MULTI_CURVE === false);
   // 【描きかけの線も面に数える・2026-12-10 ユーザー指摘「Esc は取り消しの印象が強い。Esc しないと面ができないのは気持ち悪い」】
   //   Fusion は線を置いたその場で囲まれた所が面になる（Esc は道具を離れるだけで、面の有無とは無関係）。
@@ -4420,7 +4437,7 @@ window.App = function App() {
   //   点は作業平面の上の2D座標なので、向きを変えても値は変わらないのが正。
   //   【refではなく依存配列で配る】毎回の値を読みたいので、この3つが変わるたび張り替える
   useEffect(() => { if (typeof window === 'undefined') return;
-    window.__sketchForCheck = () => ({ 面: bldDrawView, 確定: sketchDone,
+    window.__sketchForCheck = () => ({ 面: bldDrawView, 確定: sketchDone, 終えた: !!sketchFinished,
       線の数: (sketchCurves || []).length, 線ら: (sketchCurves || []).map(c => ({ 点: c.点.length, 閉: !!c.閉, 座標: c.点.map(q => ({ x: +q.x.toFixed(3), y: +q.y.toFixed(3), b: Number.isFinite(q.b) ? +q.b.toFixed(4) : null })) })), 選ぶ: !!sketchSelecting,   // 段1-d
       選んだ道具: sketchSegTool, 行き先: 次のクリックの行き先(), 拾う幅: _拾う幅Ref.current,   // 段1-d 段階2（道具＝実効の道具 は下で別に出す）
       面の数: スケッチの面ら.length, 面ら: スケッチの面ら.map(f => { const q = (typeof sketchExpand === 'function') ? sketchExpand(f.点, { closed: true }) : f.点; let cx = 0, cy = 0; for (const v of q) { cx += v.x; cy += v.y; } return { 点: f.点.length, 面積: Math.round(f.面積), 中心: { x: cx / q.length, y: cy / q.length }, 選んだ: sketchDone && typeof sketchProfileKey === 'function' && f.鍵 === sketchProfileKey(polyPoints || []) }; }), 輪郭の点: (polyPoints || []).length,
@@ -4461,7 +4478,7 @@ window.App = function App() {
     [bldDrawView, 作業平面, sketchDone, polyPoints, sweepMode, revolveAxis, sweepWay, sweepProfile, sweepBaseM, sketchSolids,
      輪郭の点列, 輪郭は面か, sketchSegTool, arc3Pending, bldDrawMode, _polyMouseState,
      bldEditMode, sweepRiseM, sweepRevDeg, sweepTwistDeg, sweepR1, sweepTurnDeg, sweepBulgeM, sweepNextZ, sweepWM, sweepHM, sweepTM,
-     sweepRollDeg, sweepAnchor, revolveDir, sketchCurves, sketchSelecting, スケッチの面ら]);   // 段1-d: 線の一覧・選ぶ状態も張り替えの条件に
+     sweepRollDeg, sweepAnchor, revolveDir, sketchCurves, sketchSelecting, スケッチの面ら, sketchFinished]);   // 段1-d: 線の一覧・選ぶ状態も張り替えの条件に
 
   // 【下見（プレビュー）・2026-10-06 ユーザー報告】
   //   「矢印が伸びる一方で面は何も変わらないが。」
@@ -4509,6 +4526,7 @@ window.App = function App() {
     _作った物Ref.current = null; _作った印Ref.current = '';
     setPolyPoints([]); setPolyMousePos(null); setSketchDone(false); setSketchNum(null); setArc3Pending(null);
     setSketchCurves([]); setSketchSelecting(false);   // スケッチの線も捨てる（段1-d）
+    setSketchFinished(false);
     set輪郭オフセット(null);   // 輪郭を捨てたらオフセットの窓も閉じる（古い輪郭で置き換えないように・段1-c）
     set形の控え(null);
     // 【動詞を捨てるのは面を描く流れのときだけ・2026-10-24 advisor 指摘】
@@ -9056,6 +9074,11 @@ window.App = function App() {
         ['建物を GPU で描く仕事を止める', 旗('__PROBE_SKIP_SOLIDS_GL', true)],
         ['地面と建物を半分の細かさで描く（粗くする）', 旗('__CAB_GL_SCALE', 0.5)],
         ['回している間は建物の線を省く', 旗('__CAB_GL_MOVE_NO_LINES', true)],
+        // 【2026-12-10 ユーザー回答「回している間も線を省くな。ただし重くなるな」「回している間名前は隠れてよい」】
+        //   既定は「不透明な建物の線は並べ直しの外（線の層）」「回している間は名前を出さない」。以前の描き方と比べる
+        ['回している間の線を並べ直しに入れる（12/10 までの描き方）', 旗('__CAB_GL_STATIC_LINES', false)],
+        ['回している間も名前を出す（12/10 までの描き方）', 旗('__CAB_NAMES_HIDE_ORBIT', false)],
+        ['平面図の寸法の字を辺ごとに決める（12/10 までの描き方）', 旗('__BLD_DIM_PLAN_SHARED_REF', false)],
         ['回している間も毎コマ並べ直す（以前の既定）', 旗('__CAB_GL_SORT_THROTTLE_MS', 0)],
         // 【2026-12-08】既定は入れ物1つになった（利用者の自己診断で2回とも速かった）。3つで回すのは以前の既定
         ['番号の入れ物を3つで回す（12/7 までの既定）', 旗('__CAB_GL_IDX_RING', true)],
@@ -13030,10 +13053,23 @@ window.App = function App() {
   // 同じ色・同じ明るさの段の色は何度も作らない（回すたびに円柱の側面の数だけ呼ばれる・2026-11-28 実測で1コマ約1ms）。
   //   中身は csgShadeColor そのもの（覚えておくだけ）。上限を超えたら捨てて作り直す
   const _cabCylFillMemo = useRef(new Map()).current;
+  // 【側面は上面・箱の壁と同じ塗り方・2026-12-10 ユーザー回答「円柱の側面の色が、箱の建物より濃い灰色である件 ←上面と同じ色味にしろ」】
+  //   箱の面（上面も壁も）は「地の色を、明るさ×0.9 の割合で白に重ねた色」（_cabFaceLook）なのに、円柱の側面だけ
+  //   csgShadeColor（地の色そのものを暗くする）で塗っていたので、側面だけ濃い灰色に見えた。滑らかな立体（CSG のタンクなど）は
+  //   上面も csgShadeColor で塗るので従来どおり。旗 window.__CAB_CYL_SIDE_LIKE_TOP = false で従来（いつも csgShadeColor）
+  const _cabCylSideLikeTop = (solid) => !(typeof window !== 'undefined' && window.__CAB_CYL_SIDE_LIKE_TOP === false)
+    && !(solid && solid._csg) && !((typeof bcIsSmoothSolid === 'function') && bcIsSmoothSolid(solid));
   const _cabCylFill = (solid, 明) => { const _地 = (solid && solid.color) || '#6B7A8D';
-    if (typeof csgShadeColor !== 'function') return _地;
-    const k = _地 + '|' + 明; let v = _cabCylFillMemo.get(k);
-    if (v === undefined) { if (_cabCylFillMemo.size > 4096) _cabCylFillMemo.clear(); v = csgShadeColor(_地, 明); _cabCylFillMemo.set(k, v); }
+    const 白へ = _cabCylSideLikeTop(solid);
+    if (!白へ && typeof csgShadeColor !== 'function') return _地;
+    const k = _地 + '|' + 明 + (白へ ? '|白' : ''); let v = _cabCylFillMemo.get(k);
+    if (v === undefined) { if (_cabCylFillMemo.size > 4096) _cabCylFillMemo.clear();
+      if (白へ) { const c = (typeof sglParseColor === 'function') ? sglParseColor(_地) : null;
+        if (!c) v = _地;
+        else { const a = Math.max(0, Math.min(1, 明 * 0.9)), m = (x) => Math.round(x * a + 255 * (1 - a));
+          v = 'rgb(' + m(c[0]) + ',' + m(c[1]) + ',' + m(c[2]) + ')'; } }
+      else v = csgShadeColor(_地, 明);
+      _cabCylFillMemo.set(k, v); }
     return v; };
   const _cabCylBright = (normal) => Math.round(_cabFaceBright(normal) * _CAB_CYL_BANDS) / _CAB_CYL_BANDS;
   const _cabCylBand = (solid, normal) => { const 明 = _cabCylBright(normal); return { 明, fill: _cabCylFill(solid, 明) }; };
@@ -13301,6 +13337,63 @@ window.App = function App() {
   const _cabSmoothMemo = useRef(new WeakMap()).current;
   const _cabSmooth = (sd) => { let v = _cabSmoothMemo.get(sd); if (v === undefined) { v = !!(typeof bcIsSmoothSolid === 'function' && bcIsSmoothSolid(sd)); _cabSmoothMemo.set(sd, v); } return v; };
   const _cabPlanFastOn = () => !(typeof window !== 'undefined' && window.__CAB_PLAN_FAST === false);
+  // ══ 多角形に見える曲面をなめらかに・2026-12-10 ユーザー回答「多角形に見えるものは滑らかにしろ」══
+  //   スイープ・回転・CSG の立体（なめらかな立体＝線を引かない）は、細い平らな面の集まりで、面ごとに1色で塗っていたので
+  //   帯（多角形）に見えた（例: スイープで作った横向きの配管）。頂点ごとに「その頂点で接する面のうち、向きが 32°以内の面」の
+  //   向きをならし、その向きの明るさで色を付ける（角の立った辺＝箱の縁・配管の端の面はならさない）。
+  //   GPU は頂点ごとの色、canvas・SVG は面の中の濃淡（線形のぼかし）で描く。式は _cabFaceBright・_cabFaceLook のまま。
+  //   円柱（立った円柱）は専用の描き方（_cabCylScreen）があるので対象外。旗 window.__CAB_SMOOTH_SHADE = false で従来（面ごとに1色）
+  const _CAB_SMOOTH_CREASE_COS = Math.cos(32 * Math.PI / 180);
+  const _cabSmoothShadeOn = () => !(typeof window !== 'undefined' && window.__CAB_SMOOTH_SHADE === false);
+  const _cabSmoothVBMemo = useRef(new WeakMap()).current;
+  //   返す: Map(面 → 頂点ごとの明るさの列)。ならしても向きが変わらない面（平らな所）は入らない。曲面が無ければ null
+  const _cabSmoothVertexBright = (solid) => {
+    if (!solid || !solid.faces || !_cabSmoothShadeOn()) return null;
+    let m = _cabSmoothVBMemo.get(solid); if (m !== undefined) return m;
+    m = null;
+    if (_cabSmooth(solid) && !_cabIsCyl(solid) && !solid._preview) {
+      const 鍵 = (v) => Math.round(v.x * 64) + ',' + Math.round(v.y * 64) + ',' + Math.round((v.z || 0) * 256);
+      const ns = solid.faces.map(f => { const n = f && f.normal; if (!n) return null; const L = Math.hypot(n.nx || 0, n.ny || 0, n.nz || 0); return L > 1e-9 ? { x: n.nx / L, y: n.ny / L, z: n.nz / L } : null; });
+      const 点の面 = new Map();
+      solid.faces.forEach((f, fi) => { if (!ns[fi] || !f.vertices) return;
+        for (const v of f.vertices) { const k = 鍵(v); let a = 点の面.get(k); if (!a) 点の面.set(k, a = []); if (a[a.length - 1] !== fi) a.push(fi); } });
+      const out = new Map();
+      solid.faces.forEach((f, fi) => {
+        const n0 = ns[fi]; if (!n0 || !f.vertices || f.vertices.length < 3) return;
+        let 変 = false;
+        const bs = f.vertices.map(v => {
+          let sx = 0, sy = 0, sz = 0;
+          for (const gi of (点の面.get(鍵(v)) || [])) { const g = ns[gi]; if (g && g.x * n0.x + g.y * n0.y + g.z * n0.z >= _CAB_SMOOTH_CREASE_COS) { sx += g.x; sy += g.y; sz += g.z; } }
+          const L = Math.hypot(sx, sy, sz);
+          if (!(L > 1e-9)) return _cabFaceBright({ nx: n0.x, ny: n0.y, nz: n0.z });
+          const nv = { nx: sx / L, ny: sy / L, nz: sz / L };
+          if (Math.abs(nv.nx - n0.x) + Math.abs(nv.ny - n0.y) + Math.abs(nv.nz - n0.z) > 1e-4) 変 = true;
+          return _cabFaceBright(nv);
+        });
+        if (変) out.set(f, bs);
+      });
+      if (out.size) m = out;
+    }
+    _cabSmoothVBMemo.set(solid, m);
+    return m;
+  };
+  //   画面の点（P: [{x,y}]）と頂点ごとの明るさ（bs）から、面の中の濃淡（線形のぼかし）を作る。
+  //   明るさを画面の x・y の1次式に当てはめ（最小二乗）、いちばん変わる向きに端から端まで。変わらなければ null
+  const _cabSmoothGrad = (solid, P, bs) => {
+    const n = Math.min(P.length, bs.length); if (n < 3) return null;
+    let mx = 0, my = 0, mb = 0; for (let i = 0; i < n; i++) { mx += P[i].x; my += P[i].y; mb += bs[i]; } mx /= n; my /= n; mb /= n;
+    let sxx = 0, sxy = 0, syy = 0, sxb = 0, syb = 0;
+    for (let i = 0; i < n; i++) { const dx = P[i].x - mx, dy = P[i].y - my, db = bs[i] - mb; sxx += dx * dx; sxy += dx * dy; syy += dy * dy; sxb += dx * db; syb += dy * db; }
+    const det = sxx * syy - sxy * sxy; if (!(Math.abs(det) > 1e-9)) return null;
+    const a = (sxb * syy - syb * sxy) / det, b = (syb * sxx - sxb * sxy) / det, gL = Math.hypot(a, b);
+    if (!(gL > 1e-9)) return null;
+    const ux = a / gL, uy = b / gL;
+    let t0 = Infinity, t1 = -Infinity; for (let i = 0; i < n; i++) { const t = (P[i].x - mx) * ux + (P[i].y - my) * uy; if (t < t0) t0 = t; if (t > t1) t1 = t; }
+    if (!(t1 - t0 > 1e-6)) return null;
+    const 明 = (t) => Math.max(0, Math.min(1, mb + gL * t));
+    const 色 = (t) => _cabFaceLook(solid, 明(t), false).fill;
+    return { x1: mx + ux * t0, y1: my + uy * t0, x2: mx + ux * t1, y2: my + uy * t1, 段: [{ o: 0, 色: 色(t0) }, { o: 1, 色: 色(t1) }] };
+  };
   // 【GPU で奥行きを使うときは、中身の無い建屋の裏落としを掛けない・2026-12-09 ユーザー報告「重い」（自己診断 6fps・1コマの描画の呼び出し 165ms）】
   //   裏落とし（2026-12-08）で、取り込んだ建物の面が全部「向きで描く・描かないが変わる面」に入り、GPU の並べ直しのたびに
   //   数万面の決め（_cabSolidsPlan）をやり直していた（入れ物1つの既定では並べ直しを分けないので1コマに丸ごと乗る）。
@@ -20500,6 +20593,16 @@ window.App = function App() {
             const k = sglParseColor(見.stroke);
             if (k) { stroke = k; lw = 見.strokeWidth; }
           }
+          // 曲面（スイープ・回転・CSG）は頂点ごとの色でなめらかに（_cabSmoothVertexBright）
+          const _滑明 = _cabSmoothVertexBright(solid), _bs = _滑明 && _滑明.get(f);
+          if (_bs && _bs.length === V.length) {
+            const cols = _bs.map(b => { const L = _cabFaceLook(solid, b, false); const q = sglParseColor(L.fill) || c;
+              return [q[0], q[1], q[2], (L.fillOpacity == null ? 1 : L.fillOpacity) * q[3]]; });
+            pieces.push({ pts: V.map(v => ({ x: v.x, y: v.y, z: v.z || 0 })), cols, fill: cols[0], stroke, lw, edges: Array.isArray(f.edges) ? f.edges : null });
+            列.push({ face: f, solid, depth: 0, area2: 0, piece: 番0 + pieces.length - 1, i: 列0 + 列.length,
+              cx: mx - hw, cy: -(my - hh), cz: mz * _zk, Nx, Ny, Nz });
+            continue;
+          }
         }
         // 線を引かない辺（中庭の切れ目・壁のセルの内側の境目）は面の edges を渡す（2026-12-08）
         if (_円 && (f.type === 'top' || f.type === 'bottom')) {
@@ -20612,9 +20715,16 @@ window.App = function App() {
     //   【並べ直しの間引きは既定 0.15秒・2026-11-30】利用者の自己診断（Radeon 780M・建物 約1.4万件）で、毎コマ並べ直すと 10fps、
     //   0.15秒ごとにすると 17fps（いちばん効いた）。動かしている間だけ・止まったら必ず並べ直す。0 で従来（毎コマ）
     const 線なし = !!動いている && typeof window !== 'undefined' && window.__CAB_GL_MOVE_NO_LINES === true;
+    // 【回している間も線を省かずに軽く・2026-12-10 ユーザー回答「回している間も線を省くな。ただし重くなるな」】
+    //   回している間は、不透明な面（中身の無い建屋＝取り込んだ建物の大半）の線を並べ直しの外の「線の層」で描く（solidsGL.js の solidsGLOrder の 静的）。
+    //   並べ直すたびに作って送る番号の約8割（線）が要らなくなる。線は形が変わったときに1回だけ送る。止まったら今まで通り（線も並べ順の中）。
+    //   奥行きを書く描き方のときだけ・平面（作業平面など）がある間は使わない（平面の差し込みと順番を合わせるため）。
+    //   旗 window.__CAB_GL_STATIC_LINES = false で従来（回している間も線を並べ順に入れる）
+    const 線の層 = !!動いている && !線なし && !_平順鍵 && !!G.奥行きあり && typeof solidsGLStaticLines === 'function'
+      && !(typeof window !== 'undefined' && (window.__GL_OPAQUE_DEPTH === false || window.__CAB_GL_STATIC_LINES === false));
     const _間引き設定 = (typeof window !== 'undefined' && Number.isFinite(window.__CAB_GL_SORT_THROTTLE_MS)) ? window.__CAB_GL_SORT_THROTTLE_MS : 150;
     const _間引き = 動いている ? _間引き設定 : 0;
-    const _並べ待ち = _間引き > 0 && G.並べ === D.版 && G.線なし === 線なし && D.並べた時 && (performance.now() - D.並べた時 < _間引き)
+    const _並べ待ち = _間引き > 0 && G.並べ === D.版 && G.線なし === 線なし && G.線の層要求 === 線の層 && D.並べた時 && (performance.now() - D.並べた時 < _間引き)
       && _平順前 === _平順鍵;
     // 【並べ直しを数コマに分ける・2026-11-30 ユーザー報告「回転させるときがやはりじゃっかんカクつく」】
     //   回している間だけ、番号の列を作って送る仕事を1コマ数ms（既定 4ms）ずつ進め、出来上がったら差し替える
@@ -20674,8 +20784,8 @@ window.App = function App() {
       }
     }
     // 終えたコマでは次の仕事を始めない（1コマに重い仕事を重ねない）
-    if (!G.並べ仕事 && !_今終えた && !_並べ待ち && (D.az !== c5[0] || D.el !== c5[1] || G.並べ !== D.版 || G.線なし !== 線なし || _平順前 !== _平順鍵)) {
-      D.並べた時 = performance.now(); G.線なし = 線なし;
+    if (!G.並べ仕事 && !_今終えた && !_並べ待ち && (D.az !== c5[0] || D.el !== c5[1] || G.並べ !== D.版 || G.線なし !== 線なし || G.線の層要求 !== 線の層 || _平順前 !== _平順鍵)) {
+      D.並べた時 = performance.now(); G.線なし = 線なし; G.線の層要求 = 線の層;
       // 【平面は奥行きで隠す・2026-12-09 ユーザー報告「オフセット平面作ったらすこぶる重い」】
       //   GPU が奥行きで前後を決めている間（_GPUで裏落とし不要）は、平面を並び順に差し込まない。建物を全部描いた後に平面を描けば、
       //   建物の後ろの平面（と線）は奥行きで隠れる。差し込みは1面ずつ平面との重なりを調べ、大きな平面だと全部の面が当たる
@@ -20717,7 +20827,7 @@ window.App = function App() {
           const R = _cabGLOrderTyped(D, c5);
           D.内訳 = { 並べと決め: +(performance.now() - _t1).toFixed(1), 数値の列: true };
           D.順の長さ = R.m;
-          solidsGLOrder(G, R.順, R.m, 線なし);
+          solidsGLOrder(G, R.順, R.m, 線なし, 線の層);
           G.並べ = D.版; D.az = c5[0]; D.el = c5[1]; D.描く面 = R.m;
           並べた = true;
           _並べの指紋('一度に', c5[0], c5[1]);
@@ -20744,7 +20854,7 @@ window.App = function App() {
         順[m++] = it.piece;
       }
       D.順の長さ = m;
-      solidsGLOrder(G, 順, m, 線なし);
+      solidsGLOrder(G, 順, m, 線なし, 線の層);
       G.並べ = D.版; D.az = c5[0]; D.el = c5[1]; D.描く面 = m;
       並べた = true;
       }
@@ -20763,7 +20873,7 @@ window.App = function App() {
     //   （窓を1回押すと2〜4回。検査環境では1回押すだけで主スレッド約0.5秒・利用者の GPU でも毎回 全部の面を塗り直す）。
     //   カメラ・形の版・並び・画面の大きさが前に描いたときと同じなら描かない（WebGL は描かなければ前の絵がそのまま出ている）。
     //   旗 window.__CAB_GL_SKIP_SAME = false で従来（毎回描く）
-    const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ, 線なし ? 1 : 0, D.並べた時 || 0, _平順鍵 ? _cabPlanesDrawKey(_平面ら) : '',
+    const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ, 線なし ? 1 : 0, G.静的 ? 1 : 0, D.並べた時 || 0, _平順鍵 ? _cabPlanesDrawKey(_平面ら) : '',
       _occ ? 'occ' + _occ.版 : ''].join('|');
     if (!並べた && cv._描いた && G.最後の鍵 === _鍵 && !(typeof window !== 'undefined' && window.__CAB_GL_SKIP_SAME === false)) {
       if (typeof window !== 'undefined') window.__cabGLSkipped = (window.__cabGLSkipped || 0) + 1;
@@ -20791,6 +20901,7 @@ window.App = function App() {
     cv._描いた = true;
     if (typeof window !== 'undefined') window.__cabGLDrawn = (window.__cabGLDrawn || 0) + 1;
     _sglInfo({ 失敗: null, 面: D.面, 描く面: D.描く面, 頂点: D.頂点, 番号: 三角, 送った: !!G.送った, 並べた, 内訳: D.内訳, 入れ物: G.idxK || 0, 並べた向き: [D.az, D.el],
+      並べた番号: G.番号 || 0, 線の層: G.静的 ? ((G.線の層 && G.線の層.数) || 0) : null,
       並べ直し: ((window.__cabSolidsGLInfo || {}).並べ直し || 0) + (並べた ? 1 : 0), ms: +(performance.now() - t0).toFixed(1) });
     return true;
   };
@@ -20908,7 +21019,9 @@ window.App = function App() {
         }
         const 見 = _cabFaceLook(it.solid, d.面, false);
         const _蓋輪 = _cabIsCyl(it.solid) ? _cabCylCapScreen(it.solid, it.face, _cabCylPz(_cabFaceProjCtx())) : null;   // 円柱の上面・下面は本当の楕円で
+        const _滑明c = !_蓋輪 && _cabSmoothVertexBright(it.solid), _bsc = _滑明c && _滑明c.get(it.face);
         描.push({ P: _蓋輪 || it.projected, fill: 見.fill, alpha: 見.fillOpacity,
+          濃淡: (_bsc && it.projected) ? _cabSmoothGrad(it.solid, it.projected, _bsc) : null,
           stroke: (見.stroke && 見.stroke !== 'none' && 見.strokeWidth > 0) ? 見.stroke : null, lw: 見.strokeWidth,
           継ぎ目: 見.shapeRendering === 'crispEdges',
           // 線を引かない辺（中庭の切れ目・壁のセルの内側の境目・2026-12-08）
@@ -20950,8 +21063,11 @@ window.App = function App() {
       }
       ctx.beginPath();
       if (e.円柱) for (const P of e.円柱) _輪(P); else _輪(e.P);
-      ctx.globalAlpha = e.alpha; ctx.fillStyle = e.fill; ctx.fill();
-      if (e.継ぎ目) { ctx.strokeStyle = e.fill; ctx.lineWidth = 0.5 / ((b.sc || 1) * (b.dpr || 1) * k); ctx.stroke(); }
+      let _塗 = e.fill;
+      if (e.濃淡) { const g = ctx.createLinearGradient(e.濃淡.x1, e.濃淡.y1, e.濃淡.x2, e.濃淡.y2);
+        for (const t of e.濃淡.段) g.addColorStop(t.o, t.色); _塗 = g; }   // 曲面の面の中の濃淡（_cabSmoothGrad）
+      ctx.globalAlpha = e.alpha; ctx.fillStyle = _塗; ctx.fill();
+      if (e.継ぎ目) { ctx.strokeStyle = _塗; ctx.lineWidth = 0.5 / ((b.sc || 1) * (b.dpr || 1) * k); ctx.stroke(); }
       if (e.stroke) { ctx.globalAlpha = 1; ctx.strokeStyle = e.stroke; ctx.lineWidth = e.lw / k;
         if (e.edges && !e.円柱) {   // 線を引かない辺がある面は、引く辺だけを線にする
           ctx.beginPath(); const n = e.P.length;
@@ -20997,6 +21113,9 @@ window.App = function App() {
     }
     r.cam5 = cam5; r.az = camAz; r.el = camEl;
     const 輪中 = !!r.輪 && (now - r.輪 < _CAB_SETTLE_MS);
+    // 【回している間は建物の名前を出さない・2026-12-10 ユーザー回答「回している間名前は隠れてよい」】
+    //   回す（orbiting）でカメラが実際に動いた間だけ。ずらす（panning）・ホイールでは隠さない。名前の層がこれを読む
+    if (typeof window !== 'undefined') window.__cabOrbiting = !!(drag && drag.orbiting && r.動いた);
     // 止まったら作り直すための目覚まし（描き直しの予約だけ。値は変えない）
     useEffect(() => {
       if (!輪中) return undefined;
@@ -21832,6 +21951,24 @@ window.App = function App() {
   //   何も描いていなければ作図の状態を抜ける（いまの〔🏗 ON〕を押して切ったのと同じ）
   const スケッチを終了 = () => {
     if (!bldEditMode) return;
+    // 【描いた物は残してスケッチを終える・2026-12-10】線を何本も持つ作りで、線か点が1つでもあれば
+    //   Esc と同じ片付け（描きかけの線は開いた線として残す・閉じられる輪郭なら閉じる）をして、面を選ぶ状態にし、
+    //   ツールバーをソリッドのタブへ戻す。何も描いていなければ従来どおり作図をやめる
+    if (_スケッチの終了で残すか() && _複数の線か() && bldDrawMode === 'sweep' && sweepProfile === 'draw') {
+      const 点 = polyPoints || [];
+      const 何か = (sketchCurves || []).length > 0 || 点.length >= 2 || sketchDone;
+      if (何か) {
+        if (!sketchDone && 輪郭は面か) 輪郭を完成させる();
+        else if (!sketchDone) {
+          if (点.length >= 2) setSketchCurves(prev => [...prev, { 点: 点.map(_点を写す), 閉: false }]);
+          setPolyPoints([]); setSketchSelecting(true);
+        }
+        setPolyMousePos(null); setArc3Pending(null); set形の控え(null); setSketchNum(null);
+        if (修正の道具[sketchSegTool]) setSketchSegTool('line');
+        setSketchFinished(true);
+        return;
+      }
+    }
     if (bldDrawMode === 'sweep' && sweepProfile === 'draw' && !sketchDone && 輪郭は面か) {
       輪郭を完成させる(); return; }
     if (bldDrawMode === 'sweep' && sketchDone) return;
@@ -22061,13 +22198,26 @@ window.App = function App() {
   };
   const ツールバーの入力 = () => ({
     作図中: bldEditMode, 描き方: bldDrawMode, 操作: sweepMode, 面ができた: sketchDone,
+    スケッチを終えた: !!(sketchFinished && _スケッチの終了で残すか()),
     断面: sweepProfile, 道具: sketchSegTool, 選んだ建屋: selectedBld, 断面の型ら,
     平面を選んでいる: 面を選んでいる最中か(), 左下に案内: !古い行を3次元図に出すか(),
     スケッチ中: _スケッチ中か(), オフセット平面を始める,
-    スケッチを始める, スケッチを終了, 操作を選ぶ: 操作を始める, 操作を選べるか: ツールバーで操作が押せるか,
+    スケッチを始める, スケッチを終了, 操作を選べるか: ツールバーで操作が押せるか,
+    // 【スケッチ中に押し出しなどを押したらスケッチを終える・2026-12-10 ユーザー回答「スケッチのタブに入れるかは fusion360 を参照しろ」】
+    //   Fusion 360 では、スケッチ中もソリッドのタブ（押し出し・スイープなど）を使え、立体を作るコマンドを押すとスケッチが自動で終わり、
+    //   スケッチのタブが消える（押し出し・スイープはスケッチのタブには置かない）。押せたときだけ〔スケッチを終了〕と同じ印を立てる
+    //   （描いた線と面は残る）。旗 window.__SKETCH_OP_FINISHES = false で従来（操作の間もスケッチのタブが残る）
+    操作を選ぶ: (k) => {
+      const 押せる = !!(操作が押せるか(k) && 操作が押せるか(k).可);
+      const r = 操作を始める(k);
+      if (押せる && _スケッチの終了で残すか() && _複数の線か() && bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw'
+          && !(typeof window !== 'undefined' && window.__SKETCH_OP_FINISHES === false)) setSketchFinished(true);
+      return r;
+    },
     輪郭オフセットを始める, 輪郭オフセットが押せるか,
     描き方を選ぶ: (k) => 描き方を選ぶ(k),
     道具を選ぶ: (k) => {
+      setSketchFinished(false);   // 描く道具を選んだらスケッチに戻る（〔スケッチを終了〕の印を外す）
       // 修正の道具（トリム）は描いた線を直すので、描きかけの線を線の一覧へ移し、選んでいた面を外してから
       if (修正の道具[k]) { if (!_修正の道具が有効か(k)) return; 描きかけを線にする(); setSketchSegTool(k); setSketchSelecting(false); return; }
       if (bldDrawMode !== 'sweep' || sweepProfile !== 'draw') { setSweepProfile('draw'); 輪郭を描き始める(); }
@@ -22791,6 +22941,9 @@ window.App = function App() {
           if (_外P.some(o => !o)) return null;
           const _dimEdges = [];
           _外P.forEach((b3, bi3) => {
+            // 円の棟は直径の寸法1本（外接の四角の4辺の代わり）
+            const _円D = _bldDiameterDimOn() ? _bldCircleOf(blocks[bi3]) : null;
+            if (_円D) { _dimEdges.push(_bldDiameterEdge(_円D, _mppP)); return; }
             const q = b3.points;
             for (let j = 0; j < q.length; j++) {
               const p1 = q[j], p2 = q[(j + 1) % q.length];
@@ -22799,6 +22952,13 @@ window.App = function App() {
                 m: Math.hypot(p2.x - p1.x, p2.y - p1.y) * _mppP });
             }
           });
+          // 【字の大きさは建屋の一番長い辺にそろえる・2026-12-10】辺ごとに決めると、引いた状態では短い辺（28.8m）だけ
+          //   「読めない大きさ」で消え、長い辺（43.2m）だけ残っていた（12/09 から検査 D2 が不合格）。3次元図と同じく
+          //   全部の辺に同じ基準を渡し、出るときは全部出る・消えるときは全部消える。旗 window.__BLD_DIM_PLAN_SHARED_REF = false で従来
+          if (!(typeof window !== 'undefined' && window.__BLD_DIM_PLAN_SHARED_REF === false) && _dimEdges.length) {
+            const _refP = Math.max(..._dimEdges.map(e => Math.hypot(e.x2 - e.x1, e.y2 - e.y1)));
+            _dimEdges.forEach(e => { if (e.ref == null) e.ref = _refP; });
+          }
           return _bldDimLabels({ keyPrefix: 'p' + bid, edges: _dimEdges, zoom: planZoom, color: '#2563EB',
             inside: (x, y) => _外P.some(b4 => _ptInPoly(b4.points, x, y)) });
         })()}
@@ -26883,10 +27043,17 @@ window.App = function App() {
                 // 線を引かない辺がある面（中庭の切れ目・壁のセルの内側の境目・2026-12-08）は、塗りの多角形には線を引かず、
                 //   引く辺だけを別の path で引く（_辺の線＝平面の切り口と同じ部品）
                 const _切れ目 = Array.isArray(face.edges) && face.edges.some(e => e === false) && _見2.stroke && _見2.stroke !== 'none';
+                // 曲面の面の中の濃淡（_cabSmoothVertexBright・_cabSmoothGrad）。光らせているときは単色
+                const _滑明s = !_蓋輪 && !_光る && _cabSmoothVertexBright(solid), _bss = _滑明s && _滑明s.get(face);
+                const _濃s = (_bss && projected) ? _cabSmoothGrad(solid, projected, _bss) : null;
+                const _濃id = _濃s ? ('smg_' + String(solid.id).replace(/[^\w-]/g, '_') + '_' + String(face.id).replace(/[^\w-]/g, '_') + (_層名 || '')) : null;
                 return (<React.Fragment key={`sff_${solid.id}_${face.id}`}>
+                  {_濃s ? (<defs><linearGradient id={_濃id} gradientUnits="userSpaceOnUse" x1={_濃s.x1} y1={_濃s.y1} x2={_濃s.x2} y2={_濃s.y2}>
+                    {_濃s.段.map((t, k) => <stop key={k} offset={t.o} stopColor={t.色} />)}</linearGradient></defs>) : null}
                   <polygon key={`sf_${solid.id}_${face.id}`} {...(_常 ? { 'data-cab-face-proxy': '1', opacity: _光る ? 1 : 0 } : {})}
                     points={pts}
-                    fill={_見2.fill}
+                    {...(_濃s ? { 'data-smooth-shade': '1' } : {})}
+                    fill={_濃s ? 'url(#' + _濃id + ')' : _見2.fill}
                     fillOpacity={_見2.fillOpacity}
                     stroke={_切れ目 ? 'none' : _見2.stroke}
                     strokeWidth={_見2.strokeWidth}
@@ -27058,6 +27225,40 @@ window.App = function App() {
               const _zBm = Math.min(..._bs.map(b => b.zBottom || 0));
               const _zTm = Math.max(..._bs.map(b => b.zTop != null ? b.zTop : NEW_BLD_H_M));
               const _P = (gx, gy, zm) => proj(gx, gy, _bldZPx(zm));
+              // 【円の棟は直径1本＋高さ・2026-12-10 ユーザー回答「直径を1本に」】手前の接線（見た目の幅いっぱい）に沿った直径と、
+              //   見た目の右端から上への高さ。円かどうかは平面図と同じ _bldCircleOf。棟が1つの建屋だけ（くっついた棟は従来どおり辺ごと）
+              const _生 = flatBlocks.filter(b => b.buildingId === selectedBld);
+              const _円3 = (_bldDiameterDimOn() && _生.length === 1) ? _bldCircleOf(_生[0]) : null;
+              let _寸法の辺 = null, _寸法の内 = null;
+              if (_円3) {
+                const { cx, cy, r } = _円3;
+                const o = _P(cx, cy, _zBm), ex = _P(cx + 1, cy, _zBm), ey = _P(cx, cy + 1, _zBm), ez = _P(cx, cy, _zTm);
+                const u = { x: ex.x - o.x, y: ex.y - o.y }, v = { x: ey.x - o.x, y: ey.y - o.y }, a = { x: ez.x - o.x, y: ez.y - o.y };
+                const aL = Math.hypot(a.x, a.y);
+                // 見た目の左右の端の向き t0（円の接線が縦と平行になる角度）。真上から見ているときは画面の横向き
+                const cr = (w) => w.x * a.y - w.y * a.x;
+                const t0 = aL > 0.3 ? Math.atan2(cr(v), cr(u)) : Math.atan2(-(u.y), u.x) ;
+                // 手前（奥行きが小さい側）へ向く単位ベクトル
+                const dP = _P(cx + Math.cos(t0 + Math.PI / 2), cy + Math.sin(t0 + Math.PI / 2), _zBm).depth;
+                const dM = _P(cx + Math.cos(t0 - Math.PI / 2), cy + Math.sin(t0 - Math.PI / 2), _zBm).depth;
+                const sg = dP <= dM ? 1 : -1, fx = Math.cos(t0 + sg * Math.PI / 2), fy = Math.sin(t0 + sg * Math.PI / 2);
+                const g1 = { x: cx + r * Math.cos(t0) + r * fx, y: cy + r * Math.sin(t0) + r * fy };
+                const g2 = { x: cx - r * Math.cos(t0) + r * fx, y: cy - r * Math.sin(t0) + r * fy };
+                const A = _P(g1.x, g1.y, _zBm), B = _P(g2.x, g2.y, _zBm);
+                const 径 = Object.assign(_bldDiameterEdge(_円3, _mpp3), { x1: A.x, y1: A.y, x2: B.x, y2: B.y });
+                const _eds3 = [径];
+                if (aL > 0.3) {   // 高さ: 見た目の右端（円の上の点）から上へ
+                  const s1 = { x: cx + r * Math.cos(t0), y: cy + r * Math.sin(t0) }, s2 = { x: cx - r * Math.cos(t0), y: cy - r * Math.sin(t0) };
+                  const S1 = _P(s1.x, s1.y, _zBm), S2 = _P(s2.x, s2.y, _zBm), 右 = S1.x >= S2.x ? s1 : s2, R = S1.x >= S2.x ? S1 : S2;
+                  const RT = _P(右.x, 右.y, _zTm);
+                  _eds3.push({ x1: R.x, y1: R.y, x2: RT.x, y2: RT.y, m: _zTm - _zBm });
+                }
+                const _ref3 = Math.hypot(B.x - A.x, B.y - A.y);
+                _eds3.forEach(e => { e.ref = _ref3; });
+                const _円の点 = [];
+                for (let k = 0; k < 48; k++) { const t = k / 48 * Math.PI * 2; const q = _P(cx + r * Math.cos(t), cy + r * Math.sin(t), _zBm); _円の点.push(q); }
+                _寸法の辺 = _eds3; _寸法の内 = (x, y) => _ptInPoly(_円の点, x, y);
+              } else {
               const _cand = [];
               _bs.forEach((b, bi) => {
                 const q = b.points;
@@ -27098,11 +27299,14 @@ window.App = function App() {
               _eds.push({ x1: _best.x, y1: _best.y, x2: _top.x, y2: _top.y, m: _zTm - _zBm });
               _eds.forEach(e => { e.ref = _refLen; });
               const _polys = _bs.map(b => b.points.map(g => _P(g.x, g.y, _zBm)));
+              _寸法の辺 = _eds; _寸法の内 = (x, y) => _polys.some(pl => _ptInPoly(pl, x, y));
+              }
+              // 円の棟も箱の棟も、寸法を作るのはここ1か所（平面・断面・側面・3次元で同じ関数）。
               // zoom には viewBox→画面の縮尺 cabSvgScale を渡す（camZoom ではない。
               // camZoom は図の中の拡大で project3D が既に座標へ掛けており、渡すと二重に効く）。
               // 横長の窓だと meet で 0.57 倍ほど縮むので、これが無いと文字が読めない
-              return _bldDimLabels({ keyPrefix: 'c' + selectedBld, edges: _eds, zoom: (cabSvgScale || 1), color: '#2563EB',
-                inside: (x, y) => _polys.some(pl => _ptInPoly(pl, x, y)) });
+              return _bldDimLabels({ keyPrefix: 'c' + selectedBld, edges: _寸法の辺, zoom: (cabSvgScale || 1), color: '#2563EB',
+                inside: _寸法の内 });
             })()}
             {/* 【3次元図の機器はここでは描かない・2026-09-04】
                 機器をこのSVG（下のレイヤー）に描き、盤を canvas（zIndex 37）に描いていたため、
@@ -28379,9 +28583,12 @@ window.App = function App() {
               const _bx = cabRef.current ? cabRef.current.getBoundingClientRect() : null;
               return [_camNow().join(','), cabSvgScale, _bx ? _bx.width : 0, _bx ? _bx.height : 0, _cabBldNameGeo(),
                 uiSettingValue(uiSettings, 'bldNameShow'), _hovBldIdNow, selectedBld, cabOccStore.get(), _cabHillActive(),
-                !!(typeof window !== 'undefined' && window.__cabMoving), _cabOccReady(), 置いた物が入力を受けるか(), _bldNameUnifiedOn(), nameFadeStore.get().v];
+                !!(typeof window !== 'undefined' && window.__cabMoving), _cabOccReady(), 置いた物が入力を受けるか(), _bldNameUnifiedOn(), nameFadeStore.get().v,
+                _cabNamesHiddenByOrbit()];
             })(), () => (() => {
               if (typeof pdcLabelMetrics !== 'function') return null;
+              // 回している間は名前を出さない（候補も作らない＝名前の仕事をしない）。止めたら出す
+              if (_cabNamesHiddenByOrbit()) return null;
               // 【3つの図で同じ見え方・2026-12-03】当てた建物・選んだ建物は必ず。設定「寄ったら出す」なら、文字が建物に収まるほど寄った建物を
               //   手前から、文字どうしが重ならない分だけ。手前の建物に隠れた名前は出さない（地図のラベルと同じ作り）。決めるのは pdcBldNamePick 1つ
               if (_bldNameUnifiedOn()) {
