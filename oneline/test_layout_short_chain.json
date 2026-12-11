@@ -1,0 +1,67 @@
+{
+  "generators": [
+    { "id": "generator0", "x": 300, "y": 600, "name": "GH1", "labelRotation": 0, "labelTransform": "", "labelX": 0, "labelY": 35, "circleStroke": "black", "outlineStroke": "white", "yellowOutlineDisplay": "" },
+    { "id": "generator1", "x": 350, "y": 600, "name": "GH2", "labelRotation": 0, "labelTransform": "", "labelX": 0, "labelY": 35, "circleStroke": "black", "outlineStroke": "white", "yellowOutlineDisplay": "" },
+    { "id": "generator2", "x": 400, "y": 600, "name": "GH3", "labelRotation": 0, "labelTransform": "", "labelX": 0, "labelY": 35, "circleStroke": "black", "outlineStroke": "white", "yellowOutlineDisplay": "" },
+    { "id": "generator3", "x": 700, "y": 600, "name": "GK1", "labelRotation": 0, "labelTransform": "", "labelX": 0, "labelY": 35, "circleStroke": "black", "outlineStroke": "white", "yellowOutlineDisplay": "" },
+    { "id": "generator4", "x": 770, "y": 600, "name": "GK2", "labelRotation": 0, "labelTransform": "", "labelX": 0, "labelY": 35, "circleStroke": "black", "outlineStroke": "white", "yellowOutlineDisplay": "" },
+    { "id": "generator5", "x": 840, "y": 600, "name": "GK3", "labelRotation": 0, "labelTransform": "", "labelX": 0, "labelY": 35, "circleStroke": "black", "outlineStroke": "white", "yellowOutlineDisplay": "" }
+  ],
+  "breakers": [
+    { "id": "breaker0", "x": 300, "y": 200, "state": "on", "name": "52A", "labelRotation": 0, "labelTransform": "", "labelX": 20, "labelY": 0, "rotation": 0, "orientation": "vertical", "width": 20, "height": 40, "rectX": -10, "rectY": -20, "labelOffLocalX": 0, "labelOffLocalY": 0 },
+    { "id": "breaker1", "x": 300, "y": 250, "state": "on", "name": "52B", "labelRotation": 0, "labelTransform": "", "labelX": 20, "labelY": 0, "rotation": 0, "orientation": "vertical", "width": 20, "height": 40, "rectX": -10, "rectY": -20, "labelOffLocalX": 0, "labelOffLocalY": 0 },
+    { "id": "breaker2", "x": 300, "y": 300, "state": "on", "name": "52C", "labelRotation": 0, "labelTransform": "", "labelX": 20, "labelY": 0, "rotation": 0, "orientation": "vertical", "width": 20, "height": 40, "rectX": -10, "rectY": -20, "labelOffLocalX": 0, "labelOffLocalY": 0 },
+    { "id": "breaker3", "x": 700, "y": 200, "state": "on", "name": "52D", "labelRotation": 0, "labelTransform": "", "labelX": 20, "labelY": 0, "rotation": 0, "orientation": "vertical", "width": 20, "height": 40, "rectX": -10, "rectY": -20, "labelOffLocalX": 0, "labelOffLocalY": 0 },
+    { "id": "breaker4", "x": 700, "y": 270, "state": "on", "name": "52E", "labelRotation": 0, "labelTransform": "", "labelX": 20, "labelY": 0, "rotation": 0, "orientation": "vertical", "width": 20, "height": 40, "rectX": -10, "rectY": -20, "labelOffLocalX": 0, "labelOffLocalY": 0 },
+    { "id": "breaker5", "x": 700, "y": 340, "state": "on", "name": "52F", "labelRotation": 0, "labelTransform": "", "labelX": 20, "labelY": 0, "rotation": 0, "orientation": "vertical", "width": 20, "height": 40, "rectX": -10, "rectY": -20, "labelOffLocalX": 0, "labelOffLocalY": 0 },
+    { "id": "breaker6", "x": 1000, "y": 200, "state": "on", "name": "52G", "labelRotation": 0, "labelTransform": "", "labelX": 20, "labelY": 0, "rotation": 0, "orientation": "vertical", "width": 20, "height": 40, "rectX": -10, "rectY": -20, "labelOffLocalX": 0, "labelOffLocalY": 0 },
+    { "id": "breaker7", "x": 1000, "y": 350, "state": "on", "name": "52H", "labelRotation": 0, "labelTransform": "", "labelX": 20, "labelY": 0, "rotation": 0, "orientation": "vertical", "width": 20, "height": 40, "rectX": -10, "rectY": -20, "labelOffLocalX": 0, "labelOffLocalY": 0 }
+  ],
+  "groupMiniBoxes": [],
+  "wires": [
+    { "id": "wire0", "x": 300, "y": 220, "length": 10, "angle": 0, "connection": {
+      "start": { "x": 300, "y": 220, "targetType": "breaker", "targetId": "breaker0", "point": "bottom" },
+      "end": { "x": 300, "y": 230, "targetType": "breaker", "targetId": "breaker1", "point": "top" } } },
+    { "id": "wire1", "x": 300, "y": 270, "length": 10, "angle": 0, "connection": {
+      "start": { "x": 300, "y": 270, "targetType": "breaker", "targetId": "breaker1", "point": "bottom" },
+      "end": { "x": 300, "y": 280, "targetType": "breaker", "targetId": "breaker2", "point": "top" } } },
+    { "id": "wire2", "x": 700, "y": 220, "length": 30, "angle": 0, "connection": {
+      "start": { "x": 700, "y": 220, "targetType": "breaker", "targetId": "breaker3", "point": "bottom" },
+      "end": { "x": 700, "y": 250, "targetType": "breaker", "targetId": "breaker4", "point": "top" } } },
+    { "id": "wire3", "x": 700, "y": 290, "length": 30, "angle": 0, "connection": {
+      "start": { "x": 700, "y": 290, "targetType": "breaker", "targetId": "breaker4", "point": "bottom" },
+      "end": { "x": 700, "y": 320, "targetType": "breaker", "targetId": "breaker5", "point": "top" } } },
+    { "id": "wire4", "x": 320, "y": 600, "length": 10, "angle": -90, "connection": {
+      "start": { "x": 320, "y": 600, "targetType": "generator", "targetId": "generator0", "point": "right" },
+      "end": { "x": 330, "y": 600, "targetType": "generator", "targetId": "generator1", "point": "left" } } },
+    { "id": "wire5", "x": 370, "y": 600, "length": 10, "angle": -90, "connection": {
+      "start": { "x": 370, "y": 600, "targetType": "generator", "targetId": "generator1", "point": "right" },
+      "end": { "x": 380, "y": 600, "targetType": "generator", "targetId": "generator2", "point": "left" } } },
+    { "id": "wire6", "x": 720, "y": 600, "length": 30, "angle": -90, "connection": {
+      "start": { "x": 720, "y": 600, "targetType": "generator", "targetId": "generator3", "point": "right" },
+      "end": { "x": 750, "y": 600, "targetType": "generator", "targetId": "generator4", "point": "left" } } },
+    { "id": "wire7", "x": 790, "y": 600, "length": 30, "angle": -90, "connection": {
+      "start": { "x": 790, "y": 600, "targetType": "generator", "targetId": "generator4", "point": "right" },
+      "end": { "x": 820, "y": 600, "targetType": "generator", "targetId": "generator5", "point": "left" } } },
+    { "id": "wire8", "x": 1000, "y": 220, "length": 10, "angle": 0, "connection": {
+      "start": { "x": 1000, "y": 220, "targetType": "breaker", "targetId": "breaker6", "point": "bottom" },
+      "end": { "x": 1000, "y": 230, "targetType": "wire", "targetId": "wire9", "point": "start" } } },
+    { "id": "wire9", "x": 1000, "y": 230, "length": 100, "angle": 0, "connection": {
+      "start": { "x": 1000, "y": 230, "targetType": "wire", "targetId": "wire8", "point": "end" },
+      "end": { "x": 1000, "y": 330, "targetType": "breaker", "targetId": "breaker7", "point": "top" } } }
+  ],
+  "groups": [],
+  "connections": {
+    "wire0": { "start": { "x": 300, "y": 220, "targetType": "breaker", "targetId": "breaker0", "point": "bottom" }, "end": { "x": 300, "y": 230, "targetType": "breaker", "targetId": "breaker1", "point": "top" } },
+    "wire1": { "start": { "x": 300, "y": 270, "targetType": "breaker", "targetId": "breaker1", "point": "bottom" }, "end": { "x": 300, "y": 280, "targetType": "breaker", "targetId": "breaker2", "point": "top" } },
+    "wire2": { "start": { "x": 700, "y": 220, "targetType": "breaker", "targetId": "breaker3", "point": "bottom" }, "end": { "x": 700, "y": 250, "targetType": "breaker", "targetId": "breaker4", "point": "top" } },
+    "wire3": { "start": { "x": 700, "y": 290, "targetType": "breaker", "targetId": "breaker4", "point": "bottom" }, "end": { "x": 700, "y": 320, "targetType": "breaker", "targetId": "breaker5", "point": "top" } },
+    "wire4": { "start": { "x": 320, "y": 600, "targetType": "generator", "targetId": "generator0", "point": "right" }, "end": { "x": 330, "y": 600, "targetType": "generator", "targetId": "generator1", "point": "left" } },
+    "wire5": { "start": { "x": 370, "y": 600, "targetType": "generator", "targetId": "generator1", "point": "right" }, "end": { "x": 380, "y": 600, "targetType": "generator", "targetId": "generator2", "point": "left" } },
+    "wire6": { "start": { "x": 720, "y": 600, "targetType": "generator", "targetId": "generator3", "point": "right" }, "end": { "x": 750, "y": 600, "targetType": "generator", "targetId": "generator4", "point": "left" } },
+    "wire7": { "start": { "x": 790, "y": 600, "targetType": "generator", "targetId": "generator4", "point": "right" }, "end": { "x": 820, "y": 600, "targetType": "generator", "targetId": "generator5", "point": "left" } },
+    "wire8": { "start": { "x": 1000, "y": 220, "targetType": "breaker", "targetId": "breaker6", "point": "bottom" }, "end": { "x": 1000, "y": 230, "targetType": "wire", "targetId": "wire9", "point": "start" } },
+    "wire9": { "start": { "x": 1000, "y": 230, "targetType": "wire", "targetId": "wire8", "point": "end" }, "end": { "x": 1000, "y": 330, "targetType": "breaker", "targetId": "breaker7", "point": "top" } }
+  },
+  "selectionState": { "selectedBreaker": null, "selectedWire": null, "selectedGenerator": null }
+}

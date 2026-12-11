@@ -1,0 +1,4610 @@
+{
+  "generators": [
+    {
+      "id": "generator0",
+      "x": 180,
+      "y": 130,
+      "name": "G",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 30,
+      "labelY": 0,
+      "circleStroke": "black",
+      "outlineStroke": "white",
+      "yellowOutlineDisplay": ""
+    },
+    {
+      "id": "generator1",
+      "x": 180,
+      "y": 210,
+      "name": "G",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 30,
+      "labelY": 0,
+      "circleStroke": "black",
+      "outlineStroke": "white",
+      "yellowOutlineDisplay": ""
+    },
+    {
+      "id": "generator2",
+      "x": 270,
+      "y": 630,
+      "name": "G",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 30,
+      "labelY": 0,
+      "circleStroke": "red",
+      "outlineStroke": "white",
+      "yellowOutlineDisplay": ""
+    }
+  ],
+  "breakers": [
+    {
+      "id": "breaker0",
+      "x": 270,
+      "y": 280,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker1",
+      "x": 270,
+      "y": 380,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker2",
+      "x": 270,
+      "y": 540,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker3",
+      "x": 330,
+      "y": 540,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker4",
+      "x": 390,
+      "y": 540,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker5",
+      "x": 450,
+      "y": 540,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker6",
+      "x": 510,
+      "y": 540,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker7",
+      "x": 560,
+      "y": 540,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker8",
+      "x": 620,
+      "y": 540,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker9",
+      "x": 680,
+      "y": 540,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker10",
+      "x": 740,
+      "y": 540,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker11",
+      "x": 640,
+      "y": 280,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker12",
+      "x": 640,
+      "y": 380,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker13",
+      "x": 540,
+      "y": 280,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker14",
+      "x": 540,
+      "y": 380,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker15",
+      "x": 510,
+      "y": 970,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker16",
+      "x": 1230,
+      "y": 1060,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker17",
+      "x": 480,
+      "y": 1140,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker18",
+      "x": 540,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker19",
+      "x": 600,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker20",
+      "x": 660,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker21",
+      "x": 730,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker22",
+      "x": 790,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker23",
+      "x": 150,
+      "y": 1030,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker24",
+      "x": 210,
+      "y": 1030,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker26",
+      "x": 850,
+      "y": 1140,
+      "state": "off",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker27",
+      "x": 910,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker28",
+      "x": 970,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker29",
+      "x": 1030,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker30",
+      "x": 1100,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker31",
+      "x": 1160,
+      "y": 1140,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 3.140380859375,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 3.140380859375
+    },
+    {
+      "id": "breaker25",
+      "x": 810,
+      "y": 380,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker32",
+      "x": 560,
+      "y": 970,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker33",
+      "x": 620,
+      "y": 970,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker34",
+      "x": 470,
+      "y": 970,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    },
+    {
+      "id": "breaker35",
+      "x": 450,
+      "y": 810,
+      "state": "on",
+      "name": "52",
+      "labelRotation": 0,
+      "labelTransform": "",
+      "labelX": 20,
+      "labelY": 0,
+      "rotation": 0,
+      "orientation": "vertical",
+      "width": 20,
+      "height": 40,
+      "rectX": -10,
+      "rectY": -20,
+      "labelOffLocalX": 0,
+      "labelOffLocalY": 0
+    }
+  ],
+  "groupMiniBoxes": [],
+  "wires": [
+    {
+      "id": "wire0",
+      "x": 200,
+      "y": 130,
+      "length": 550,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "x": 200,
+          "y": 130,
+          "targetType": "generator",
+          "targetId": "generator0",
+          "point": "right"
+        },
+        "end": null,
+        "lineConnections": [
+          {
+            "wireId": "wire3",
+            "endpoint": "start",
+            "x": 270,
+            "y": 130,
+            "t": 0.12727272727272726
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire3",
+      "x": 270,
+      "y": 130,
+      "length": 130,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire0",
+          "point": "line",
+          "x": 270,
+          "y": 130,
+          "t": 0.12727272727272726
+        },
+        "end": {
+          "x": 270,
+          "y": 260,
+          "targetType": "breaker",
+          "targetId": "breaker0",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire2",
+      "x": 200,
+      "y": 210,
+      "length": 550,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "x": 200,
+          "y": 210,
+          "targetType": "generator",
+          "targetId": "generator1",
+          "point": "right"
+        },
+        "end": null,
+        "lineConnections": [
+          {
+            "wireId": "wire72",
+            "endpoint": "end",
+            "x": 640,
+            "y": 210
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire4",
+      "x": 270,
+      "y": 300,
+      "length": 60,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 270,
+          "y": 300,
+          "targetType": "breaker",
+          "targetId": "breaker0",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 270,
+          "y": 320,
+          "targetType": "breaker",
+          "targetId": "breaker1",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire5",
+      "x": 270,
+      "y": 400,
+      "length": 120,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 270,
+          "y": 360,
+          "targetType": "breaker",
+          "targetId": "breaker1",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 270,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker2",
+          "point": "top"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire9",
+            "endpoint": "end",
+            "x": 270,
+            "y": 490,
+            "t": 0.75
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire6",
+      "x": 270,
+      "y": 560,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 270,
+          "y": 560,
+          "targetType": "breaker",
+          "targetId": "breaker2",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 270,
+          "y": 610,
+          "targetType": "generator",
+          "targetId": "generator2",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire7",
+      "x": 330,
+      "y": 520,
+      "length": 30,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 330,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker3",
+          "point": "top"
+        },
+        "end": {
+          "x": 330,
+          "y": 490,
+          "targetType": "wire",
+          "targetId": "wire9",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire9",
+      "x": 390,
+      "y": 490,
+      "length": 120,
+      "angle": 90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire10",
+          "point": "start"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire5",
+          "point": "line",
+          "x": 270,
+          "y": 490,
+          "t": 0.75
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire7",
+            "endpoint": "end",
+            "x": 330,
+            "y": 490
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire10",
+      "x": 390,
+      "y": 490,
+      "length": 30,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire9",
+          "point": "start"
+        },
+        "end": {
+          "x": 390,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker4",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire12",
+      "x": 390,
+      "y": 560,
+      "length": 40,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 390,
+          "y": 560,
+          "targetType": "breaker",
+          "targetId": "breaker4",
+          "point": "bottom"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire15",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire15",
+      "x": 390,
+      "y": 600,
+      "length": 60,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire12",
+          "point": "end"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire17",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire14",
+      "x": 330,
+      "y": 560,
+      "length": 40,
+      "angle": 0,
+      "connection": {
+        "start": null,
+        "end": null
+      }
+    },
+    {
+      "id": "wire17",
+      "x": 450,
+      "y": 600,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire15",
+          "point": "end"
+        },
+        "end": {
+          "x": 450,
+          "y": 560,
+          "targetType": "breaker",
+          "targetId": "breaker5",
+          "point": "bottom"
+        }
+      }
+    },
+    {
+      "id": "wire19",
+      "x": 450,
+      "y": 520,
+      "length": 30,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 450,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker5",
+          "point": "top"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire21",
+      "x": 450,
+      "y": 490,
+      "length": 290,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire19",
+          "point": "end"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire23",
+          "point": "start"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire25",
+            "endpoint": "end",
+            "x": 680,
+            "y": 490
+          },
+          {
+            "wireId": "wire27",
+            "endpoint": "end",
+            "x": 620,
+            "y": 490
+          },
+          {
+            "wireId": "wire34",
+            "endpoint": "end",
+            "x": 560,
+            "y": 490
+          },
+          {
+            "wireId": "wire64",
+            "endpoint": "end",
+            "x": 510,
+            "y": 490
+          },
+          {
+            "wireId": "wire71",
+            "endpoint": "end",
+            "x": 590,
+            "y": 490,
+            "t": 0.4827586206896552
+          },
+          {
+            "wireId": "wire74",
+            "endpoint": "end",
+            "x": 730,
+            "y": 490,
+            "t": 0.9655172413793104
+          },
+          {
+            "wireId": "wire275",
+            "endpoint": "start",
+            "x": 480,
+            "y": 490,
+            "t": 0.10344827586206896
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire23",
+      "x": 740,
+      "y": 490,
+      "length": 30,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "end"
+        },
+        "end": {
+          "x": 740,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker10",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire25",
+      "x": 680,
+      "y": 520,
+      "length": 30,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 680,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker9",
+          "point": "top"
+        },
+        "end": {
+          "x": 680,
+          "y": 490,
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire27",
+      "x": 620,
+      "y": 520,
+      "length": 30,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 620,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker8",
+          "point": "top"
+        },
+        "end": {
+          "x": 620,
+          "y": 490,
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire29",
+      "x": 740,
+      "y": 560,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 740,
+          "y": 560,
+          "targetType": "breaker",
+          "targetId": "breaker10",
+          "point": "bottom"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire31",
+      "x": 680,
+      "y": 560,
+      "length": 310,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 680,
+          "y": 560,
+          "targetType": "breaker",
+          "targetId": "breaker9",
+          "point": "bottom"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire92",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire32",
+      "x": 620,
+      "y": 560,
+      "length": 390,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 620,
+          "y": 560,
+          "targetType": "breaker",
+          "targetId": "breaker8",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 620,
+          "y": 950,
+          "targetType": "breaker",
+          "targetId": "breaker33",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire33",
+      "x": 560,
+      "y": 560,
+      "length": 390,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 560,
+          "y": 560,
+          "targetType": "breaker",
+          "targetId": "breaker7",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 560,
+          "y": 950,
+          "targetType": "breaker",
+          "targetId": "breaker32",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire34",
+      "x": 560,
+      "y": 520,
+      "length": 30,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 560,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker7",
+          "point": "top"
+        },
+        "end": {
+          "x": 560,
+          "y": 490,
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire64",
+      "x": 510,
+      "y": 520,
+      "length": 30,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 510,
+          "y": 520,
+          "targetType": "breaker",
+          "targetId": "breaker6",
+          "point": "top"
+        },
+        "end": {
+          "x": 510,
+          "y": 490,
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire65",
+      "x": 510,
+      "y": 560,
+      "length": 390,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 510,
+          "y": 560,
+          "targetType": "breaker",
+          "targetId": "breaker6",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 510,
+          "y": 950,
+          "targetType": "breaker",
+          "targetId": "breaker15",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire66",
+      "x": 640,
+      "y": 300,
+      "length": 60,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 640,
+          "y": 300,
+          "targetType": "breaker",
+          "targetId": "breaker11",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 640,
+          "y": 360,
+          "targetType": "breaker",
+          "targetId": "breaker12",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire67",
+      "x": 540,
+      "y": 300,
+      "length": 60,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 540,
+          "y": 300,
+          "targetType": "breaker",
+          "targetId": "breaker13",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 540,
+          "y": 360,
+          "targetType": "breaker",
+          "targetId": "breaker14",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire68",
+      "x": 540,
+      "y": 400,
+      "length": 40,
+      "angle": 0,
+      "connection": {
+        "start": null,
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire69",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire69",
+      "x": 540,
+      "y": 440,
+      "length": 100,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire68",
+          "point": "end"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire70",
+          "point": "start"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire71",
+            "endpoint": "start",
+            "x": 590,
+            "y": 440,
+            "t": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire70",
+      "x": 640,
+      "y": 440,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire69",
+          "point": "end"
+        },
+        "end": {
+          "x": 640,
+          "y": 400,
+          "targetType": "breaker",
+          "targetId": "breaker12",
+          "point": "bottom"
+        }
+      }
+    },
+    {
+      "id": "wire72",
+      "x": 640,
+      "y": 260,
+      "length": 50,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 640,
+          "y": 260,
+          "targetType": "breaker",
+          "targetId": "breaker11",
+          "point": "top"
+        },
+        "end": {
+          "x": 640,
+          "y": 210,
+          "targetType": "wire",
+          "targetId": "wire2",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire71",
+      "x": 590,
+      "y": 440,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire69",
+          "point": "line",
+          "x": 590,
+          "y": 440,
+          "t": 0.5
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "line",
+          "x": 590,
+          "y": 490,
+          "t": 0.4827586206896552
+        }
+      }
+    },
+    {
+      "id": "wire74",
+      "x": 730,
+      "y": 440,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 730,
+          "y": 440,
+          "targetType": "wire",
+          "targetId": "wire84",
+          "point": "line"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "line",
+          "x": 730,
+          "y": 490,
+          "t": 0.9655172413793104
+        }
+      }
+    },
+    {
+      "id": "wire75",
+      "x": 510,
+      "y": 990,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 510,
+          "y": 760,
+          "targetType": "breaker",
+          "targetId": "breaker15",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 510,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire77",
+      "x": 450,
+      "y": 1040,
+      "length": 760,
+      "angle": -90,
+      "connection": {
+        "start": null,
+        "end": {
+          "x": 1210,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire79",
+          "point": "start"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire75",
+            "endpoint": "end",
+            "x": 510,
+            "y": 1040,
+            "t": 0.07894736842105263
+          },
+          {
+            "wireId": "wire213",
+            "endpoint": "end",
+            "x": 480,
+            "y": 1040,
+            "t": 0.039473684210526314
+          },
+          {
+            "wireId": "wire219",
+            "endpoint": "end",
+            "x": 600,
+            "y": 1040,
+            "t": 0.19736842105263158
+          },
+          {
+            "wireId": "wire225",
+            "endpoint": "end",
+            "x": 730,
+            "y": 1040,
+            "t": 0.3684210526315789
+          },
+          {
+            "wireId": "wire441",
+            "endpoint": "end",
+            "x": 850,
+            "y": 1040,
+            "t": 0.5263157894736842
+          },
+          {
+            "wireId": "wire442",
+            "endpoint": "end",
+            "x": 970,
+            "y": 1040,
+            "t": 0.6842105263157895
+          },
+          {
+            "wireId": "wire443",
+            "endpoint": "end",
+            "x": 1100,
+            "y": 1040,
+            "t": 0.8552631578947368
+          },
+          {
+            "wireId": "wire89",
+            "endpoint": "end",
+            "x": 470,
+            "y": 1040
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire79",
+      "x": 1210,
+      "y": 1040,
+      "length": 20,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 1210,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "end"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire81",
+      "x": 1210,
+      "y": 1020,
+      "length": 20,
+      "angle": -90,
+      "connection": {
+        "start": null,
+        "end": null
+      }
+    },
+    {
+      "id": "wire158",
+      "x": 1230,
+      "y": 1020,
+      "length": 20,
+      "angle": 0,
+      "connection": {
+        "start": null,
+        "end": {
+          "targetType": "breaker",
+          "targetId": "breaker16",
+          "point": "top"
+        }
+      }
+    },
+    {
+      "id": "wire202",
+      "x": 450,
+      "y": 1080,
+      "length": 760,
+      "angle": -90,
+      "connection": {
+        "start": null,
+        "end": {
+          "x": 1210,
+          "y": 850,
+          "targetType": "wire",
+          "targetId": "wire206",
+          "point": "start"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire215",
+            "endpoint": "end",
+            "x": 540,
+            "y": 1080,
+            "t": 0.11842105263157894
+          },
+          {
+            "wireId": "wire221",
+            "endpoint": "end",
+            "x": 660,
+            "y": 1080,
+            "t": 0.27631578947368424
+          },
+          {
+            "wireId": "wire226",
+            "endpoint": "end",
+            "x": 790,
+            "y": 1080,
+            "t": 0.4473684210526316
+          },
+          {
+            "wireId": "wire444",
+            "endpoint": "end",
+            "x": 910,
+            "y": 1080,
+            "t": 0.6052631578947368
+          },
+          {
+            "wireId": "wire445",
+            "endpoint": "end",
+            "x": 1030,
+            "y": 1080,
+            "t": 0.7631578947368421
+          },
+          {
+            "wireId": "wire446",
+            "endpoint": "end",
+            "x": 1160,
+            "y": 1080,
+            "t": 0.9342105263157895
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire204",
+      "x": 1230,
+      "y": 1100,
+      "length": 20,
+      "angle": -180,
+      "connection": {
+        "start": null,
+        "end": {
+          "targetType": "breaker",
+          "targetId": "breaker16",
+          "point": "bottom"
+        }
+      }
+    },
+    {
+      "id": "wire205",
+      "x": 1210,
+      "y": 1100,
+      "length": 20,
+      "angle": -90,
+      "connection": {
+        "start": null,
+        "end": null
+      }
+    },
+    {
+      "id": "wire206",
+      "x": 1210,
+      "y": 1080,
+      "length": 20,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 1210,
+          "y": 850,
+          "targetType": "wire",
+          "targetId": "wire202",
+          "point": "end"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire207",
+      "x": 660,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 660,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker20",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 660,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire217",
+          "point": "end"
+        }
+      }
+    },
+    {
+      "id": "wire208",
+      "x": 600,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 600,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker19",
+          "point": "bottom"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire217",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire209",
+      "x": 540,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 540,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker18",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 540,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire211",
+          "point": "end"
+        }
+      }
+    },
+    {
+      "id": "wire210",
+      "x": 480,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 480,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker17",
+          "point": "bottom"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire211",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire211",
+      "x": 480,
+      "y": 1210,
+      "length": 60,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire210",
+          "point": "end"
+        },
+        "end": {
+          "x": 540,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire209",
+          "point": "end"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire294",
+            "endpoint": "start",
+            "x": 510,
+            "y": 1210,
+            "t": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire213",
+      "x": 480,
+      "y": 1120,
+      "length": 80,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 480,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker17",
+          "point": "top"
+        },
+        "end": {
+          "x": 480,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire215",
+      "x": 540,
+      "y": 1120,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 540,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker18",
+          "point": "top"
+        },
+        "end": {
+          "x": 540,
+          "y": 850,
+          "targetType": "wire",
+          "targetId": "wire202",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire217",
+      "x": 600,
+      "y": 1210,
+      "length": 60,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire208",
+          "point": "end"
+        },
+        "end": {
+          "x": 660,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire207",
+          "point": "end"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire295",
+            "endpoint": "start",
+            "x": 630,
+            "y": 1210,
+            "t": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire219",
+      "x": 600,
+      "y": 1120,
+      "length": 80,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 600,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker19",
+          "point": "top"
+        },
+        "end": {
+          "x": 600,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire221",
+      "x": 660,
+      "y": 1120,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 660,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker20",
+          "point": "top"
+        },
+        "end": {
+          "x": 660,
+          "y": 850,
+          "targetType": "wire",
+          "targetId": "wire202",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire223",
+      "x": 790,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 790,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker22",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 790,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire297",
+          "point": "end"
+        }
+      }
+    },
+    {
+      "id": "wire224",
+      "x": 730,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 730,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker21",
+          "point": "bottom"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire297",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire225",
+      "x": 730,
+      "y": 1120,
+      "length": 80,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 730,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker21",
+          "point": "top"
+        },
+        "end": {
+          "x": 730,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire226",
+      "x": 790,
+      "y": 1120,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 790,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker22",
+          "point": "top"
+        },
+        "end": {
+          "x": 790,
+          "y": 850,
+          "targetType": "wire",
+          "targetId": "wire202",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire227",
+      "x": 210,
+      "y": 1050,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 210,
+          "y": 1050,
+          "targetType": "breaker",
+          "targetId": "breaker24",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 400,
+          "y": 1130,
+          "targetType": "wire",
+          "targetId": "wire231",
+          "point": "end"
+        }
+      }
+    },
+    {
+      "id": "wire228",
+      "x": 150,
+      "y": 1050,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 150,
+          "y": 1050,
+          "targetType": "breaker",
+          "targetId": "breaker23",
+          "point": "bottom"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire231",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire229",
+      "x": 150,
+      "y": 1010,
+      "length": 80,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 150,
+          "y": 1010,
+          "targetType": "breaker",
+          "targetId": "breaker23",
+          "point": "top"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire231",
+      "x": 150,
+      "y": 1100,
+      "length": 60,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire228",
+          "point": "end"
+        },
+        "end": {
+          "x": 400,
+          "y": 1130,
+          "targetType": "wire",
+          "targetId": "wire227",
+          "point": "end"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire368",
+            "endpoint": "start",
+            "x": 180,
+            "y": 1100,
+            "t": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire230",
+      "x": 210,
+      "y": 1010,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 210,
+          "y": 1010,
+          "targetType": "breaker",
+          "targetId": "breaker24",
+          "point": "top"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire294",
+      "x": 510,
+      "y": 1210,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire211",
+          "point": "line",
+          "x": 510,
+          "y": 980,
+          "t": 0.5
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire295",
+      "x": 630,
+      "y": 1210,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire217",
+          "point": "line",
+          "x": 630,
+          "y": 980,
+          "t": 0.5
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire297",
+      "x": 730,
+      "y": 1210,
+      "length": 60,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire224",
+          "point": "end"
+        },
+        "end": {
+          "x": 790,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire223",
+          "point": "end"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire296",
+            "endpoint": "start",
+            "x": 760,
+            "y": 1210,
+            "t": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire296",
+      "x": 760,
+      "y": 1210,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire297",
+          "point": "line",
+          "x": 760,
+          "y": 980,
+          "t": 0.5
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire368",
+      "x": 180,
+      "y": 1100,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire231",
+          "point": "line",
+          "x": 180,
+          "y": 1100,
+          "t": 0.5
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire441",
+      "x": 850,
+      "y": 1120,
+      "length": 80,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 850,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker26",
+          "point": "top"
+        },
+        "end": {
+          "x": 850,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire442",
+      "x": 970,
+      "y": 1120,
+      "length": 80,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 970,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker28",
+          "point": "top"
+        },
+        "end": {
+          "x": 970,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire443",
+      "x": 1100,
+      "y": 1120,
+      "length": 80,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 1100,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker30",
+          "point": "top"
+        },
+        "end": {
+          "x": 1100,
+          "y": 810,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire444",
+      "x": 910,
+      "y": 1120,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 910,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker27",
+          "point": "top"
+        },
+        "end": {
+          "x": 910,
+          "y": 850,
+          "targetType": "wire",
+          "targetId": "wire202",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire445",
+      "x": 1030,
+      "y": 1120,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 1030,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker29",
+          "point": "top"
+        },
+        "end": {
+          "x": 1030,
+          "y": 850,
+          "targetType": "wire",
+          "targetId": "wire202",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire446",
+      "x": 1160,
+      "y": 1120,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 1160,
+          "y": 890,
+          "targetType": "breaker",
+          "targetId": "breaker31",
+          "point": "top"
+        },
+        "end": {
+          "x": 1160,
+          "y": 850,
+          "targetType": "wire",
+          "targetId": "wire202",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire447",
+      "x": 1030,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 1030,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker29",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 1030,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire449",
+          "point": "end"
+        }
+      }
+    },
+    {
+      "id": "wire448",
+      "x": 970,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 970,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker28",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 970,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire449",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire449",
+      "x": 970,
+      "y": 1210,
+      "length": 60,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "x": 970,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire448",
+          "point": "end"
+        },
+        "end": {
+          "x": 1030,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire447",
+          "point": "end"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire450",
+            "endpoint": "start",
+            "x": 1000,
+            "y": 1210,
+            "t": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire450",
+      "x": 1000,
+      "y": 1210,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 1000,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire449",
+          "point": "line"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire451",
+      "x": 910,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 910,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker27",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 910,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire453",
+          "point": "end"
+        }
+      }
+    },
+    {
+      "id": "wire452",
+      "x": 850,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 850,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker26",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 850,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire453",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire453",
+      "x": 850,
+      "y": 1210,
+      "length": 60,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "x": 850,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire452",
+          "point": "end"
+        },
+        "end": {
+          "x": 910,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire451",
+          "point": "end"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire454",
+            "endpoint": "start",
+            "x": 880,
+            "y": 1210,
+            "t": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire454",
+      "x": 880,
+      "y": 1210,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 880,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire453",
+          "point": "line"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire455",
+      "x": 1160,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 1160,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker31",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 1160,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire458",
+          "point": "end"
+        }
+      }
+    },
+    {
+      "id": "wire456",
+      "x": 1100,
+      "y": 1160,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 1100,
+          "y": 930,
+          "targetType": "breaker",
+          "targetId": "breaker30",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 1100,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire458",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire457",
+      "x": 1130,
+      "y": 1210,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 1130,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire458",
+          "point": "line"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire458",
+      "x": 1100,
+      "y": 1210,
+      "length": 60,
+      "angle": -90,
+      "connection": {
+        "start": {
+          "x": 1100,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire456",
+          "point": "end"
+        },
+        "end": {
+          "x": 1160,
+          "y": 980,
+          "targetType": "wire",
+          "targetId": "wire455",
+          "point": "end"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire457",
+            "endpoint": "start",
+            "x": 1130,
+            "y": 1210,
+            "t": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire84",
+      "x": 710,
+      "y": 440,
+      "length": 100,
+      "angle": -90,
+      "connection": {
+        "start": null,
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire86",
+          "point": "start"
+        },
+        "lineConnections": [
+          {
+            "wireId": "wire74",
+            "endpoint": "start",
+            "x": 730,
+            "y": 440
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire86",
+      "x": 810,
+      "y": 440,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire84",
+          "point": "end"
+        },
+        "end": {
+          "x": 810,
+          "y": 400,
+          "targetType": "breaker",
+          "targetId": "breaker25",
+          "point": "bottom"
+        }
+      }
+    },
+    {
+      "id": "wire87",
+      "x": 560,
+      "y": 990,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 560,
+          "y": 760,
+          "targetType": "breaker",
+          "targetId": "breaker32",
+          "point": "bottom"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire88",
+      "x": 620,
+      "y": 990,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 620,
+          "y": 760,
+          "targetType": "breaker",
+          "targetId": "breaker33",
+          "point": "bottom"
+        },
+        "end": null
+      }
+    },
+    {
+      "id": "wire89",
+      "x": 470,
+      "y": 990,
+      "length": 50,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "x": 470,
+          "y": 990,
+          "targetType": "breaker",
+          "targetId": "breaker34",
+          "point": "bottom"
+        },
+        "end": {
+          "x": 470,
+          "y": 1040,
+          "targetType": "wire",
+          "targetId": "wire77",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire275",
+      "x": 480,
+      "y": 490,
+      "length": 260,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire21",
+          "point": "line",
+          "x": 480,
+          "y": 490,
+          "t": 0.10344827586206896
+        },
+        "end": {
+          "x": 480,
+          "y": 750,
+          "targetType": "wire",
+          "targetId": "wire276",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire276",
+      "x": 430,
+      "y": 750,
+      "length": 70,
+      "angle": -90,
+      "connection": {
+        "start": null,
+        "end": null,
+        "lineConnections": [
+          {
+            "wireId": "wire275",
+            "endpoint": "end",
+            "x": 480,
+            "y": 750
+          },
+          {
+            "wireId": "wire369",
+            "endpoint": "end",
+            "x": 450,
+            "y": 750
+          }
+        ]
+      }
+    },
+    {
+      "id": "wire369",
+      "x": 450,
+      "y": 790,
+      "length": 40,
+      "angle": -180,
+      "connection": {
+        "start": {
+          "x": 450,
+          "y": 790,
+          "targetType": "breaker",
+          "targetId": "breaker35",
+          "point": "top"
+        },
+        "end": {
+          "x": 450,
+          "y": 750,
+          "targetType": "wire",
+          "targetId": "wire276",
+          "point": "line"
+        }
+      }
+    },
+    {
+      "id": "wire92",
+      "x": 680,
+      "y": 870,
+      "length": 210,
+      "angle": 90,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire31",
+          "point": "end"
+        },
+        "end": {
+          "targetType": "wire",
+          "targetId": "wire94",
+          "point": "start"
+        }
+      }
+    },
+    {
+      "id": "wire94",
+      "x": 470,
+      "y": 870,
+      "length": 80,
+      "angle": 0,
+      "connection": {
+        "start": {
+          "targetType": "wire",
+          "targetId": "wire92",
+          "point": "end"
+        },
+        "end": {
+          "x": 470,
+          "y": 950,
+          "targetType": "breaker",
+          "targetId": "breaker34",
+          "point": "top"
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "id": "group4",
+      "x": 410,
+      "y": 730,
+      "width": 110,
+      "height": 120,
+      "name": "グループ5",
+      "memberIds": [
+        "breaker35",
+        "wire276",
+        "wire369"
+      ]
+    },
+    {
+      "id": "group3",
+      "x": 420,
+      "y": 470,
+      "width": 365.5666694641113,
+      "height": 110,
+      "name": "グループ4",
+      "memberIds": [
+        "breaker5",
+        "breaker6",
+        "breaker7",
+        "breaker8",
+        "breaker9",
+        "breaker10",
+        "wire17",
+        "wire19",
+        "wire21",
+        "wire23",
+        "wire25",
+        "wire27",
+        "wire34",
+        "wire64",
+        "wire71",
+        "wire74",
+        "wire275",
+        "wire29",
+        "wire31"
+      ]
+    },
+    {
+      "id": "group2",
+      "x": 430,
+      "y": 930,
+      "width": 845.5666694641113,
+      "height": 300,
+      "name": "グループ3",
+      "memberIds": [
+        "breaker15",
+        "breaker16",
+        "breaker17",
+        "breaker18",
+        "breaker19",
+        "breaker20",
+        "breaker21",
+        "breaker22",
+        "breaker26",
+        "breaker27",
+        "breaker28",
+        "breaker29",
+        "breaker30",
+        "breaker31",
+        "breaker32",
+        "breaker33",
+        "breaker34",
+        "wire32",
+        "wire33",
+        "wire65",
+        "wire75",
+        "wire77",
+        "wire79",
+        "wire213",
+        "wire219",
+        "wire225",
+        "wire441",
+        "wire442",
+        "wire443",
+        "wire89",
+        "wire81",
+        "wire158",
+        "wire202",
+        "wire206",
+        "wire215",
+        "wire221",
+        "wire226",
+        "wire444",
+        "wire445",
+        "wire446",
+        "wire204",
+        "wire205",
+        "wire207",
+        "wire208",
+        "wire295",
+        "wire209",
+        "wire210",
+        "wire294",
+        "wire223",
+        "wire224",
+        "wire296",
+        "wire447",
+        "wire448",
+        "wire450",
+        "wire451",
+        "wire452",
+        "wire454",
+        "wire455",
+        "wire456",
+        "wire457",
+        "wire87",
+        "wire88",
+        "wire94"
+      ]
+    }
+  ],
+  "connections": {
+    "wire0": {
+      "start": {
+        "x": 200,
+        "y": 130,
+        "targetType": "generator",
+        "targetId": "generator0",
+        "point": "right"
+      },
+      "end": null,
+      "lineConnections": [
+        {
+          "wireId": "wire3",
+          "endpoint": "start",
+          "x": 270,
+          "y": 130,
+          "t": 0.12727272727272726
+        }
+      ]
+    },
+    "wire2": {
+      "start": {
+        "x": 200,
+        "y": 210,
+        "targetType": "generator",
+        "targetId": "generator1",
+        "point": "right"
+      },
+      "end": null,
+      "lineConnections": [
+        {
+          "wireId": "wire72",
+          "endpoint": "end",
+          "x": 640,
+          "y": 210
+        }
+      ]
+    },
+    "wire3": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire0",
+        "point": "line",
+        "x": 270,
+        "y": 130,
+        "t": 0.12727272727272726
+      },
+      "end": {
+        "x": 270,
+        "y": 260,
+        "targetType": "breaker",
+        "targetId": "breaker0",
+        "point": "top"
+      }
+    },
+    "wire4": {
+      "start": {
+        "x": 270,
+        "y": 300,
+        "targetType": "breaker",
+        "targetId": "breaker0",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 270,
+        "y": 320,
+        "targetType": "breaker",
+        "targetId": "breaker1",
+        "point": "top"
+      }
+    },
+    "wire5": {
+      "start": {
+        "x": 270,
+        "y": 360,
+        "targetType": "breaker",
+        "targetId": "breaker1",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 270,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker2",
+        "point": "top"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire9",
+          "endpoint": "end",
+          "x": 270,
+          "y": 490,
+          "t": 0.75
+        }
+      ]
+    },
+    "wire6": {
+      "start": {
+        "x": 270,
+        "y": 560,
+        "targetType": "breaker",
+        "targetId": "breaker2",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 270,
+        "y": 610,
+        "targetType": "generator",
+        "targetId": "generator2",
+        "point": "top"
+      }
+    },
+    "wire7": {
+      "start": {
+        "x": 330,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker3",
+        "point": "top"
+      },
+      "end": {
+        "x": 330,
+        "y": 490,
+        "targetType": "wire",
+        "targetId": "wire9",
+        "point": "line"
+      }
+    },
+    "wire9": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire10",
+        "point": "start"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire5",
+        "point": "line",
+        "x": 270,
+        "y": 490,
+        "t": 0.75
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire7",
+          "endpoint": "end",
+          "x": 330,
+          "y": 490
+        }
+      ]
+    },
+    "wire10": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire9",
+        "point": "start"
+      },
+      "end": {
+        "x": 390,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker4",
+        "point": "top"
+      }
+    },
+    "wire12": {
+      "start": {
+        "x": 390,
+        "y": 560,
+        "targetType": "breaker",
+        "targetId": "breaker4",
+        "point": "bottom"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire15",
+        "point": "start"
+      }
+    },
+    "wire14": {
+      "start": null,
+      "end": null
+    },
+    "wire15": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire12",
+        "point": "end"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire17",
+        "point": "start"
+      }
+    },
+    "wire17": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire15",
+        "point": "end"
+      },
+      "end": {
+        "x": 450,
+        "y": 560,
+        "targetType": "breaker",
+        "targetId": "breaker5",
+        "point": "bottom"
+      }
+    },
+    "wire19": {
+      "start": {
+        "x": 450,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker5",
+        "point": "top"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "start"
+      }
+    },
+    "wire21": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire19",
+        "point": "end"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire23",
+        "point": "start"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire25",
+          "endpoint": "end",
+          "x": 680,
+          "y": 490
+        },
+        {
+          "wireId": "wire27",
+          "endpoint": "end",
+          "x": 620,
+          "y": 490
+        },
+        {
+          "wireId": "wire34",
+          "endpoint": "end",
+          "x": 560,
+          "y": 490
+        },
+        {
+          "wireId": "wire64",
+          "endpoint": "end",
+          "x": 510,
+          "y": 490
+        },
+        {
+          "wireId": "wire71",
+          "endpoint": "end",
+          "x": 590,
+          "y": 490,
+          "t": 0.4827586206896552
+        },
+        {
+          "wireId": "wire74",
+          "endpoint": "end",
+          "x": 730,
+          "y": 490,
+          "t": 0.9655172413793104
+        },
+        {
+          "wireId": "wire275",
+          "endpoint": "start",
+          "x": 480,
+          "y": 490,
+          "t": 0.10344827586206896
+        }
+      ]
+    },
+    "wire23": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "end"
+      },
+      "end": {
+        "x": 740,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker10",
+        "point": "top"
+      }
+    },
+    "wire25": {
+      "start": {
+        "x": 680,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker9",
+        "point": "top"
+      },
+      "end": {
+        "x": 680,
+        "y": 490,
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "line"
+      }
+    },
+    "wire27": {
+      "start": {
+        "x": 620,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker8",
+        "point": "top"
+      },
+      "end": {
+        "x": 620,
+        "y": 490,
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "line"
+      }
+    },
+    "wire29": {
+      "start": {
+        "x": 740,
+        "y": 560,
+        "targetType": "breaker",
+        "targetId": "breaker10",
+        "point": "bottom"
+      },
+      "end": null
+    },
+    "wire31": {
+      "start": {
+        "x": 680,
+        "y": 560,
+        "targetType": "breaker",
+        "targetId": "breaker9",
+        "point": "bottom"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire92",
+        "point": "start"
+      }
+    },
+    "wire32": {
+      "start": {
+        "x": 620,
+        "y": 560,
+        "targetType": "breaker",
+        "targetId": "breaker8",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 620,
+        "y": 950,
+        "targetType": "breaker",
+        "targetId": "breaker33",
+        "point": "top"
+      }
+    },
+    "wire33": {
+      "start": {
+        "x": 560,
+        "y": 560,
+        "targetType": "breaker",
+        "targetId": "breaker7",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 560,
+        "y": 950,
+        "targetType": "breaker",
+        "targetId": "breaker32",
+        "point": "top"
+      }
+    },
+    "wire34": {
+      "start": {
+        "x": 560,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker7",
+        "point": "top"
+      },
+      "end": {
+        "x": 560,
+        "y": 490,
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "line"
+      }
+    },
+    "wire64": {
+      "start": {
+        "x": 510,
+        "y": 520,
+        "targetType": "breaker",
+        "targetId": "breaker6",
+        "point": "top"
+      },
+      "end": {
+        "x": 510,
+        "y": 490,
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "line"
+      }
+    },
+    "wire65": {
+      "start": {
+        "x": 510,
+        "y": 560,
+        "targetType": "breaker",
+        "targetId": "breaker6",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 510,
+        "y": 950,
+        "targetType": "breaker",
+        "targetId": "breaker15",
+        "point": "top"
+      }
+    },
+    "wire66": {
+      "start": {
+        "x": 640,
+        "y": 300,
+        "targetType": "breaker",
+        "targetId": "breaker11",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 640,
+        "y": 360,
+        "targetType": "breaker",
+        "targetId": "breaker12",
+        "point": "top"
+      }
+    },
+    "wire67": {
+      "start": {
+        "x": 540,
+        "y": 300,
+        "targetType": "breaker",
+        "targetId": "breaker13",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 540,
+        "y": 360,
+        "targetType": "breaker",
+        "targetId": "breaker14",
+        "point": "top"
+      }
+    },
+    "wire68": {
+      "start": null,
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire69",
+        "point": "start"
+      }
+    },
+    "wire69": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire68",
+        "point": "end"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire70",
+        "point": "start"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire71",
+          "endpoint": "start",
+          "x": 590,
+          "y": 440,
+          "t": 0.5
+        }
+      ]
+    },
+    "wire70": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire69",
+        "point": "end"
+      },
+      "end": {
+        "x": 640,
+        "y": 400,
+        "targetType": "breaker",
+        "targetId": "breaker12",
+        "point": "bottom"
+      }
+    },
+    "wire71": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire69",
+        "point": "line",
+        "x": 590,
+        "y": 440,
+        "t": 0.5
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "line",
+        "x": 590,
+        "y": 490,
+        "t": 0.4827586206896552
+      }
+    },
+    "wire72": {
+      "start": {
+        "x": 640,
+        "y": 260,
+        "targetType": "breaker",
+        "targetId": "breaker11",
+        "point": "top"
+      },
+      "end": {
+        "x": 640,
+        "y": 210,
+        "targetType": "wire",
+        "targetId": "wire2",
+        "point": "line"
+      }
+    },
+    "wire75": {
+      "start": {
+        "x": 510,
+        "y": 760,
+        "targetType": "breaker",
+        "targetId": "breaker15",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 510,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "line"
+      }
+    },
+    "wire77": {
+      "start": null,
+      "end": {
+        "x": 1210,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire79",
+        "point": "start"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire75",
+          "endpoint": "end",
+          "x": 510,
+          "y": 1040,
+          "t": 0.07894736842105263
+        },
+        {
+          "wireId": "wire213",
+          "endpoint": "end",
+          "x": 480,
+          "y": 1040,
+          "t": 0.039473684210526314
+        },
+        {
+          "wireId": "wire219",
+          "endpoint": "end",
+          "x": 600,
+          "y": 1040,
+          "t": 0.19736842105263158
+        },
+        {
+          "wireId": "wire225",
+          "endpoint": "end",
+          "x": 730,
+          "y": 1040,
+          "t": 0.3684210526315789
+        },
+        {
+          "wireId": "wire441",
+          "endpoint": "end",
+          "x": 850,
+          "y": 1040,
+          "t": 0.5263157894736842
+        },
+        {
+          "wireId": "wire442",
+          "endpoint": "end",
+          "x": 970,
+          "y": 1040,
+          "t": 0.6842105263157895
+        },
+        {
+          "wireId": "wire443",
+          "endpoint": "end",
+          "x": 1100,
+          "y": 1040,
+          "t": 0.8552631578947368
+        },
+        {
+          "wireId": "wire89",
+          "endpoint": "end",
+          "x": 470,
+          "y": 1040
+        }
+      ]
+    },
+    "wire79": {
+      "start": {
+        "x": 1210,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "end"
+      },
+      "end": null
+    },
+    "wire81": {
+      "start": null,
+      "end": null
+    },
+    "wire158": {
+      "start": null,
+      "end": {
+        "targetType": "breaker",
+        "targetId": "breaker16",
+        "point": "top"
+      }
+    },
+    "wire202": {
+      "start": null,
+      "end": {
+        "x": 1210,
+        "y": 850,
+        "targetType": "wire",
+        "targetId": "wire206",
+        "point": "start"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire215",
+          "endpoint": "end",
+          "x": 540,
+          "y": 1080,
+          "t": 0.11842105263157894
+        },
+        {
+          "wireId": "wire221",
+          "endpoint": "end",
+          "x": 660,
+          "y": 1080,
+          "t": 0.27631578947368424
+        },
+        {
+          "wireId": "wire226",
+          "endpoint": "end",
+          "x": 790,
+          "y": 1080,
+          "t": 0.4473684210526316
+        },
+        {
+          "wireId": "wire444",
+          "endpoint": "end",
+          "x": 910,
+          "y": 1080,
+          "t": 0.6052631578947368
+        },
+        {
+          "wireId": "wire445",
+          "endpoint": "end",
+          "x": 1030,
+          "y": 1080,
+          "t": 0.7631578947368421
+        },
+        {
+          "wireId": "wire446",
+          "endpoint": "end",
+          "x": 1160,
+          "y": 1080,
+          "t": 0.9342105263157895
+        }
+      ]
+    },
+    "wire204": {
+      "start": null,
+      "end": {
+        "targetType": "breaker",
+        "targetId": "breaker16",
+        "point": "bottom"
+      }
+    },
+    "wire205": {
+      "start": null,
+      "end": null
+    },
+    "wire206": {
+      "start": {
+        "x": 1210,
+        "y": 850,
+        "targetType": "wire",
+        "targetId": "wire202",
+        "point": "end"
+      },
+      "end": null
+    },
+    "wire207": {
+      "start": {
+        "x": 660,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker20",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 660,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire217",
+        "point": "end"
+      }
+    },
+    "wire208": {
+      "start": {
+        "x": 600,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker19",
+        "point": "bottom"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire217",
+        "point": "start"
+      }
+    },
+    "wire209": {
+      "start": {
+        "x": 540,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker18",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 540,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire211",
+        "point": "end"
+      }
+    },
+    "wire210": {
+      "start": {
+        "x": 480,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker17",
+        "point": "bottom"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire211",
+        "point": "start"
+      }
+    },
+    "wire211": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire210",
+        "point": "end"
+      },
+      "end": {
+        "x": 540,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire209",
+        "point": "end"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire294",
+          "endpoint": "start",
+          "x": 510,
+          "y": 1210,
+          "t": 0.5
+        }
+      ]
+    },
+    "wire213": {
+      "start": {
+        "x": 480,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker17",
+        "point": "top"
+      },
+      "end": {
+        "x": 480,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "line"
+      }
+    },
+    "wire215": {
+      "start": {
+        "x": 540,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker18",
+        "point": "top"
+      },
+      "end": {
+        "x": 540,
+        "y": 850,
+        "targetType": "wire",
+        "targetId": "wire202",
+        "point": "line"
+      }
+    },
+    "wire217": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire208",
+        "point": "end"
+      },
+      "end": {
+        "x": 660,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire207",
+        "point": "end"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire295",
+          "endpoint": "start",
+          "x": 630,
+          "y": 1210,
+          "t": 0.5
+        }
+      ]
+    },
+    "wire219": {
+      "start": {
+        "x": 600,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker19",
+        "point": "top"
+      },
+      "end": {
+        "x": 600,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "line"
+      }
+    },
+    "wire221": {
+      "start": {
+        "x": 660,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker20",
+        "point": "top"
+      },
+      "end": {
+        "x": 660,
+        "y": 850,
+        "targetType": "wire",
+        "targetId": "wire202",
+        "point": "line"
+      }
+    },
+    "wire223": {
+      "start": {
+        "x": 790,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker22",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 790,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire297",
+        "point": "end"
+      }
+    },
+    "wire224": {
+      "start": {
+        "x": 730,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker21",
+        "point": "bottom"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire297",
+        "point": "start"
+      }
+    },
+    "wire225": {
+      "start": {
+        "x": 730,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker21",
+        "point": "top"
+      },
+      "end": {
+        "x": 730,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "line"
+      }
+    },
+    "wire226": {
+      "start": {
+        "x": 790,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker22",
+        "point": "top"
+      },
+      "end": {
+        "x": 790,
+        "y": 850,
+        "targetType": "wire",
+        "targetId": "wire202",
+        "point": "line"
+      }
+    },
+    "wire227": {
+      "start": {
+        "x": 210,
+        "y": 1050,
+        "targetType": "breaker",
+        "targetId": "breaker24",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 400,
+        "y": 1130,
+        "targetType": "wire",
+        "targetId": "wire231",
+        "point": "end"
+      }
+    },
+    "wire228": {
+      "start": {
+        "x": 150,
+        "y": 1050,
+        "targetType": "breaker",
+        "targetId": "breaker23",
+        "point": "bottom"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire231",
+        "point": "start"
+      }
+    },
+    "wire229": {
+      "start": {
+        "x": 150,
+        "y": 1010,
+        "targetType": "breaker",
+        "targetId": "breaker23",
+        "point": "top"
+      },
+      "end": null
+    },
+    "wire230": {
+      "start": {
+        "x": 210,
+        "y": 1010,
+        "targetType": "breaker",
+        "targetId": "breaker24",
+        "point": "top"
+      },
+      "end": null
+    },
+    "wire231": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire228",
+        "point": "end"
+      },
+      "end": {
+        "x": 400,
+        "y": 1130,
+        "targetType": "wire",
+        "targetId": "wire227",
+        "point": "end"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire368",
+          "endpoint": "start",
+          "x": 180,
+          "y": 1100,
+          "t": 0.5
+        }
+      ]
+    },
+    "wire294": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire211",
+        "point": "line",
+        "x": 510,
+        "y": 980,
+        "t": 0.5
+      },
+      "end": null
+    },
+    "wire295": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire217",
+        "point": "line",
+        "x": 630,
+        "y": 980,
+        "t": 0.5
+      },
+      "end": null
+    },
+    "wire296": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire297",
+        "point": "line",
+        "x": 760,
+        "y": 980,
+        "t": 0.5
+      },
+      "end": null
+    },
+    "wire297": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire224",
+        "point": "end"
+      },
+      "end": {
+        "x": 790,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire223",
+        "point": "end"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire296",
+          "endpoint": "start",
+          "x": 760,
+          "y": 1210,
+          "t": 0.5
+        }
+      ]
+    },
+    "wire368": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire231",
+        "point": "line",
+        "x": 180,
+        "y": 1100,
+        "t": 0.5
+      },
+      "end": null
+    },
+    "wire441": {
+      "start": {
+        "x": 850,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker26",
+        "point": "top"
+      },
+      "end": {
+        "x": 850,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "line"
+      }
+    },
+    "wire442": {
+      "start": {
+        "x": 970,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker28",
+        "point": "top"
+      },
+      "end": {
+        "x": 970,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "line"
+      }
+    },
+    "wire443": {
+      "start": {
+        "x": 1100,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker30",
+        "point": "top"
+      },
+      "end": {
+        "x": 1100,
+        "y": 810,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "line"
+      }
+    },
+    "wire444": {
+      "start": {
+        "x": 910,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker27",
+        "point": "top"
+      },
+      "end": {
+        "x": 910,
+        "y": 850,
+        "targetType": "wire",
+        "targetId": "wire202",
+        "point": "line"
+      }
+    },
+    "wire445": {
+      "start": {
+        "x": 1030,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker29",
+        "point": "top"
+      },
+      "end": {
+        "x": 1030,
+        "y": 850,
+        "targetType": "wire",
+        "targetId": "wire202",
+        "point": "line"
+      }
+    },
+    "wire446": {
+      "start": {
+        "x": 1160,
+        "y": 890,
+        "targetType": "breaker",
+        "targetId": "breaker31",
+        "point": "top"
+      },
+      "end": {
+        "x": 1160,
+        "y": 850,
+        "targetType": "wire",
+        "targetId": "wire202",
+        "point": "line"
+      }
+    },
+    "wire447": {
+      "start": {
+        "x": 1030,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker29",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 1030,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire449",
+        "point": "end"
+      }
+    },
+    "wire448": {
+      "start": {
+        "x": 970,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker28",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 970,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire449",
+        "point": "start"
+      }
+    },
+    "wire449": {
+      "start": {
+        "x": 970,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire448",
+        "point": "end"
+      },
+      "end": {
+        "x": 1030,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire447",
+        "point": "end"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire450",
+          "endpoint": "start",
+          "x": 1000,
+          "y": 1210,
+          "t": 0.5
+        }
+      ]
+    },
+    "wire450": {
+      "start": {
+        "x": 1000,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire449",
+        "point": "line"
+      },
+      "end": null
+    },
+    "wire451": {
+      "start": {
+        "x": 910,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker27",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 910,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire453",
+        "point": "end"
+      }
+    },
+    "wire452": {
+      "start": {
+        "x": 850,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker26",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 850,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire453",
+        "point": "start"
+      }
+    },
+    "wire453": {
+      "start": {
+        "x": 850,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire452",
+        "point": "end"
+      },
+      "end": {
+        "x": 910,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire451",
+        "point": "end"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire454",
+          "endpoint": "start",
+          "x": 880,
+          "y": 1210,
+          "t": 0.5
+        }
+      ]
+    },
+    "wire454": {
+      "start": {
+        "x": 880,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire453",
+        "point": "line"
+      },
+      "end": null
+    },
+    "wire455": {
+      "start": {
+        "x": 1160,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker31",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 1160,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire458",
+        "point": "end"
+      }
+    },
+    "wire456": {
+      "start": {
+        "x": 1100,
+        "y": 930,
+        "targetType": "breaker",
+        "targetId": "breaker30",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 1100,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire458",
+        "point": "start"
+      }
+    },
+    "wire457": {
+      "start": {
+        "x": 1130,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire458",
+        "point": "line"
+      },
+      "end": null
+    },
+    "wire458": {
+      "start": {
+        "x": 1100,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire456",
+        "point": "end"
+      },
+      "end": {
+        "x": 1160,
+        "y": 980,
+        "targetType": "wire",
+        "targetId": "wire455",
+        "point": "end"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire457",
+          "endpoint": "start",
+          "x": 1130,
+          "y": 1210,
+          "t": 0.5
+        }
+      ]
+    },
+    "wire74": {
+      "start": {
+        "x": 730,
+        "y": 440,
+        "targetType": "wire",
+        "targetId": "wire84",
+        "point": "line"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "line",
+        "x": 730,
+        "y": 490,
+        "t": 0.9655172413793104
+      }
+    },
+    "wire84": {
+      "start": null,
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire86",
+        "point": "start"
+      },
+      "lineConnections": [
+        {
+          "wireId": "wire74",
+          "endpoint": "start",
+          "x": 730,
+          "y": 440
+        }
+      ]
+    },
+    "wire86": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire84",
+        "point": "end"
+      },
+      "end": {
+        "x": 810,
+        "y": 400,
+        "targetType": "breaker",
+        "targetId": "breaker25",
+        "point": "bottom"
+      }
+    },
+    "wire87": {
+      "start": {
+        "x": 560,
+        "y": 760,
+        "targetType": "breaker",
+        "targetId": "breaker32",
+        "point": "bottom"
+      },
+      "end": null
+    },
+    "wire88": {
+      "start": {
+        "x": 620,
+        "y": 760,
+        "targetType": "breaker",
+        "targetId": "breaker33",
+        "point": "bottom"
+      },
+      "end": null
+    },
+    "wire89": {
+      "start": {
+        "x": 470,
+        "y": 990,
+        "targetType": "breaker",
+        "targetId": "breaker34",
+        "point": "bottom"
+      },
+      "end": {
+        "x": 470,
+        "y": 1040,
+        "targetType": "wire",
+        "targetId": "wire77",
+        "point": "line"
+      }
+    },
+    "wire275": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire21",
+        "point": "line",
+        "x": 480,
+        "y": 490,
+        "t": 0.10344827586206896
+      },
+      "end": {
+        "x": 480,
+        "y": 750,
+        "targetType": "wire",
+        "targetId": "wire276",
+        "point": "line"
+      }
+    },
+    "wire276": {
+      "start": null,
+      "end": null,
+      "lineConnections": [
+        {
+          "wireId": "wire275",
+          "endpoint": "end",
+          "x": 480,
+          "y": 750
+        },
+        {
+          "wireId": "wire369",
+          "endpoint": "end",
+          "x": 450,
+          "y": 750
+        }
+      ]
+    },
+    "wire369": {
+      "start": {
+        "x": 450,
+        "y": 790,
+        "targetType": "breaker",
+        "targetId": "breaker35",
+        "point": "top"
+      },
+      "end": {
+        "x": 450,
+        "y": 750,
+        "targetType": "wire",
+        "targetId": "wire276",
+        "point": "line"
+      }
+    },
+    "wire92": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire31",
+        "point": "end"
+      },
+      "end": {
+        "targetType": "wire",
+        "targetId": "wire94",
+        "point": "start"
+      }
+    },
+    "wire94": {
+      "start": {
+        "targetType": "wire",
+        "targetId": "wire92",
+        "point": "end"
+      },
+      "end": {
+        "x": 470,
+        "y": 950,
+        "targetType": "breaker",
+        "targetId": "breaker34",
+        "point": "top"
+      }
+    }
+  },
+  "selectionState": null
+}

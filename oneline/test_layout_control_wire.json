@@ -1,0 +1,116 @@
+{
+ "generators": [
+  {
+   "id": "generator0",
+   "x": 100,
+   "y": 100,
+   "name": "G",
+   "labelRotation": 0,
+   "labelTransform": "",
+   "labelX": 30,
+   "labelY": 0,
+   "circleStroke": "red",
+   "outlineStroke": "white",
+   "yellowOutlineDisplay": ""
+  }
+ ],
+ "breakers": [],
+ "groupMiniBoxes": [],
+ "wires": [
+  {
+   "id": "wire0",
+   "x": 120,
+   "y": 100,
+   "length": 400,
+   "angle": -90,
+   "connection": {
+    "start": {
+     "x": 120,
+     "y": 100,
+     "targetType": "generator",
+     "targetId": "generator0",
+     "point": "right"
+    },
+    "end": null,
+    "lineConnections": [
+     {
+      "wireId": "wire1",
+      "endpoint": "start",
+      "x": 300,
+      "y": 100,
+      "t": 0.45
+     }
+    ]
+   }
+  },
+  {
+   "id": "wire1",
+   "x": 300,
+   "y": 100,
+   "length": 260,
+   "angle": 0,
+   "connection": {
+    "start": {
+     "x": 300,
+     "y": 100,
+     "targetType": "wire",
+     "targetId": "wire0",
+     "point": "line"
+    },
+    "end": null
+   }
+  },
+  {
+   "id": "wire2",
+   "x": 700,
+   "y": 100,
+   "length": 260,
+   "angle": 0,
+   "connection": {
+    "start": null,
+    "end": null
+   }
+  }
+ ],
+ "groups": [],
+ "connections": {
+  "wire0": {
+   "start": {
+    "x": 120,
+    "y": 100,
+    "targetType": "generator",
+    "targetId": "generator0",
+    "point": "right"
+   },
+   "end": null,
+   "lineConnections": [
+    {
+     "wireId": "wire1",
+     "endpoint": "start",
+     "x": 300,
+     "y": 100,
+     "t": 0.45
+    }
+   ]
+  },
+  "wire1": {
+   "start": {
+    "x": 300,
+    "y": 100,
+    "targetType": "wire",
+    "targetId": "wire0",
+    "point": "line"
+   },
+   "end": null
+  },
+  "wire2": {
+   "start": null,
+   "end": null
+  }
+ },
+ "selectionState": {
+  "selectedBreaker": null,
+  "selectedWire": null,
+  "selectedGenerator": null
+ }
+}
