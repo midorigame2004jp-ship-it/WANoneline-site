@@ -47,6 +47,73 @@ const fusionChoiceName = (k) => {
   return W[k] || k;
 };
 
+// ════ 設定窓の置き場所・2026-12-11 ユーザー報告 ════
+//   「矢印を摘んでドラッグすると引き抜きが始まるがプロパティウインドウが出てきてかぶって邪魔。
+//    プロパティウインドウが被らないようにとこれがつまんでうごかせるようにしろ」
+//   ・開いたときに、操作している物（スケッチの面と下書き・引き抜きの矢印・プレス/プルの矢印）とブラウザに
+//     重ならない場所を、右上 → 右下 → 左上 → 左下 → 右端の上 → 右端の下 の順に探して置く。
+//     矢印を引くと形が伸びるので、操作している物の範囲は少し広げて見る。全部重なるなら重なりがいちばん小さい所。
+//   ・見出しをつまんで動かせる。動かした場所は覚えておき、次に開いたときも（操作している物に重ならなければ）そこに出す。
+//   ・置き場所を決めるのは開いたとき（操作が替わったとき）だけ。矢印を引いている間に窓が逃げ回らない。
+//   旗 window.__FUSION_DIALOG_AVOID = false で従来（いつも右上・動かせない）
+let _fusionDialogUserPos = null;   // つまんで動かした場所（窓の親の中の left・top）
+const _fusionDialogAvoidOn = () => !(typeof window !== 'undefined' && window.__FUSION_DIALOG_AVOID === false);
+// 操作している物の画面の範囲（窓の親の中の座標）。広げ幅は矢印を引いて伸びる分の見込み
+const _fusionDialogTargets = (box) => {
+  if (!box || typeof document === 'undefined') return null;
+  const B = box.getBoundingClientRect();
+  const sel = '[data-bld-sketch-handle] line, [data-bld-sketch-handle] polygon, [data-bld-sketch-handle] path,'
+    + ' [data-bld-sketch-handle] circle, [data-pp-arrow] line, [data-pp-arrow] polygon, [data-pp-arrow] path,'
+    + ' [data-sketch-draft] polygon, [data-sketch-draft] polyline, [data-sketch-draft] path, [data-sketch-draft] line,'
+    + ' [data-bld-sketch-face]';
+  let r = null;
+  box.querySelectorAll(sel).forEach(el => {
+    const q = el.getBoundingClientRect(); if (!(q.width > 0 || q.height > 0)) return;
+    if (q.right < B.left || q.left > B.right || q.bottom < B.top || q.top > B.bottom) return;
+    const a = { l: q.left - B.left, t: q.top - B.top, r: q.right - B.left, b: q.bottom - B.top };
+    r = r ? { l: Math.min(r.l, a.l), t: Math.min(r.t, a.t), r: Math.max(r.r, a.r), b: Math.max(r.b, a.b) } : a;
+  });
+  if (!r) return null;
+  const 広げ = 48;
+  return { l: r.l - 広げ, t: r.t - 広げ, r: r.r + 広げ, b: r.b + 広げ };
+};
+const _fusionDialogOverlap = (a, b) => (!a || !b) ? 0
+  : Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
+// 開いたときの置き場所（窓の親の中の left・top）。決められなければ null（従来の右上）
+const _fusionDialogPlace = (el) => {
+  const box = el && el.offsetParent; if (!box) return null;
+  const BW = box.clientWidth, BH = box.clientHeight, W = el.offsetWidth, H = el.offsetHeight;
+  if (!(BW > 0 && BH > 0 && W > 0 && H > 0)) return null;
+  const 対象 = _fusionDialogTargets(box);
+  const br = box.querySelector('[data-fusion-browser]');
+  let ブ = null;
+  if (br) { const B = box.getBoundingClientRect(), q = br.getBoundingClientRect();
+    if (q.width > 0 && q.height > 0) ブ = { l: q.left - B.left, t: q.top - B.top, r: q.right - B.left, b: q.bottom - B.top }; }
+  const 余 = 8;
+  const 置ける = (left, top) => ({ left: Math.max(余, Math.min(BW - W - 余, left)), top: Math.max(余, Math.min(BH - H - 余, top)) });
+  const 箱 = (p) => ({ l: p.left, t: p.top, r: p.left + W, b: p.top + H });
+  const 左端 = ブ ? ブ.r + 余 : 余;
+  // つまんで動かした場所は、操作している物に重ならない限りそのまま使う（ブラウザに重ねて置いたのも本人の選択）
+  if (_fusionDialogUserPos) {
+    const u = 置ける(_fusionDialogUserPos.left, _fusionDialogUserPos.top);
+    if (_fusionDialogOverlap(箱(u), 対象) === 0) return u;
+  }
+  const 候補 = [];
+  候補.push(置ける(BW - W - 124, 余), 置ける(BW - W - 124, BH - H - 余), 置ける(左端, 余), 置ける(左端, BH - H - 余),
+    置ける(BW - W - 余, 余), 置ける(BW - W - 余, BH - H - 余));
+  let 最良 = null, 最良の重なり = Infinity;
+  for (const p of 候補) {
+    const k = 箱(p);
+    const 重 = _fusionDialogOverlap(k, 対象) * 4 + _fusionDialogOverlap(k, ブ);
+    if (重 < 最良の重なり - 0.5) { 最良 = p; 最良の重なり = 重; }
+    if (重 === 0) break;
+  }
+  // 1つ目（従来の右上）に決まったら null＝従来の置き方（右から124・上から8）のまま。開いた瞬間の幅は中身がそろう前で
+  //   後の幅と違うことがあり、左上の座標で置くと従来より左にずれて、次にクリックする所へ被った（検査 fusion_dialog_live D18・60px）
+  if (最良 === 候補[0]) return null;
+  return 最良;
+};
+
 // ════ 設定窓 ════
 //   c … App が渡す {操作, 欄, OKの可否, OK, キャンセル}
 //     欄[鍵] = { 種:'数'|'選ぶ'|'表示', 値, 打つ(文字) | 選ぶ(鍵), 選択肢:[{鍵,可,理由}], 単位, 刻み, 最小, 最大,
@@ -55,6 +122,34 @@ function FusionCommandDialog({ c }) {
   const rootRef = React.useRef(null);
   const cRef = React.useRef(c); cRef.current = c;
   const def = FUSION_DIALOGS[c.操作];
+  // 置き場所（窓の親の中の left・top）。null の間は従来の右上
+  const [位置, set位置] = React.useState(null);
+  const 動かす中Ref = React.useRef(null);
+  React.useLayoutEffect(() => {
+    if (!_fusionDialogAvoidOn()) { set位置(null); return; }
+    const p = _fusionDialogPlace(rootRef.current);
+    set位置(p);
+    if (typeof window !== 'undefined') window.__fusionDialogPlaced = p ? { left: p.left, top: p.top, 操作: c.操作 } : null;
+  }, [c.操作]);
+  // 見出しをつまんで動かす（窓の親の中に収める）。離した場所を覚える
+  const 見出しを押す = (e) => {
+    if (!_fusionDialogAvoidOn() || e.button !== 0) return;
+    const el = rootRef.current, box = el && el.offsetParent; if (!box) return;
+    e.preventDefault(); e.stopPropagation();
+    const 始 = { x: e.clientX, y: e.clientY, left: el.offsetLeft, top: el.offsetTop };
+    const 動く = (ev) => {
+      const BW = box.clientWidth, BH = box.clientHeight, W = el.offsetWidth, H = el.offsetHeight;
+      const left = Math.max(0, Math.min(BW - W, 始.left + ev.clientX - 始.x));
+      const top = Math.max(0, Math.min(BH - Math.min(H, 28), 始.top + ev.clientY - 始.y));
+      const p = { left, top }; 動かす中Ref.current = p; set位置(p);
+    };
+    const 離す = () => {
+      window.removeEventListener('mousemove', 動く, true); window.removeEventListener('mouseup', 離す, true);
+      if (動かす中Ref.current) { _fusionDialogUserPos = 動かす中Ref.current; if (typeof window !== 'undefined') window.__fusionDialogUserPos = _fusionDialogUserPos; }
+      動かす中Ref.current = null;
+    };
+    window.addEventListener('mousemove', 動く, true); window.addEventListener('mouseup', 離す, true);
+  };
 
   // Esc でキャンセル（Fusion と同じ）。設定窓の外の入力欄（矢印の横の数値の箱など）で打っている Esc は譲る
   React.useEffect(() => {
@@ -143,14 +238,19 @@ function FusionCommandDialog({ c }) {
 
   return (<div ref={rootRef} data-fusion-dialog={c.操作} data-bld-window="fusion-dialog"
     onMouseDown={止} onMouseUp={止} onClick={止} onDoubleClick={止} onContextMenu={止} onMouseMove={止} onWheel={止}
-    style={{ position: 'absolute', top: 8, right: 124, width: 252, zIndex: 60, maxHeight: 'calc(100% - 16px)',
+    data-fusion-dialog-pos={位置 ? 'placed' : 'default'}
+    style={{ position: 'absolute', ...(位置 ? { left: 位置.left, top: 位置.top } : { top: 8, right: 124 }),
+      width: 252, zIndex: 60, maxHeight: 'calc(100% - 16px)',
       // 見出しと OK・キャンセルの行はいつも見える。欄だけを中で送る（図が低いときでも OK を押せる）
       display: 'flex', flexDirection: 'column', overflow: 'hidden',
       background: '#FFFFFF', border: '1px solid #94A3B8', borderRadius: 5,
       boxShadow: '0 8px 22px rgba(15,23,42,0.22)', fontFamily: "'Segoe UI', 'Noto Sans JP', sans-serif",
       userSelect: 'none', cursor: 'default' }}>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', background: '#1E293B',
-      color: '#F8FAFC', borderRadius: '4px 4px 0 0', fontSize: 12, fontWeight: 700, flexShrink: 0 }}>
+    <div data-fusion-dialog-head onMouseDown={見出しを押す}
+      title={_fusionDialogAvoidOn() ? '見出しをつまむと窓を動かせます' : undefined}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', background: '#1E293B',
+      color: '#F8FAFC', borderRadius: '4px 4px 0 0', fontSize: 12, fontWeight: 700, flexShrink: 0,
+      cursor: _fusionDialogAvoidOn() ? 'move' : 'default' }}>
       {typeof FusionIcon === 'function' && <FusionIcon name={def.絵} size={16} />}
       <span data-fusion-dialog-title style={{ flex: 1 }}>{(typeof fusionCmdName === 'function') ? fusionCmdName(def.cmd) : def.cmd}</span>
     </div>

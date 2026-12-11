@@ -104,6 +104,14 @@ function FusionBrowser({ c }) {
                 onClick={it.押す ? ((e) => { e.stopPropagation(); it.押す(); }) : undefined}
                 style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                   cursor: it.押す ? 'pointer' : 'default', color: it.見える ? '#1E293B' : '#94A3B8' }}>{it.名}</span>
+              {it.編集 && (<button data-browser-edit={it.鍵} title="スケッチを編集（線を直して〔スケッチを終了〕で建屋に反映）" aria-label="スケッチを編集"
+                onClick={(e) => { e.stopPropagation(); it.編集(); }}
+                onMouseEnter={(e) => { e.currentTarget.style.background = '#DBEAFE'; e.currentTarget.style.borderColor = '#2563EB'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.background = '#FFFFFF'; e.currentTarget.style.borderColor = '#CBD5E1'; }}
+                style={{ border: '1px solid #CBD5E1', borderRadius: 3, background: '#FFFFFF', cursor: 'pointer',
+                  lineHeight: 0, padding: 1, display: 'inline-flex' }}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#2563EB" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M4 20h4L19 9l-4-4L4 16z" /><path d="M13 7l4 4" /></svg></button>)}
               {it.消す && (<button data-browser-del={it.鍵} title="消す（Ctrl+Z で戻せます）" aria-label="消す"
                 onClick={(e) => { e.stopPropagation(); it.消す(); set選んだ(null); set小窓(null); }}
                 onMouseEnter={(e) => { e.currentTarget.style.background = '#FEE2E2'; e.currentTarget.style.borderColor = '#DC2626'; }}

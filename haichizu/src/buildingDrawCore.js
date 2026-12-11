@@ -72,7 +72,7 @@ const BC_WORDS = {
   //     （古いボタンは段U-5で外すまで残る。外したら上の 操作 の値もこちらの名前にそろえる）
   タブ: { solid: 'ソリッド', sketch: 'スケッチ' },
   コマンド: {
-    'sketch.create': 'スケッチを作成', 'solid.extrude': '押し出し', 'solid.revolve': '回転',
+    'sketch.create': 'スケッチを作成', 'sketch.edit': 'スケッチを編集', 'solid.extrude': '押し出し', 'solid.revolve': '回転',
     'solid.sweep': 'スイープ', 'solid.coil': 'らせん',
     'solid.box': '箱', 'solid.cylinder': '円柱', 'solid.sphere': '球',
     'solid.pattern': 'パターン', 'solid.mirror': 'ミラー', 'solid.loft': 'ロフト',
