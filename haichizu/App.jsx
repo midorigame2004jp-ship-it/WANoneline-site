@@ -1085,6 +1085,10 @@ const WIN_DEFS = [
   // 【陽性対照】window.__GSI_WINDOW = false で台帳から外れ、メニューにも出ない。
   ...((typeof window === 'undefined' || window.__GSI_WINDOW !== false)
     ? [{ id: 'gsi', label: '国土地理院', icon: '🗾' }] : []),
+  // Google 地図の確認（デモ・2026-12-12）。会社のパソコンで Google の地図（仕様書 17.2「地図の行き先」ア・イ）が使えるかを確かめる。
+  //   中身は google-map-check.html（窓の中に iframe で出す）。【陽性対照】window.__GMAP_CHECK_WINDOW = false で台帳から外れる。
+  ...((typeof window === 'undefined' || window.__GMAP_CHECK_WINDOW !== false)
+    ? [{ id: 'gmapCheck', label: 'Google 地図の確認（デモ）', icon: '🧪' }] : []),
   { id: 'admin',          label: '管理ビュー' },
 ];
 if (typeof window !== 'undefined') window.__WIN_DEFS = WIN_DEFS;
@@ -1154,6 +1158,21 @@ const SETTING_DEFS = [
   //   地面に埋まった建屋は、地面の上に出た所だけ見える（ユーザー「地面の中と外をまたがるようにあるなら地面の外の範囲だけは見えるようにしろ」）。
   // 【既定は山で隠す・2026-12-06 ユーザー指示「山に建物隠れてないけど。デフォルトは隠すにして」】設定は変えた項目だけ覚えるので、
   //   自分で選んでいない人は次に開いたときから山で隠す。旗 window.__CAB_HILL_HIDE === false で山で隠さない（陽性対照）
+  // 【小さく写る建物・2026-12-12 ユーザー指示「見てみないとわからない。現状に戻せるように準備したうえで4画素で作ってみろ」】
+  //   画面で4画素未満に写る建物（いちばん長い辺・高さのうち大きい方で見る）を簡単な形で描く。寄って大きく写れば今の描き方に戻る。
+  //   「今のまま」で従来と同じ絵。読むのは App の _cabSmallMode 1つ（塊で描く不透明な建物だけに効く）
+  { id: 'cabSmallBld', label: '小さく写る建物（3次元図）', 既定: 2, min: 0, max: 2, step: 1,
+    選: [{ v: 0, label: '今のまま' }, { v: 1, label: '線を省く（画面で4画素未満）' }, { v: 2, label: '屋根だけ（画面で4画素未満）' }],
+    note: '広い範囲を引いて見たとき、画面で4画素に満たない建物を簡単な形で描いて軽くする。寄って大きく写る建物は今の描き方のまま（すぐ効く）' },
+  // 【遠くの塊を屋根の絵にして地面に貼る・2026-12-12 ユーザー指示「これも戻せるようにしたうえで実装してみろ」】
+  { id: 'cabFarTex', label: '遠くに小さく写る塊（3次元図）', 既定: 1, min: 0, max: 1, step: 1,
+    選: [{ v: 0, label: '建物として描く（今のまま）' }, { v: 1, label: '上から見た屋根の絵を地面に貼る（塊の建物が全部2画素未満のとき）' }],
+    note: '広い範囲を引いて見たとき、建物が全部2画素に満たない塊（約250m四方）を、真上から見た屋根の絵にして地面に貼り、建物としては描かない。屋根は地面の高さに貼るので、建物の高さの分（2画素未満）だけ位置がずれる。地面を作っているときだけ効く（すぐ効く）' },
+  // 【範囲の外の背景・2026-12-12 ユーザー指示「背景もやってみないとわからんからそれぞれ一旦実装してみろ。で、設定で変更できるようにしろ。
+  //   間違っても今の表示方法を失うことがないようにしろ」】既定は「出さない」＝今の表示のまま
+  { id: 'cabOutside', label: '範囲の外（3次元図）', 既定: 0, min: 0, max: 3, step: 1,
+    選: [{ v: 0, label: '出さない（今のまま）' }, { v: 1, label: '地面の色で塗る' }, { v: 2, label: '地図（標準地図）' }, { v: 3, label: '地図（淡色地図）' }],
+    note: '範囲の外にも平らな地面を広げて描く。地図は国土地理院の地理院タイル（画面の細かさに合う大きさで、見えている所だけ取る）。起伏は付けない（範囲の地面のいちばん低い高さに置く）。地面を作っているときだけ効く（すぐ効く）' },
   { id: 'cabHillHide', label: '山に隠れる物（3次元図）', 既定: 1, min: 0, max: 1, step: 1,
     選: [{ v: 0, label: '透かす' }, { v: 1, label: '山で隠す' }],
     note: '「山で隠す」は、手前の地面（山・崖）に隠れる建物・道路・水面・鉄道と、建物の名前を描かない。トンネルの破線は地面の中を通るので透けて見える。地面に埋まった建屋は地面の上に出た所だけ見える。GPU で描いているときに効く（すぐ効く）' },
@@ -1711,6 +1730,7 @@ window.App = function App() {
   const setUiSetting = useCallback((id, v) => setUiSettings(p => ({ ...p, [id]: v })), []);
   // 観測（製品は読まない）: 検査が歯車の値を変える口
   if (typeof window !== 'undefined') window.__setUiSettingForCheck = setUiSetting;
+  if (typeof window !== 'undefined') window.__uiSettingForCheck = (id) => uiSettingValue(uiSettings, id);   // 検査用（製品は読まない）: いまの設定の値
   // 【地面の見た目のプリセット・2026-11-26 ユーザー指示】
   //   「リアル描写」と「目で見てわかりやすい図形描写」を切り替える。
    //   **新しい描き方は作らない**。既にある設定（陰影の強さ・段数・細かさ・等高線）を束ねるだけ。
@@ -1776,6 +1796,15 @@ window.App = function App() {
   // 検査用（製品は読まない）: 細かい地形の控えと、粗い地形の面
   if (typeof window !== 'undefined') window.__terrainFineForCheck = () => ({ F: terrainFineRef.current, 粗: terrainMesh, 動いている: cabMovingNowRef.current });
   // 細かい地形を元の格子の何点おきに取るか。頂点は 400万まで。粗い網目と同じ細かさなら null（細かい地形は要らない）
+  // 【塊の升目・2026-12-12】3次元図で「画面に入る塊だけ描く」ときの升目（建物・道路と水面の塗り・地面で同じ升目）。
+  //   一辺は 250m か、範囲の長い辺の 1/24 の大きい方（グリッドpx）。地面の分は旗 window.__TERRAIN_CHUNKS === false で従来（全部描く）
+  const _cabChunkGrid = () => {
+    const _m = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+    const Sg = Math.max(Math.round(250 / _m), Math.ceil(Math.max(TW, TH) / 24));
+    return { S: Sg, NX: Math.max(1, Math.ceil(TW / Sg)), NY: Math.max(1, Math.ceil(TH / Sg)) };
+  };
+  const _terrainChunkGrid = () => (typeof window !== 'undefined' && window.__TERRAIN_CHUNKS === false) || typeof terrainTriChunkOrder !== 'function' ? null : _cabChunkGrid();
+  const _gridKey = (g) => g ? g.S + 'x' + g.NX + 'x' + g.NY : '-';
   const _terrainFineStep = () => {
     if (!terrainDraw || !_terrainFineOn() || typeof terrainFineMesh !== 'function' || typeof terrainStep !== 'function') return null;
     const cols = terrainDraw.cols, rows = terrainDraw.rows;
@@ -11185,7 +11214,7 @@ window.App = function App() {
   const _地形の設定を絞る = !(typeof window !== 'undefined' && window.__TERRAIN_DEPS_NARROW === false);
   const _地形の設定鍵 = _地形の設定を絞る ? ['terrainDatum', 'terrainLift'].map(k => uiSettingValue(uiSettings, k)).join('|') : uiSettings;
   const _地面の絵の設定鍵 = _地形の設定を絞る
-    ? ['terrainBands', 'terrainPalette', 'terrainShade', 'cabHillHide', 'terrainCellM'].map(k => uiSettingValue(uiSettings, k)).join('|') : uiSettings;
+    ? ['terrainBands', 'terrainPalette', 'terrainShade', 'cabHillHide', 'terrainCellM', 'cabFarTex', 'cabOutside'].map(k => uiSettingValue(uiSettings, k)).join('|') : uiSettings;
   const terrainDraw = useMemo(() => {
     const d = _makeTerrainDraw(terrain, uiSettings);
     if (!d || !roadNet || !_道路に地面を合わせる || typeof terrainConformRoads !== 'function') return d;
@@ -11357,6 +11386,8 @@ window.App = function App() {
       // 【窓を足したら必ずここにも足す】winState に無い id を FloatWin へ渡すと
       //   「Cannot read properties of undefined (reading 'hidden')」で**画面全体が落ちる**。
       gsi: { x: Math.round(W * 0.25), y: y0 + Math.round(H * 0.12), w: Math.min(720, Math.round(W * 0.5)), h: Math.min(560, Math.round(H * 0.7)), z: 22, minimized: true },
+      // Google 地図の確認（デモ・2026-12-12）。既定は最小化
+      gmapCheck: { x: Math.round(W * 0.2), y: y0 + Math.round(H * 0.08), w: Math.min(900, Math.round(W * 0.6)), h: Math.min(760, Math.round(H * 0.85)), z: 23, minimized: true },
     };
   });
   winStateRef.current = winState; // 上方のkeydownハンドラから最新のwinStateを読むため
@@ -13687,7 +13718,8 @@ window.App = function App() {
           // 頂点は地形・配色・陰影が変わったときだけ送り直す（カメラは行列だけ）
           // 崖の壁も地面と同じ頂点に入れる（奥行きの判定つき＝へこんだ範囲でも奥の崖が手前の地面の上に出ない）
           const _壁 = (terrainWalls && _skirtGLOn()) ? terrainWalls.壁 : null;
-          const _版 = [terrainMesh.quads.length, 段, (typeof window !== 'undefined' && window.__TERRAIN_SMOOTH === false) ? 'A' : 'B', (typeof window !== 'undefined' && window.__TERRAIN_CLIFF) || 0.25, _pal.名 || uiSettingValue(uiSettings, 'terrainPalette'), 強, 陰, _壁 ? terrainWalls.版 : 0].join('|');
+          const _地塊 = _terrainChunkGrid();
+          const _版 = [terrainMesh.quads.length, 段, (typeof window !== 'undefined' && window.__TERRAIN_SMOOTH === false) ? 'A' : 'B', (typeof window !== 'undefined' && window.__TERRAIN_CLIFF) || 0.25, _pal.名 || uiSettingValue(uiSettings, 'terrainPalette'), 強, 陰, _壁 ? terrainWalls.版 : 0, _gridKey(_地塊)].join('|');
           if (terrainGLVerRef.current !== _版) {
             const _色 = (q) => {
               const kc = _pal.単色 ? 0 : Math.max(0, Math.min(段 - 1, Math.floor((q.t || 0) * 段)));
@@ -13736,7 +13768,11 @@ window.App = function App() {
               window.__terrainGLColor = { 滑: _滑, 面のt: _q && _q.t, 明るさ: _q && _q.明るさ, 陰, 強, 単色: _pal.単色,
                 色0: _q && (_滑 ? _色隅(_q, 0) : _色(_q)), 色2: _q && (_滑 ? _色隅(_q, 2) : _色(_q)),
                 先頭の色: [_B.col[0], _B.col[1], _B.col[2]] }; }
-            terrainGLUpload(G, _B.pos, _B.col, _版);
+            // 画面に入る塊だけ描けるよう、三角形を塊ごとに並べる（地面の後ろに崖の壁をまとめたまま・terrainGL.js の terrainTriChunkOrder）
+            let _塊ら = null;
+            if (_地塊) { const O = terrainTriChunkOrder(_B.pos, _地塊, [terrainMesh.quads.length * 2]);
+              _B.pos = terrainGatherTris(_B.pos, O.order, 3); _B.col = terrainGatherTris(_B.col, O.order, 4); _塊ら = O.塊ら; }
+            terrainGLUpload(G, _B.pos, _B.col, _版, _塊ら);
             terrainGLVerRef.current = _版;
           }
           // 止まっているときは細かい地形（上の _terrainFineStep の説明を見よ）
@@ -13896,12 +13932,25 @@ window.App = function App() {
           if (typeof window !== 'undefined' && window.__PROBE_SKIP_TERRAIN_GL === true) { if (typeof terrainGLClear === 'function') terrainGLClear(G); _gl描いた = true; }
           // 【地形を不透明に描く・2026-12-01】下に見えていた色（板＋範囲の黄色＝_地形の下地色）と 3:7 で混ぜた色を不透明で描く（terrainGL.js の TGL_FS の説明）。
           //   canvas の CSS opacity はこのとき 1（下の JSX）。旗 window.__TERRAIN_OPAQUE = false で従来（0.7 で透かす）
-          else _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
-            Object.assign({}, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
+          else {
+            // 遠くの塊の屋根の絵（設定「遠くに小さく写る塊（3次元図）」・_cabFarForTerrain の説明）
+            const _遠 = (() => { try { return _cabFarForTerrain(G, b); } catch (e) { return null; } })();
+            if (_細段) _細段.遠絵 = _遠;
+            // 範囲の外の背景（設定「範囲の外（3次元図）」・_cabBgFor の説明）。色は地面のいちばん低い段の色（地面と同じく下地と 3:7 で混ぜる）
+            const _背景 = (() => { try {
+              const _低 = /rgb\(([0-9]+),\s*([0-9]+),\s*([0-9]+)\)/.exec(_pal.fn(0.5 / 段));
+              let 色 = _低 ? [+_低[1] / 255, +_低[2] / 255, +_低[3] / 255] : [0.75, 0.75, 0.72];
+              if (_地形を不透明に()) { const u = _地形の下地色(); 色 = 色.map((c, i) => 0.3 * u[i] + 0.7 * c); }
+              return _cabBgFor(G, _M, b, 色, _zlo);
+            } catch (e) { return null; } })();
+            if (typeof window !== 'undefined') window.__cabBgInfo = _背景 ? { 設定: _cabBgMode(), 地図の枚数: _背景.枚数, 欠け: _背景.欠け, z: _背景.z || null, 種類: _背景.種類 || null, 覚えた: cabBgTilesRef.current.size } : { 設定: _cabBgMode(), 描いた: false };   // 観測（製品は読まない）
+            _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
+            Object.assign({ 遠絵: _遠, 背景: _背景 }, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
               (_細 && _細段) ? { 細段: _細段 } : null,
               (_細 && _細の面陰 && typeof LIGHT !== 'undefined') ? { 面陰: { 強, 平: LIGHT[2], 光: LIGHT,
                 幅: Math.max(1e-6, ((typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_SHADE_SLOPE)) ? Math.max(0.01, window.__TERRAIN_SHADE_SLOPE) : SHADE_REF_SLOPE) * Math.hypot(LIGHT[0], LIGHT[1])) } } : null,
               _地形を不透明に() ? { 下地: [..._地形の下地色(), 0.7] } : null));
+          }
           if (typeof window !== 'undefined') window.__terrainGLLines = G.線数 || 0;   // 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
         }
       } catch (e) { terrainGLRef.current = { gl: null, 失敗: String(e && e.message).slice(0, 120) }; }
@@ -14150,11 +14199,16 @@ window.App = function App() {
           if (PG && PG.gl) {
             const 口 = _塗りの細かさ ? '細' : '粗';
             // 版＝この控え（乗）を作った回。地面・塗る面・細かさが変わって作り直したときだけ送り直す
-            const _版 = 乗.作った + '|' + (乗.切り ? 乗.切り.length : 0) + '|' + 乗.点;
+            // 【画面に入る塊だけ塗る・2026-12-12 ユーザー指示「非表示範囲を表示するようなカメラ移動をした時に重くならなければその方法がいい」】
+            //   束（同じ色）の中の面を建物と同じ升目の塊ごとに並べ、描くとき画面の外の塊を飛ばす（形は1回送ったまま・送り直さない）。
+            //   旗 window.__GROUND_PAINT_CHUNKS === false で従来（いつも全部描く）＝陽性対照
+            const _塗り塊 = !(typeof window !== 'undefined' && window.__GROUND_PAINT_CHUNKS === false);
+            const _塊升 = _塗り塊 ? _cabChunkGrid() : null;
+            const _版 = 乗.作った + '|' + (乗.切り ? 乗.切り.length : 0) + '|' + 乗.点 + '|' + _gridKey(_塊升);
             let S = PG.口[口];
             if (!S || S.版 !== _版) {
               const _t0 = performance.now();
-              const B = groundPaintGLBuild(乗.面ら, 乗.切り);
+              const B = groundPaintGLBuild(乗.面ら, 乗.切り, _塊升);
               if (B.読めない色) throw new Error('色が読めない面がある（' + B.読めない色 + '）');
               groundPaintGLUpload(PG, 口, B, _版);
               S = PG.口[口];
@@ -14170,16 +14224,26 @@ window.App = function App() {
             if (uiSettingValue(uiSettings, 'cabHillHide') === 1 && !_旗('__CAB_HILL_HIDE') && !_旗('__GROUND_PAINT_HILL_HIDE') && PG.奥行きあり
               && terrainMesh && Array.isArray(terrainMesh.quads) && typeof terrainPaintHideBuild === 'function' && typeof groundPaintGLUploadHide === 'function') {
               const _壁h = (terrainWalls && _skirtGLOn() && !_旗('__CAB_HILL_WALLS')) ? terrainWalls.壁 : null;
-              const _鍵h = [_版, 乗.作った, terrainMesh.quads.length, terrainMesh.z範囲 ? terrainMesh.z範囲.join(',') : '', _壁h ? terrainWalls.版 : '-', _div, _terrainDiv()].join('|');
+              const _地塊h = _terrainChunkGrid();
+              const _鍵h = [_版, 乗.作った, terrainMesh.quads.length, terrainMesh.z範囲 ? terrainMesh.z範囲.join(',') : '', _壁h ? terrainWalls.版 : '-', _div, _terrainDiv(), _gridKey(_地塊h)].join('|');
               let Hc = groundPaintHideRef.current[口];
+              // 送った後は手元の三角形を捨てている（記憶の量・下）。塗りの描き方が作り直されて送り直しが要るときは作り直す
+              if (Hc && !Hc.H.地面 && (Hc.上げた !== PG || !PG.口[口] || PG.口[口].隠す版 !== _鍵h)) Hc = null;
               if (!Hc || Hc.鍵 !== _鍵h || Hc.t !== terrainDraw || Hc.m !== terrainMesh) {
-                Hc = { 鍵: _鍵h, t: terrainDraw, m: terrainMesh, H: terrainPaintHideBuild(乗.面ら, S.束, terrainDraw, TW, TH, _div, terrainMesh.quads, _壁h, _terrainDiv()) };
+                const _H = terrainPaintHideBuild(乗.面ら, S.束, terrainDraw, TW, TH, _div, terrainMesh.quads, _壁h, _terrainDiv());
+                // 奥行きだけに使う地面も塊ごとに並べ、画面に入る塊だけ描く（terrainGL.js の terrainTriChunkOrder）
+                if (_地塊h && _H.地面 && _H.地面.length) { const O = terrainTriChunkOrder(_H.地面, _地塊h, null); _H.地面 = terrainGatherTris(_H.地面, O.order, 3); _H.地面塊ら = O.塊ら; }
+                Hc = { 鍵: _鍵h, t: terrainDraw, m: terrainMesh, H: _H };
                 groundPaintHideRef.current[口] = Hc;
                 if (typeof window !== 'undefined') window.__paintHideBuilds = (window.__paintHideBuilds || 0) + 1;   // 観測（作り直した回数）
               }
               if (groundPaintGLUploadHide(PG, 口, Hc.H, _鍵h)) {
                 _隠す = { 下げ: 0.3 * (terrainExag || 1) * (_terrainMToPx() || 1), H: Hc.H };
-                _隠す観測 = { 升目: Hc.H.升目, 被せの三角形: Hc.H.被せ.length / 9, 地面の三角形: Hc.H.地面.length / 9, 下げた点: Hc.H.下げた点, 作った時間ms: Hc.H.ms };
+                if (Hc.H.地面) Hc.数 = { 被せ: Hc.H.被せ.length / 9, 地面: Hc.H.地面.length / 9 };
+                _隠す観測 = { 升目: Hc.H.升目, 被せの三角形: Hc.数 ? Hc.数.被せ : 0, 地面の三角形: Hc.数 ? Hc.数.地面 : 0, 下げた点: Hc.H.下げた点, 作った時間ms: Hc.H.ms };
+                // 【記憶の量・2026-12-12 ユーザー指示「制限をかけるかなにか改善するようにしろ」】GPU に送ったら手元の三角形（地面と同じ大きさ）は捨てる。
+                //   旗 window.__FREE_AFTER_UPLOAD === false で従来（持ったまま）
+                if (!(typeof window !== 'undefined' && window.__FREE_AFTER_UPLOAD === false)) { Hc.H.被せ = null; Hc.H.地面 = null; Hc.上げた = PG; }
               }
             }
             const _c5p = _camNow();
@@ -14208,7 +14272,7 @@ window.App = function App() {
               let k = 0; F.forEach((f, fi) => { const R = f.輪ら[0]; if (!R) return; for (const q of R) { if ((k++ % 飛) === 0) out.push({ x: q.x, y: q.y, z: q.z, 面: fi, 色: f.色, 透かす: !!f.透かす, 元: f.元 }); } });
               return out; };
             if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length,
-              透かす束: T2.束.filter(k => k.透かす).length, 山で隠した: !!PG.隠した, 隠す: _隠す観測 } : null; };
+              透かす束: T2.束.filter(k => k.透かす).length, 山で隠した: !!PG.隠した, 隠す: _隠す観測, 塊: PG.塊の観測 || null } : null; };
             _塗りGL描いた = true;
             for (const f of 乗.面ら) 穴数 += f.穴;
             塗数 = 乗.面ら.length;
@@ -20567,7 +20631,8 @@ window.App = function App() {
     // 崖（地形の側面）を描いているときは崖も隠す側に入れる（範囲の端の崖の向こうの建物も隠れる・ユーザーの画像の「取込286」はこの形）
     //   旗 window.__CAB_HILL_WALLS === false で崖を入れない
     const _壁 = (terrainWalls && typeof _skirtGLOn === 'function' && _skirtGLOn() && !(typeof window !== 'undefined' && window.__CAB_HILL_WALLS === false)) ? terrainWalls.壁 : null;
-    if (M0 && M0.mesh === terrainMesh && M0.壁 === _壁 && M0.立体 === (_掘る ? solidsShown : null)) return M0;
+    const _地塊o = _terrainChunkGrid();
+    if (M0 && M0.mesh === terrainMesh && M0.壁 === _壁 && M0.立体 === (_掘る ? solidsShown : null) && M0.塊鍵 === _gridKey(_地塊o)) return M0;
     const t0 = performance.now();
     const Q = _壁 ? terrainMesh.quads.concat(_壁) : terrainMesh.quads, pos = new Float32Array(Q.length * 18);
     let k = 0, zmin = Infinity, zmax = -Infinity;
@@ -20598,7 +20663,10 @@ window.App = function App() {
         }
       }
     }
-    const M = { mesh: terrainMesh, 壁: _壁, 立体: _掘る ? solidsShown : null, pos, zmin: Number.isFinite(zmin) ? zmin : 0, zmax: Number.isFinite(zmax) ? zmax : 0, 版: ((M0 && M0.版) || 0) + 1,
+    // 画面に入る塊だけ奥行きを書くよう、三角形を塊ごとに並べる（掘った後の高さで箱を出す）
+    let _pos = pos, _塊ら = null;
+    if (_地塊o) { const O = terrainTriChunkOrder(pos, _地塊o, null); _pos = terrainGatherTris(pos, O.order, 3); _塊ら = O.塊ら; }
+    const M = { mesh: terrainMesh, 壁: _壁, 立体: _掘る ? solidsShown : null, pos: _pos, 三角: _pos.length / 9, 塊ら: _塊ら, 塊鍵: _gridKey(_地塊o), zmin: Number.isFinite(zmin) ? zmin : 0, zmax: Number.isFinite(zmax) ? zmax : 0, 版: ((M0 && M0.版) || 0) + 1,
       下げた, ms: +(performance.now() - t0).toFixed(0) };
     cabHillMeshRef.current = M;
     return M;
@@ -20608,8 +20676,12 @@ window.App = function App() {
   //   地面は 2m ぶん奥へずらす（地面に乗せた建物の足元が地面と同じ奥行きになって欠けないように）
   const _cabHillOcc = (G, c5, cw, ch, _zk) => {
     if (!_cabHillHideOn() || typeof solidsGLUploadOccluder !== 'function') return null;
-    const H = _cabHillMesh();
-    if (!solidsGLUploadOccluder(G, H.pos, H.版)) return null;
+    let H = _cabHillMesh();
+    // 送った後は手元の三角形を捨てている（記憶の量・下）。建物の描き方が作り直されて送り直しが要るときは作り直す
+    if (!H.pos && (H.上げた !== G || !G.occ || G.occ.版 !== H.版)) { cabHillMeshRef.current = null; H = _cabHillMesh(); }
+    if (!solidsGLUploadOccluder(G, H.pos, H.版, H.塊ら)) return null;
+    // 【記憶の量・2026-12-12】GPU に送ったら手元の三角形（地面と同じ大きさ）は捨てる。旗 window.__FREE_AFTER_UPLOAD === false で従来
+    if (H.pos && G.occ && G.occ.版 === H.版 && !(typeof window !== 'undefined' && window.__FREE_AFTER_UPLOAD === false)) { H.pos = null; H.上げた = G; }
     const m1 = _terrainMToPx() || 1;
     const az = c5[0], el = c5[1], cA = Math.cos(az), sA = Math.sin(az), cE = Math.cos(el), sE = Math.sin(el), hw = TW / 2, hh = TH / 2;
     const z0 = H.zmin - 50 * m1, z1 = H.zmax + 400 * m1;
@@ -20622,12 +20694,12 @@ window.App = function App() {
     const matB = makeProjMatrix(c5[0], c5[1], c5[2], c5[3], c5[4], { cw, ch, zNear: dN, zFar: dF, zMul: _zk * (_mpp || 1) });
     const 寄せm = (typeof window !== 'undefined' && Number.isFinite(window.__CAB_HILL_BIAS_M)) ? window.__CAB_HILL_BIAS_M : 2;
     const bias = 2 * (寄せm * m1) / ((dF - dN) || 1);
-    if (typeof window !== 'undefined') window.__cabHillInfo = { 三角: H.pos.length / 9, 版: H.版, 下げた点: H.下げた, 作った時間ms: H.ms, 奥行き: [+dN.toFixed(0), +dF.toFixed(0)], 寄せm, 奥行きあり: !!G.奥行きあり };   // 観測（製品は読まない）
+    if (typeof window !== 'undefined') window.__cabHillInfo = { 三角: H.三角, 版: H.版, 下げた点: H.下げた, 作った時間ms: H.ms, 奥行き: [+dN.toFixed(0), +dF.toFixed(0)], 寄せm, 奥行きあり: !!G.奥行きあり };   // 観測（製品は読まない）
     return { matT, matB, bias, 版: H.版 };
   };
-  const _cabGLPlanesDraw = (G, mat, cw, ch, dpr, sc, c5, 平面ら, occ) => {
+  const _cabGLPlanesDraw = (G, mat, cw, ch, dpr, sc, c5, 平面ら, occ, 塊描き) => {
     const S = cabPlanesGLRef.current;
-    if (!S || !S.段 || !S.段.length) return solidsGLDraw(G, mat, cw, ch, dpr, sc, occ);
+    if (!S || !S.段 || !S.段.length) return solidsGLDraw(G, mat, cw, ch, dpr, sc, occ, 塊描き);
     if (!S.gpu || S.gpu.gl !== G.gl) { S.gpu = cpgCreate(G); S.形鍵 = null; }
     const 形鍵 = [c5.join(','), sc, _cabPlanesDrawKey(平面ら), S.版].join('|');
     if (S.形鍵 !== 形鍵) {
@@ -20662,10 +20734,10 @@ window.App = function App() {
         return { fill: { pts: d.vs.map(置), col: fc }, lines };
       });
       const Bp = cpgBuild(pieces);
-      if (!Bp || !cpgUpload(S.gpu, Bp)) return solidsGLDraw(G, mat, cw, ch, dpr, sc, occ);
+      if (!Bp || !cpgUpload(S.gpu, Bp)) return solidsGLDraw(G, mat, cw, ch, dpr, sc, occ, 塊描き);
       S.形鍵 = 形鍵;
     }
-    return cpgDraw(G, S.gpu, S.段.map(d => d.at), mat, cw, ch, dpr, sc, occ);
+    return cpgDraw(G, S.gpu, S.段.map(d => d.at), mat, cw, ch, dpr, sc, occ, 塊描き);
   };
   // 立体の並び（全）の面を、pieces と 列 の後ろへ足す（piece の番号・列の番号は先に入っている数から続ける）。
   //   _drawSolidsGL と検査の口（__sglEquivForCheck）が同じこれを使う
@@ -20734,6 +20806,305 @@ window.App = function App() {
     }
   };
   const solidsGLPieceCacheRef = useRef(new WeakMap());   // 立体 → GPU 向けに組み立てた面（_drawSolidsGL が使い回す・2026-12-08）
+  // ══ 塊（画面に入る所だけ描く・小さく写る建物は簡単な形で）・2026-12-12 ユーザー指示 ══
+  // 【ユーザーの言葉】「（寄っても全部描いているのは）なら無駄ってことじゃん。非表示範囲を表示するようなカメラ移動をした時に重くならなければ
+  //   その方法がいいじゃん」「（小さく写る建物を簡単な形に）見てみないとわからない。現状に戻せるように準備したうえで4画素で作ってみろ」
+  // 【測った事実（2026-12-12・大分の5km四方・建物3.5万件）】建物は寄っても範囲の全部を毎コマ描いていた（GPU に渡す番号 1,067万で同じ）。
+  //   回すたびに全部の面を並べ直し、番号を送り直していた（10km四方で1コマ 39MB）。
+  // 【作り】取り込んだ建物の大半は不透明（中身の無い殻）なので、奥行きで前後が決まり、並べ順に入れる必要が無い。
+  //   その建物を塊（升目・1辺 250m 以上・多くても 24×24 個）に分け、塊ごとに番号（塗り｜線｜屋根）を続けて並べた列を **1回だけ** GPU に置く。
+  //   毎コマは、塊の箱が画面に入るかを見て、入る塊の範囲だけを描く（src/solidsGL.js の solidsGLDrawChunks）。番号の作り直し・送り直しは無い
+  //   ＝隠れていた所が見えるようにカメラを動かしても重くならない。並べ順（半透明・CSG・円柱・スケッチ・下見）は塊に入らない建物だけで作る。
+  //   塊の中は建物の大きさ（いちばん長い辺・高さのうち大きい方・メートル）の大きい順。画面で何画素に写るかは「画面の画素／メートル」×大きさ
+  //   （いちばん大きく写る向きで見る＝小さく見積もらない）なので、閾値より大きい建物は塊の頭からの範囲、小さい建物は残りの範囲になる。
+  //   旗 window.__CAB_GL_CHUNKS = false で従来（全部を並べ順に入れて毎コマ描く）
+  const cabBgTilesRef = useRef(new Map());   // 範囲の外の地図のタイル 鍵 → { 状態, tex, G, 使った }
+  const cabBgFrameRef = useRef(0);
+  const cabBgRedrawRef = useRef(0);
+  const cabFarTexRef = useRef(null);         // 焼いた屋根の絵 { 版, px（送るまで）, size, 幅, 高さ, S, NX, NY, 上げた }
+  const cabFarBakeTimerRef = useRef(null);   // 焼く予約 { id, 版 }
+  const _cabChunksOn = () => !(typeof window !== 'undefined' && window.__CAB_GL_CHUNKS === false) && typeof solidsGLChunksUpload === 'function';
+  // 小さく写る建物の描き方（歯車「小さく写る建物（3次元図）」）。0＝今のまま／1＝線を省く／2＝屋根だけ（線も省く）
+  const _cabSmallMode = () => { const v = uiSettingValue(uiSettings, 'cabSmallBld'); return Number.isFinite(v) ? v : 0; };
+  // 何画素未満を「小さい」とするか（ユーザー指示「4画素で作ってみろ」）。window.__CAB_SMALL_PX で変えられる（検査用）
+  const _cabSmallPx = () => (typeof window !== 'undefined' && Number.isFinite(window.__CAB_SMALL_PX) && window.__CAB_SMALL_PX > 0) ? window.__CAB_SMALL_PX : 4;
+  // 【遠くの塊を上から見た屋根の絵にして地面に貼る・2026-12-12】設定「遠くに小さく写る塊（3次元図）」。
+  //   塊の建物が全部、画面で _cabFarPx() 画素（既定2）未満に写る塊は、建物の層では描かず、地面の描き方が真上から見た屋根の絵を
+  //   地面の色に重ねる（terrainGL.js の terrainGLSetFarTex の説明）。絵は塊を組み立て直した後に1回だけ焼く（手が空いてから・
+  //   solidsGL.js の solidsGLFarTexBake）。どの塊を絵にするかは地面の層が決め（描いた印を残す）、建物の層はその印を読む＝2つの層で食い違わない。
+  //   旗 window.__CAB_FAR_TEX === false で使わない（陽性対照）
+  const _cabFarOn = () => uiSettingValue(uiSettings, 'cabFarTex') === 1 && !(typeof window !== 'undefined' && window.__CAB_FAR_TEX === false)
+    && typeof solidsGLFarTexBake === 'function' && typeof terrainGLSetFarTex === 'function';
+  const _cabFarPx = () => (typeof window !== 'undefined' && Number.isFinite(window.__CAB_FAR_PX) && window.__CAB_FAR_PX > 0) ? window.__CAB_FAR_PX : 2;
+  const _cabFarVer = (D) => (D && D.塊) ? D.塊鍵 + '|' + TW + 'x' + TH : null;
+  // 1メートルが画面で何画素か（いちばん大きく写る向き＝横・縦・高さ）。pxPerCab … 3次元図の座標1が画面の何画素か
+  const _cabPxPerM = (c5, pxPerCab) => {
+    const P = makeProjector(c5[0], c5[1], c5[2], c5[3], c5[4]), m = _mpp || 0.1, o = P(0, 0, 0);
+    const d = (p) => Math.hypot(p.x - o.x, p.y - o.y);
+    return Math.max(d(P(1 / m, 0, 0)), d(P(0, 1 / m, 0)), d(P(0, 0, _bldZPx(1) * m))) * pxPerCab;
+  };
+  // 焼くのは塊を組み立て直した後、手が空いてから1回（形を変えている途中に何度も焼かない）
+  const _cabFarBakeSoon = (D) => {
+    const 版 = _cabFarVer(D), T = cabFarTexRef.current;
+    if (!版 || (T && T.版 === 版)) return;
+    const 予 = cabFarBakeTimerRef.current;
+    if (予 && 予.版 === 版) return;
+    if (予) clearTimeout(予.id);
+    const id = setTimeout(() => {
+      cabFarBakeTimerRef.current = null;
+      const G2 = solidsGLRef.current, D2 = solidsGLDataRef.current;
+      if (!G2 || !G2.gl || _cabFarVer(D2) !== 版 || !_cabFarOn()) return;
+      const C = D2.塊, 始め = new Int32Array(C.塊.length), 数 = new Int32Array(C.塊.length);
+      let k = 0, zlo = Infinity, zhi = -Infinity;
+      for (const c of C.塊) {
+        const n = c.cR[c.n];
+        if (n > 0) { if (k > 0 && 始め[k - 1] + 数[k - 1] === c.r0) 数[k - 1] += n; else { 始め[k] = c.r0; 数[k] = n; k++; } }
+        if (c.z0 < zlo) zlo = c.z0; if (c.z1 > zhi) zhi = c.z1;
+      }
+      if (!k || !Number.isFinite(zlo)) return;
+      const tg = terrainGLRef.current;
+      const 上限 = Math.min(G2.gl.getParameter(G2.gl.MAX_TEXTURE_SIZE) || 2048, (tg && tg.gl && tg.gl.getParameter(tg.gl.MAX_TEXTURE_SIZE)) || 2048);
+      const 望 = (typeof window !== 'undefined' && [512, 1024, 2048, 4096].includes(window.__CAB_FAR_TEX_SIZE)) ? window.__CAB_FAR_TEX_SIZE : 2048;
+      const size = Math.min(望, 上限);
+      zlo -= 1; const dz = Math.max(1, zhi - zlo + 1);
+      // 真上から見る行列（列優先）: x→横・y→縦（絵の下が y=0）・高い屋根ほど手前
+      const mat = new Float32Array([2 / TW, 0, 0, 0, 0, 2 / TH, 0, 0, 0, 0, -2 / dz, 0, -1, -1, 1 + 2 * zlo / dz, 1]);
+      const t0 = performance.now();
+      const px = solidsGLFarTexBake(G2, { 始め, 数, n: k }, mat, size);
+      if (!px) return;
+      cabFarTexRef.current = { 版, px, size, 幅: TW, 高さ: TH, S: C.S, NX: C.NX, NY: C.NY, ms: +(performance.now() - t0).toFixed(0) };
+      if (typeof window !== 'undefined') window.__cabFarBake = { 版, size, 範囲の数: k, ms: cabFarTexRef.current.ms, 焼いた回数: ((window.__cabFarBake || {}).焼いた回数 || 0) + 1 };   // 観測（製品は読まない）
+      // 地面（絵を貼る）→ 建物（その塊を描かない）の順に描き直す
+      try { _terrainDrawRef.current && _terrainDrawRef.current(); } catch (e) { /* 次の描き直しで */ }
+      const cv = solidsGLCanvasRef.current;
+      if (cv && cv._描いた) { cv._描いた = false; try { _drawSolidsGLRef.current && _drawSolidsGLRef.current(!!cabMovingNowRef.current); } catch (e) { /* 次の描き直しで */ } }
+    }, 400);
+    cabFarBakeTimerRef.current = { id, 版 };
+  };
+  // 地面の層: 焼いた絵を送り、いまの倍率で絵にする塊の印を決めて送る。戻り: terrainGLDraw に渡す値（貼らないなら null）
+  const _cabFarForTerrain = (G, b) => {
+    const T = cabFarTexRef.current, D = solidsGLDataRef.current;
+    if (!T || !G || !G.gl || !_cabFarOn() || _cabFarVer(D) !== T.版) return null;
+    if (!T.px && T.上げた !== G) { cabFarTexRef.current = null; return null; }   // 地面の描き方が作り直された（焼き直す）
+    if (T.px) { if (!terrainGLSetFarTex(G, T.px, T.size, T.版)) return null; T.px = null; T.上げた = G; }   // 送ったら手元の画素は捨てる（記憶の量）
+    if (!G.遠絵 || G.遠絵.版 !== T.版) return null;
+    const C = D.塊, 尺 = _cabPxPerM(_camNow(), (b.sc || 1) * (b.dpr || 1) * _cabGLScale()), 閾 = _cabFarPx() / 尺;
+    const 印 = new Uint8Array(C.NX * C.NY);
+    let 数 = 0, 鍵 = T.版 + ':';
+    for (const c of C.塊) if (c.n > 0 && c.Es[0] < 閾) { 印[c.c] = 255; 数++; 鍵 += c.c + ','; }
+    if (!数) return null;
+    terrainGLSetFarFlags(G, 印, C.NX, C.NY, 鍵);
+    G.遠印.印 = 印; G.遠印.数 = 数;
+    return { 幅: T.幅, 高さ: T.高さ, S: T.S, NX: T.NX, NY: T.NY };
+  };
+  // 建物の層: 地面の層がいま屋根の絵を貼っている塊の印（貼っていなければ null）
+  const _cabFarFlagsForSolids = (D) => {
+    if (!_cabFarOn() || !D || !D.塊) return null;
+    const tg = terrainGLRef.current, T = cabFarTexRef.current;
+    if (!tg || !tg.gl || !tg.遠を貼った || !tg.遠印 || !tg.遠印.印 || !tg.遠絵 || !T || tg.遠絵.版 !== T.版 || T.版 !== _cabFarVer(D)) return null;
+    return { 印: tg.遠印.印, 鍵: tg.遠印.鍵, 数: tg.遠印.数 };
+  };
+  // 【範囲の外の背景・2026-12-12】設定「範囲の外（3次元図）」。地面の描き方が範囲の地面より先に、範囲の外まで広がる平らな面を描く
+  //   （terrainGL.js の _tglDrawBackground の説明）。面の広さは画面の四隅を面に写した四角（範囲の長い辺の12倍まで）。
+  //   地図はその四角に入る地理院タイルを、画面1画素≒タイル1画素の細かさで取る（一度に96枚まで・取った絵は160枚まで覚える）。
+  //   取れていないタイルは地面の色のまま（取れたら描き直す）。旗 window.__CAB_OUTSIDE === false で出さない（陽性対照）
+  const _cabBgMode = () => { if (typeof window !== 'undefined' && window.__CAB_OUTSIDE === false) return 0; const v = uiSettingValue(uiSettings, 'cabOutside'); return Number.isFinite(v) ? v : 0; };
+  const _cabBgRedrawSoon = () => {
+    if (cabBgRedrawRef.current) return;
+    cabBgRedrawRef.current = requestAnimationFrame(() => { cabBgRedrawRef.current = 0; try { _terrainDrawRef.current && _terrainDrawRef.current(); } catch (e) { /* 次の描き直しで */ } });
+  };
+  const _cabBgFor = (G, M, b, 地色, z0) => {
+    const mode = _cabBgMode();
+    if (!mode || !G || !G.gl || typeof terrainGLMakeTexture !== 'function') return null;
+    const det = M[0] * M[5] - M[4] * M[1];
+    if (!(Math.abs(det) > 1e-12)) return null;
+    // 画面の点（NDC）を、高さ z0 の面の上の点（グリッド）へ写す（正射影なので2元1次の式）
+    const 写す = (X, Y) => { const rx = X - M[8] * z0 - M[12], ry = Y - M[9] * z0 - M[13]; return { x: (rx * M[5] - ry * M[4]) / det, y: (M[0] * ry - M[1] * rx) / det }; };
+    const R = 12 * Math.max(TW, TH), cx = TW / 2, cy = TH / 2;
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const [X, Y] of [[-1.05, -1.05], [1.05, -1.05], [1.05, 1.05], [-1.05, 1.05]]) { const p = 写す(X, Y);
+      if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+    x0 = Math.max(cx - R, x0); x1 = Math.min(cx + R, x1); y0 = Math.max(cy - R, y0); y1 = Math.min(cy + R, y1);
+    if (!(x1 > x0 && y1 > y0)) return null;
+    const 四角 = (a, bq, c, d) => new Float32Array([a.x, a.y, z0, a.u, a.v, bq.x, bq.y, z0, bq.u, bq.v, c.x, c.y, z0, c.u, c.v, a.x, a.y, z0, a.u, a.v, c.x, c.y, z0, c.u, c.v, d.x, d.y, z0, d.u, d.v]);
+    const bg = { 色: 地色, 塗る: 四角({ x: x0, y: y0, u: 0, v: 0 }, { x: x1, y: y0, u: 0, v: 0 }, { x: x1, y: y1, u: 0, v: 0 }, { x: x0, y: y1, u: 0, v: 0 }), 地図: [], 枚数: 0, 欠け: 0 };
+    if (mode < 2 || typeof gridToGeo !== 'function' || typeof geoToGrid !== 'function' || typeof gsiTileUrl !== 'function') return bg;
+    const kind = mode === 3 ? 'pale' : 'std';
+    const W = Math.max(1, (b.cw || 1) * (b.dpr || 1) * _cabGLScale()), H = Math.max(1, (b.ch || 1) * (b.dpr || 1) * _cabGLScale());
+    const 画素毎グリッド = Math.hypot(M[0] * W / 2, M[1] * H / 2);
+    const m毎画素 = (_mpp || 0.1) / Math.max(1e-9, 画素毎グリッド);
+    const c0 = gridToGeo(cx, cy);
+    let z = Math.round(Math.log2(156543.03392804097 * Math.cos(c0.lat * Math.PI / 180) / m毎画素));
+    z = Math.max(3, Math.min(18, z));
+    const 角geo = [gridToGeo(x0, y0), gridToGeo(x1, y0), gridToGeo(x1, y1), gridToGeo(x0, y1)];
+    const lng0 = Math.min(...角geo.map(p => p.lng)), lng1 = Math.max(...角geo.map(p => p.lng)), lat0 = Math.min(...角geo.map(p => p.lat)), lat1 = Math.max(...角geo.map(p => p.lat));
+    let tx0, tx1, ty0, ty1;
+    for (;;) {
+      tx0 = Math.floor(gsiLngToTileX(lng0, z)); tx1 = Math.floor(gsiLngToTileX(lng1, z)); ty0 = Math.floor(gsiLatToTileY(lat1, z)); ty1 = Math.floor(gsiLatToTileY(lat0, z));
+      if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) <= 96 || z <= 3) break;
+      z--;
+    }
+    const map = cabBgTilesRef.current, 回 = ++cabBgFrameRef.current;
+    let 読み中 = 0; for (const e of map.values()) if (e.状態 === '読む') 読み中++;
+    for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+      const 鍵 = kind + '/' + z + '/' + tx + '/' + ty;
+      let e = map.get(鍵);
+      if (e && e.G !== G) { map.delete(鍵); e = null; }   // 地面の描き方が作り直された（前の絵は使えない）
+      if (!e) {
+        if (読み中 >= 12) { bg.欠け++; continue; }
+        読み中++;
+        const url = gsiTileUrl(kind, z, tx, ty), 元 = (typeof gsiResolveUrl === 'function') ? gsiResolveUrl(url) : url;
+        e = { 状態: '読む', tex: null, G, 使った: 回 }; map.set(鍵, e);
+        const im = new Image(), e2 = e;
+        if (元 === url) im.crossOrigin = 'anonymous';
+        im.onload = () => { if (map.get(鍵) !== e2) return; e2.tex = terrainGLMakeTexture(G, im); e2.状態 = e2.tex ? '済' : '無'; _cabBgRedrawSoon(); };
+        im.onerror = () => { if (map.get(鍵) === e2) e2.状態 = '無'; _cabBgRedrawSoon(); };
+        im.src = 元;
+      }
+      e.使った = 回;
+      if (e.状態 !== '済') { bg.欠け++; continue; }
+      const A = gsiTileXToLng(tx, z), B2 = gsiTileXToLng(tx + 1, z), N = gsiTileYToLat(ty, z), S2 = gsiTileYToLat(ty + 1, z);
+      const p = (lat, lng, u, v) => { const g = geoToGrid(lat, lng); return { x: g.x, y: g.y, u, v }; };
+      bg.地図.push({ 点: 四角(p(N, A, 0, 0), p(N, B2, 1, 0), p(S2, B2, 1, 1), p(S2, A, 0, 1)), tex: e.tex });
+      bg.枚数++;
+    }
+    // 覚えておく絵は160枚まで（使っていない古い物から捨てる＝記憶の量）
+    if (map.size > 160) {
+      const 古い = [...map.entries()].filter(([, e]) => e.使った !== 回 && e.状態 !== '読む').sort((a, c) => a[1].使った - c[1].使った);
+      for (const [k, e] of 古い.slice(0, map.size - 160)) { if (e.tex) terrainGLDeleteTexture(e.G, e.tex); map.delete(k); }
+    }
+    bg.z = z; bg.種類 = kind;
+    return bg;
+  };
+  // 塊を作る（形の版・円柱の束ね方などが変わったときだけ）。戻り: { 塊: [...], 片: Uint8Array（塊で描く片＝1）, idx（塗り｜線｜屋根）, 塊外の列, 塊外の番号数 }
+  const _cabChunksBuild = (D, 束ねる, 裏落とし, GPU深, u32) => {
+    const B = D.B, 列 = D.列全 || D.列, np = 列.length;
+    const 不 = B.不透明, 範 = B.範囲, 塗 = B.塗り終わり, idx = B.idx;
+    const mpp = _mpp || 0.1;
+    const S = Math.max(Math.round(250 / mpp), Math.ceil(Math.max(TW, TH) / 24));
+    const NX = Math.max(1, Math.ceil(TW / S)), NY = Math.max(1, Math.ceil(TH / S));
+    const 片 = new Uint8Array(B.片数 != null ? B.片数 : 塗.length);
+    const 升 = new Array(NX * NY);
+    let 外の番号 = 0, 建物数 = 0;
+    for (let k = 0; k < np;) {
+      const sd = 列[k].solid; let e = k; while (e < np && 列[e].solid === sd) e++;
+      let ok = !!sd && !sd._csg && !sd._sketch && !sd._preview;
+      if (ok) for (let q = k; q < e; q++) { const it = 列[q]; if (!不[it.piece] || _cabPlanVaries(it, 束ねる, 裏落とし, GPU深)) { ok = false; break; } }
+      if (ok) {
+        let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+        for (const f of (sd.faces || [])) for (const v of (f.vertices || [])) {
+          const z = v.z || 0;
+          if (v.x < x0) x0 = v.x; if (v.x > x1) x1 = v.x; if (v.y < y0) y0 = v.y; if (v.y > y1) y1 = v.y; if (z < z0) z0 = z; if (z > z1) z1 = z;
+        }
+        if (!Number.isFinite(x0)) ok = false;
+        else {
+          const 屋 = []; for (let q = k; q < e; q++) if (列[q].face && 列[q].face.type === 'top') 屋.push(列[q].piece);
+          const E = Math.max((x1 - x0) * mpp, (y1 - y0) * mpp, z1 - z0);
+          const ix = Math.min(NX - 1, Math.max(0, Math.floor((x0 + x1) / 2 / S))), iy = Math.min(NY - 1, Math.max(0, Math.floor((y0 + y1) / 2 / S)));
+          const c = iy * NX + ix; (升[c] || (升[c] = [])).push({ k, e, E, 屋, x0, x1, y0, y1, z0, z1 });
+          for (let q = k; q < e; q++) 片[列[q].piece] = 1;
+          建物数++;
+        }
+      }
+      if (!ok) for (let q = k; q < e; q++) { const p = 列[q].piece; 外の番号 += 範[p * 2 + 1] - 範[p * 2]; }
+      k = e;
+    }
+    let nF = 0, nL = 0, nR = 0;
+    const 塊 = [];
+    for (let c = 0; c < NX * NY; c++) {
+      const L0 = 升[c]; if (!L0 || !L0.length) continue;
+      L0.sort((a, b) => (b.E - a.E) || (a.k - b.k));
+      const n = L0.length, Es = new Float64Array(n), cF = new Int32Array(n + 1), cL = new Int32Array(n + 1), cR = new Int32Array(n + 1);
+      let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity;
+      for (let j = 0; j < n; j++) {
+        const r = L0[j]; Es[j] = r.E;
+        let f = 0, l = 0, rr = 0;
+        for (let q = r.k; q < r.e; q++) { const p = 列[q].piece; f += 塗[p] - 範[p * 2]; l += 範[p * 2 + 1] - 塗[p]; }
+        if (r.屋.length) for (const p of r.屋) rr += 塗[p] - 範[p * 2]; else rr = f;   // 屋根の無い形は全部の塗り
+        cF[j + 1] = cF[j] + f; cL[j + 1] = cL[j] + l; cR[j + 1] = cR[j] + rr;
+        if (r.x0 < x0) x0 = r.x0; if (r.x1 > x1) x1 = r.x1; if (r.y0 < y0) y0 = r.y0; if (r.y1 > y1) y1 = r.y1; if (r.z0 < z0) z0 = r.z0; if (r.z1 > z1) z1 = r.z1;
+      }
+      塊.push({ c, n, Es, cF, cL, cR, f0: nF, l0: nL, r0: nR, x0, x1, y0, y1, z0, z1, 建物: L0 });
+      nF += cF[n]; nL += cL[n]; nR += cR[n];
+    }
+    const out = u32 ? new Uint32Array(nF + nL + nR) : new Uint16Array(nF + nL + nR);
+    for (const C of 塊) {
+      C.l0 += nF; C.r0 += nF + nL;
+      let of = C.f0, ol = C.l0, orr = C.r0;
+      for (const r of C.建物) {
+        for (let q = r.k; q < r.e; q++) { const p = 列[q].piece;
+          for (let i = 範[p * 2]; i < 塗[p]; i++) out[of++] = idx[i];
+          for (let i = 塗[p]; i < 範[p * 2 + 1]; i++) out[ol++] = idx[i]; }
+        if (r.屋.length) { for (const p of r.屋) for (let i = 範[p * 2]; i < 塗[p]; i++) out[orr++] = idx[i]; }
+        else for (let q = r.k; q < r.e; q++) { const p = 列[q].piece; for (let i = 範[p * 2]; i < 塗[p]; i++) out[orr++] = idx[i]; }
+      }
+      C.建物 = null;
+    }
+    const 外 = []; for (const it of 列) if (!片[it.piece]) 外.push(it);
+    return { 塊, 片, idx: out, 塊外の列: 外, 塊外の番号数: 外の番号, 建物数, 番号数: nF + nL + nR, NX, NY, S };
+  };
+  // 塊を使うか・使わないかを切り替える（形の版が変わったら作り直す）。並べる相手が変わるので並べ順は作り直させる
+  const _cabChunksPrepare = (G, D, 使う) => {
+    const 束ねる = !(typeof window !== 'undefined' && window.__CYL_AS_ONE === false);
+    const 裏落とし = (typeof window !== 'undefined' && window.__CAB_BACKFACE_CULL === true);
+    const GPU深 = _GPUで裏落とし不要();
+    const 鍵 = 使う ? [D.版, 束ねる ? 1 : 0, 裏落とし ? 1 : 0, GPU深 ? 1 : 0, G.u32 ? 1 : 0].join('|') : '';
+    if (鍵 === (D.塊鍵 || '') && (!使う || (G.塊 && G.塊.版 === 鍵 && G.塊の片 === (D.塊 && D.塊.片)))) return;
+    if (!D.列全) D.列全 = D.列;
+    D.型 = null; D.前順 = null; D.順 = null; G.並べ = null; G.並べ仕事 = null;
+    if (!使う) {
+      D.列 = D.列全; D.塊 = null; D.塊鍵 = ''; G.塊の片 = null; G.塊の片版 = (G.塊の片版 || 0) + 1;
+      if (typeof solidsGLShrinkOrder === 'function' && D.B) solidsGLShrinkOrder(G, D.B.番号数 != null ? D.B.番号数 : D.B.idx.length);
+      return;
+    }
+    const _t = performance.now();
+    const C = _cabChunksBuild(D, 束ねる, 裏落とし, GPU深, G.u32);
+    D.塊 = C; D.塊鍵 = 鍵; D.列 = C.塊外の列;
+    G.塊の片 = C.片; G.塊の片版 = (G.塊の片版 || 0) + 1;
+    solidsGLChunksUpload(G, C.idx, 鍵);
+    C.idx = null;   // 送ったら手元の写しは捨てる（記憶の量）
+    // 並べ順の番号の入れ物は、塊に入らない建物の分だけに縮める（記憶の量・2026-12-12）
+    if (typeof solidsGLShrinkOrder === 'function') solidsGLShrinkOrder(G, C.塊外の番号数);
+    if (typeof window !== 'undefined') window.__cabChunkBuild = { 塊: C.塊.length, 升目: C.NX + '×' + C.NY, 一辺m: Math.round(C.S * (_mpp || 0.1)), 建物: C.建物数,
+      塊の番号: C.番号数, 並べる面: C.塊外の列.length, 並べる番号: C.塊外の番号数, ms: +(performance.now() - _t).toFixed(1) };
+  };
+  // 毎コマ: 画面に入る塊と、塊ごとに「大きく写る建物の数」を決めて、描く範囲（塗り・線）を返す。M は描くときの行列、W・H は canvas の画素
+  const _cabChunkRanges = (C, M, W, H, 小さい, 遠印) => {
+    const mpp = _mpp || 0.1;
+    const sx = Math.hypot(M[0] * W / 2, M[1] * H / 2) / mpp, sy = Math.hypot(M[4] * W / 2, M[5] * H / 2) / mpp, sz = Math.hypot(M[8] * W / 2, M[9] * H / 2);
+    const 尺 = Math.max(sx, sy, sz);   // 画面の画素／メートル（いちばん大きく写る向き）
+    const 閾 = 小さい ? _cabSmallPx() / 尺 : -Infinity;
+    const m = C.塊.length;
+    const R = C.範 || (C.範 = { 塗始: new Int32Array(m * 2 + 4), 塗数: new Int32Array(m * 2 + 4), 線始: new Int32Array(m + 4), 線数: new Int32Array(m + 4) });
+    let fn = 0, ln = 0, 見 = 0, 小 = 0, 番 = 0, 遠 = 0;
+    const 足す = (始, 数, 列始, 列数, n) => {
+      if (数 <= 0) return n;
+      if (n > 0 && 列始[n - 1] + 列数[n - 1] === 始) { 列数[n - 1] += 数; return n; }
+      列始[n] = 始; 列数[n] = 数; return n + 1;
+    };
+    const 余 = 1.02;   // 画面の端（NDC の ±1）より少し外まで（縁の線の太さの分）
+    for (const c of C.塊) {
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (let t = 0; t < 8; t++) {
+        const x = (t & 1) ? c.x1 : c.x0, y = (t & 2) ? c.y1 : c.y0, z = (t & 4) ? c.z1 : c.z0;
+        const X = M[0] * x + M[4] * y + M[8] * z + M[12], Y = M[1] * x + M[5] * y + M[9] * z + M[13];
+        if (X < a0) a0 = X; if (X > a1) a1 = X; if (Y < b0) b0 = Y; if (Y > b1) b1 = Y;
+      }
+      if (a1 < -余 || a0 > 余 || b1 < -余 || b0 > 余) continue;
+      見++;
+      if (遠印 && 遠印[c.c]) { 遠++; continue; }   // 地面に屋根の絵を貼っている塊は描かない
+      let k = c.n;
+      if (小さい) { let lo = 0, hi = c.n; while (lo < hi) { const mid = (lo + hi) >> 1; if (c.Es[mid] >= 閾) lo = mid + 1; else hi = mid; } k = lo; }
+      小 += c.n - k;
+      if (小さい === 2) {
+        fn = 足す(c.f0, c.cF[k], R.塗始, R.塗数, fn);
+        fn = 足す(c.r0 + c.cR[k], c.cR[c.n] - c.cR[k], R.塗始, R.塗数, fn);
+        番 += c.cF[k] + c.cR[c.n] - c.cR[k];
+      } else { fn = 足す(c.f0, c.cF[c.n], R.塗始, R.塗数, fn); 番 += c.cF[c.n]; }
+      ln = 足す(c.l0, c.cL[k], R.線始, R.線数, ln); 番 += c.cL[k];
+    }
+    return { 塗始: R.塗始, 塗数: R.塗数, 塗n: fn, 線始: R.線始, 線数: R.線数, 線n: ln, 見えた塊: 見, 全塊: m, 小さい建物: 小, 番号: 番, 尺: +尺.toFixed(4), 絵にした塊: 遠 };
+  };
   const _drawSolidsGL = (動いている) => {
     const _山前 = cabHillActiveRef.current;
     cabHillActiveRef.current = false;
@@ -20815,7 +21186,7 @@ window.App = function App() {
       const 版 = ((D && D.版) || 0) + 1;
       // 円柱（輪郭の線を毎コマ引く相手）。数は少ない（タンク・サイロ）ので、向きが変わるたびに2本ずつ引く仕事は円柱の数に比例
       const _円柱ら = _cylSmooth && _cylOne ? 全.filter(sd => sd && !sd._preview && _cabCylInfo(sd)) : [];
-      D = { 立体ら, lookSig: _見の印, zk: _zk, 滑: _cylSmooth, 円印: _cylSig, 円柱ら: _円柱ら, 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
+      D = { 立体ら, lookSig: _見の印, zk: _zk, 滑: _cylSmooth, 円印: _cylSig, 円柱ら: _円柱ら, 列, 列全: 列, 版, B, az: null, el: null, 面: 列.length, 頂点: B.頂点 };
       solidsGLDataRef.current = D;
     }
     // GPU に置いた形が今の版でなければ送る（形が変わったとき・GPU がリセットから戻って作り直したとき）
@@ -20824,6 +21195,13 @@ window.App = function App() {
     const _平面ら = _cabGLPlanesOn() ? _3次元図の平面ら() : [];
     const _平順鍵 = _平面ら.length ? _cabPlanesKey(_平面ら) : '';
     const _平順前 = (cabPlanesGLRef.current && cabPlanesGLRef.current.順鍵) || '';
+    // 【塊（画面に入る所だけ）・2026-12-12】不透明な建物を塊で描く。平面を並び順に差し込む描き方（奥行きを使わない）のときは使わない
+    const _平を差し込む = !!_平順鍵 && !(_GPUで裏落とし不要() && !(typeof window !== 'undefined' && window.__CAB_GL_PLANES_BY_DEPTH === false));
+    const _塊を使う = _cabChunksOn() && !!G.奥行きあり && !(typeof window !== 'undefined' && window.__GL_OPAQUE_DEPTH === false) && !_平を差し込む;
+    _cabChunksPrepare(G, D, _塊を使う);
+    // 遠くの塊の屋根の絵（焼くのは塊を組み立て直した後に1回）・地面の層がいま絵を貼っている塊の印
+    if (_塊を使う && D.塊 && _cabFarOn()) _cabFarBakeSoon(D);
+    const _遠印 = _塊を使う ? _cabFarFlagsForSolids(D) : null;
     // 並べ直し（向きが変わったときだけ。移動・拡大縮小は平行投影なので順序も裏表も変わらない）
     const c5 = _camNow();
     let 並べた = false;
@@ -20992,17 +21370,26 @@ window.App = function App() {
     //   カメラ・形の版・並び・画面の大きさが前に描いたときと同じなら描かない（WebGL は描かなければ前の絵がそのまま出ている）。
     //   旗 window.__CAB_GL_SKIP_SAME = false で従来（毎回描く）
     const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ, 線なし ? 1 : 0, G.静的 ? 1 : 0, D.並べた時 || 0, _平順鍵 ? _cabPlanesDrawKey(_平面ら) : '',
-      _occ ? 'occ' + _occ.版 : ''].join('|');
+      _occ ? 'occ' + _occ.版 : ''].join('|') + (_塊を使う && D.塊 ? '|塊' + D.塊鍵 + ':' + _cabSmallMode() + ':' + _cabSmallPx() + ':' + 線なし + ':' + (_遠印 ? _遠印.鍵 : '-') : '');
     if (!並べた && cv._描いた && G.最後の鍵 === _鍵 && !(typeof window !== 'undefined' && window.__CAB_GL_SKIP_SAME === false)) {
       if (typeof window !== 'undefined') window.__cabGLSkipped = (window.__cabGLSkipped || 0) + 1;
       return true;
     }
     // 自己診断の切り分け用（製品は立てない）: 建物を GPU で描く仕事そのものを止める
     //   止めるときは前の絵を消す（消さないと前のコマの絵が残り、「建物を描かない絵」にならない・2026-12-06 検査 cab_hill_hide で発覚）
+    // 塊（画面に入る所だけ）: 画面に入る塊と、小さく写る建物の範囲を決める（番号の作り直し・送り直しは無い）
+    let _塊描き = null;
+    if (_塊を使う && D.塊) {
+      _塊描き = _cabChunkRanges(D.塊, _M, Math.max(1, Math.round(cw * dpr * _cabGLScale())), Math.max(1, Math.round(ch * dpr * _cabGLScale())), _cabSmallMode(), _遠印 && _遠印.印);
+      if (線なし) _塊描き.線n = 0;
+    }
+    if (typeof window !== 'undefined') window.__cabChunkInfo = _塊描き ? { 使う: true, 見えた塊: _塊描き.見えた塊, 全塊: _塊描き.全塊, 小さい建物: _塊描き.小さい建物,
+      塊の番号: _塊描き.番号, 並べた番号: G.番号 || 0, 画素毎m: _塊描き.尺, 描き方: _cabSmallMode(), 範囲の数: _塊描き.塗n + _塊描き.線n,
+      絵にした塊: _塊描き.絵にした塊 || 0, 焼いた絵: cabFarTexRef.current ? { 版: cabFarTexRef.current.版, size: cabFarTexRef.current.size, ms: cabFarTexRef.current.ms } : null } : { 使う: false };
     const 三角 = (typeof window !== 'undefined' && window.__PROBE_SKIP_SOLIDS_GL === true) ? (solidsGLClear(G), 0)
       : (_平順鍵 && cabPlanesGLRef.current && cabPlanesGLRef.current.順鍵 === _平順鍵)
-        ? _cabGLPlanesDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, c5, _平面ら, _occ)
-        : solidsGLDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, _occ);
+        ? _cabGLPlanesDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, c5, _平面ら, _occ, _塊描き)
+        : solidsGLDraw(G, _M, cw, ch, dpr * _cabGLScale(), sc, _occ, _塊描き);
     // 円柱の輪郭（見た目の左右の端）の線を建物の上に重ねる（奥行きで手前の建物に隠れる・2026-12-10）
     if (D.円柱ら && D.円柱ら.length && !線なし && !(typeof window !== 'undefined' && window.__PROBE_SKIP_SOLIDS_GL === true)
         && typeof solidsGLDrawLines === 'function') {
@@ -21054,6 +21441,10 @@ window.App = function App() {
     G.版 = -1; G.B = null; G.容量 = 0; const cv = solidsGLCanvasRef.current; if (cv) cv._描いた = false;
     try { _drawSolidsGLRef.current && _drawSolidsGLRef.current(false); } catch (e) { return String(e); } return true; };
 
+  // 検査用（製品は読まない）: いまのカメラで建物の GPU の絵を描き直させる（旗・設定を変えた直後に同じ向きで比べる）
+  //   動く＝true なら「回している間」の描き方で描く（線の層など）
+  if (typeof window !== 'undefined') window.__cabGLRedrawForCheck = (動く) => { const cv = solidsGLCanvasRef.current; if (cv) cv._描いた = false;
+    try { return _drawSolidsGLRef.current && _drawSolidsGLRef.current(!!動く); } catch (e) { return String(e); } };
   const _drawSolidsCanvas = (moving, 本当に動いている) => {
     const cv = solidsCanvasRef.current; if (!cv) return;
     const gcv = solidsGLCanvasRef.current;
@@ -23797,6 +24188,21 @@ window.App = function App() {
             onBuildings={importMapBuildings}
             onRemoveBuildings={removeMapBuildings}
           />
+        </FloatWin>
+      )}
+
+      {/* Google 地図の確認（デモ・2026-12-12）。中身は google-map-check.html。図面の中身には触らない。
+          初めて開くまで iframe を作らない（重さ 0）。一度開いたら、小さくしても中の結果を消さない */}
+      {(typeof window === 'undefined' || window.__GMAP_CHECK_WINDOW !== false) && (
+        <FloatWin id="gmapCheck" title="Google 地図の確認（デモ）"
+          winState={winState} setWinState={setWinState} bringFront={bringFront}
+          overflow="hidden">
+          {winState.gmapCheck && !winState.gmapCheck.hidden
+            && (!winState.gmapCheck.minimized || window.__gmapCheckOpened)
+            && (window.__gmapCheckOpened = true) && (
+            <iframe data-gmap-check-frame="1" src="google-map-check.html" title="Google 地図の確認（デモ）"
+              style={{ width: '100%', height: '100%', border: 'none', display: 'block', background: '#F8FAFC' }} />
+          )}
         </FloatWin>
       )}
 
@@ -26694,6 +27100,11 @@ window.App = function App() {
           <canvas ref={terrainGLCanvasRef} data-terrain-gl="1"
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
               pointerEvents: 'none', opacity: _地形を不透明に() ? 1 : 0.7 }} />
+          {/* 範囲の外の地図の出典（設定「範囲の外（3次元図）」が地図のとき・地理院タイルの利用条件） */}
+          {uiSettingValue(uiSettings, 'cabOutside') >= 2 && !(typeof window !== 'undefined' && window.__CAB_OUTSIDE === false) && terrainMesh && (
+            <div data-cab-bg-credit="1" style={{ position: 'absolute', right: 6, bottom: 4, fontSize: 10, color: '#334155', background: 'rgba(255,255,255,0.7)',
+              padding: '1px 4px', borderRadius: 3, pointerEvents: 'none', zIndex: 5 }}>背景の地図: 国土地理院（地理院タイル）</div>
+          )}
           {/* 道路・水面の塗り（WebGL の型抜き・2026-11-30）。地面の上・2D の canvas の下。半透明は同じ 0.7 */}
           <canvas ref={groundPaintGLCanvasRef} data-ground-paint-gl="1"
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',

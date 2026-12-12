@@ -24,12 +24,15 @@ const TGL_VS = [
   'attribute vec3 aPos;',
   'attribute vec4 aCol;',
   'uniform mat4 uMVP;',
+  'uniform vec2 uFarMul;',     // 遠くの塊の絵（地面に貼る屋根の絵）の位置＝x/範囲の幅, y/範囲の高さ（2026-12-12）
   'varying vec4 vCol;',
   'varying vec3 vPos;',
+  'varying vec2 vFar;',
   'void main() {',
   '  gl_Position = uMVP * vec4(aPos, 1.0);',
   '  vCol = aCol;',
   '  vPos = aPos;',
+  '  vFar = aPos.xy * uFarMul;',
   '}',
 ].join('\n');
 
@@ -51,9 +54,14 @@ const TGL_VS = [
 const _TGL_FS_BODY = [
   'varying vec4 vCol;',
   'varying vec3 vPos;',
+  'varying vec2 vFar;',
   'uniform vec4 uUnder;',
   'uniform vec4 uShade;',
   'uniform vec3 uLight;',
+  'uniform vec4 uFar;',          // x: 遠くの塊の絵を貼るか・y,z: 範囲の幅・高さが塊の何個分か
+  'uniform vec2 uFarN;',         // 塊の数（横・縦）
+  'uniform sampler2D uFarTex;',  // 上から見た屋根の絵（色に不透明度を掛けた値）
+  'uniform sampler2D uFarFlag;', // 塊ごとに絵を貼るか（1×1 画素＝1塊）
   'void main() {',
   '  vec4 c = vCol;',
   '  #ifdef FACE_SHADE',
@@ -68,10 +76,17 @@ const _TGL_FS_BODY = [
   '  #endif',
   '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * c.a, c.rgb, uUnder.a), c.a);',
   '  else gl_FragColor = c;',
+  '  #ifdef FAR_TEX',
+  '  if (uFar.x > 0.5) {',
+  '    vec2 fc = floor(vFar * uFar.yz);',
+  '    float fl = texture2D(uFarFlag, (fc + 0.5) / uFarN).r;',
+  '    if (fl > 0.5) { vec4 fr = texture2D(uFarTex, vFar); gl_FragColor = vec4(fr.rgb + gl_FragColor.rgb * (1.0 - fr.a), gl_FragColor.a); }',
+  '  }',
+  '  #endif',
   '}',
 ];
-const TGL_FS = ['precision mediump float;', ..._TGL_FS_BODY].join('\n');
-const TGL_FS_FACE = ['#extension GL_OES_standard_derivatives : enable', 'precision highp float;', '#define FACE_SHADE 1', ..._TGL_FS_BODY].join('\n');
+const TGL_FS = ['precision mediump float;', '#define FAR_TEX 1', ..._TGL_FS_BODY].join('\n');
+const TGL_FS_FACE = ['#extension GL_OES_standard_derivatives : enable', 'precision highp float;', '#define FACE_SHADE 1', '#define FAR_TEX 1', ..._TGL_FS_BODY].join('\n');
 
 // 【陰影を画像で引く描き方・2026-12-01 ユーザー指示「回転してないときの画質でかつ重くならないようにしろ」】
 //   形は間引いた網目で描き、色と陰影は細かい升（5m）ごとの画像から画素ごとに引く（terrain.js の terrainFineShadeTex の説明）。
@@ -85,15 +100,23 @@ const TGL_TEX_VS = [
   'uniform mat4 uMVP;',
   'uniform vec2 uGridMul;',
   'uniform float uSkirt;',
+  'uniform vec2 uFarMul;',
   'varying vec2 vG;',
+  'varying vec2 vFar;',
   'void main() {',
   '  gl_Position = uMVP * vec4(aPos.xy, aPos.z - aPos.w * uSkirt, 1.0);',
   '  vG = aPos.xy * uGridMul;',
+  '  vFar = aPos.xy * uFarMul;',
   '}',
 ].join('\n');
 const TGL_TEX_FS = [
   'precision highp float;',
   'varying vec2 vG;',
+  'varying vec2 vFar;',
+  'uniform vec4 uFar;',
+  'uniform vec2 uFarN;',
+  'uniform sampler2D uFarTex;',
+  'uniform sampler2D uFarFlag;',
   'uniform sampler2D uColTex;',
   'uniform sampler2D uShTex;',
   'uniform vec2 uVerts;',
@@ -114,6 +137,11 @@ const TGL_TEX_FS = [
   '  }',
   '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * c.a, c.rgb, uUnder.a), c.a);',
   '  else gl_FragColor = c;',
+  '  if (uFar.x > 0.5) {',
+  '    vec2 fc = floor(vFar * uFar.yz);',
+  '    float fl = texture2D(uFarFlag, (fc + 0.5) / uFarN).r;',
+  '    if (fl > 0.5) { vec4 fr = texture2D(uFarTex, vFar); gl_FragColor = vec4(fr.rgb + gl_FragColor.rgb * (1.0 - fr.a), gl_FragColor.a); }',
+  '  }',
   '}',
 ].join('\n');
 
@@ -181,12 +209,168 @@ function terrainGLCreate(canvas) {
   };
 }
 
+// ══ 範囲の外の背景・2026-12-12 ユーザー指示「背景もやってみないとわからんからそれぞれ一旦実装してみろ。で、設定で変更できるようにしろ。
+//   間違っても今の表示方法を失うことがないようにしろ」══
+//   設定「範囲の外（3次元図）」が「出さない」以外のとき、範囲の地面より先に、範囲の外まで広がる平らな面を描く（色だけ／地理院タイルの地図）。
+//   面は範囲の地面のいちばん低い高さに置く。上から見下ろす限り、面より上にある地面・崖・建物を面が隠すことはないので、
+//   奥行きは使わず先に描くだけでよい（地面はその上に描く）。面の広さは画面の四隅を面に写した四角（呼ぶ側が決める）。
+//   bg = { 色: [r,g,b]（0〜1）, 塗る: Float32Array（6頂点 × x,y,z,u,v）, 地図: [{ 点: Float32Array（6頂点 × x,y,z,u,v）, tex }] }
+const TGL_BG_VS = [
+  'attribute vec3 aPos;',
+  'attribute vec2 aUV;',
+  'uniform mat4 uMVP;',
+  'varying vec2 vUV;',
+  'void main() {',
+  '  vec4 p = uMVP * vec4(aPos, 1.0);',
+  '  gl_Position = vec4(p.xy / p.w, 0.0, 1.0);',   // 奥行きは使わない（範囲の深さの外でも切られない）
+  '  vUV = aUV;',
+  '}',
+].join('\n');
+const TGL_BG_FS = [
+  'precision mediump float;',
+  'varying vec2 vUV;',
+  'uniform sampler2D uTex;',
+  'uniform vec4 uCol;',
+  'uniform float uUseTex;',
+  'void main() {',
+  '  if (uUseTex > 0.5) { vec4 t = texture2D(uTex, vUV); gl_FragColor = vec4(t.rgb, 1.0); }',
+  '  else gl_FragColor = vec4(uCol.rgb, 1.0);',
+  '}',
+].join('\n');
+function _tglBgProg(G) {
+  if (G.背景 !== undefined) return G.背景;
+  const gl = G.gl;
+  G.背景 = null;
+  try {
+    const vs = _tglShader(gl, gl.VERTEX_SHADER, TGL_BG_VS), fs = _tglShader(gl, gl.FRAGMENT_SHADER, TGL_BG_FS);
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
+    gl.deleteShader(vs); gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { gl.deleteProgram(prog); return null; }
+    const u = (n) => gl.getUniformLocation(prog, n);
+    G.背景 = { prog, aPos: gl.getAttribLocation(prog, 'aPos'), aUV: gl.getAttribLocation(prog, 'aUV'), uMVP: u('uMVP'), uTex: u('uTex'), uCol: u('uCol'), uUseTex: u('uUseTex'), buf: gl.createBuffer() };
+  } catch (e) { G.背景 = null; }
+  return G.背景;
+}
+// 地図のタイルの絵を、地面の描き方の入れ物に置く（地図の背景用）。戻り: 絵（失敗なら null）
+function terrainGLMakeTexture(G, img) {
+  if (!G || !G.gl || !img) return null;
+  const gl = G.gl;
+  try {
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    return t;
+  } catch (e) { return null; }
+}
+function terrainGLDeleteTexture(G, t) { if (G && G.gl && t) { try { G.gl.deleteTexture(t); } catch (e) { /* 消えている */ } } }
+function _tglDrawBackground(gl, G, mat, bg) {
+  const B = _tglBgProg(G);
+  if (!B || !bg || !bg.塗る) return 0;
+  const 地図 = bg.地図 || [];
+  const all = new Float32Array(bg.塗る.length + 地図.reduce((a, q) => a + q.点.length, 0));
+  all.set(bg.塗る, 0);
+  let o = bg.塗る.length; for (const q of 地図) { all.set(q.点, o); o += q.点.length; }
+  gl.disable(gl.DEPTH_TEST); gl.depthMask(false); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
+  gl.useProgram(B.prog);
+  gl.uniformMatrix4fv(B.uMVP, false, mat);
+  gl.bindBuffer(gl.ARRAY_BUFFER, B.buf);
+  gl.bufferData(gl.ARRAY_BUFFER, all, gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(B.aPos); gl.vertexAttribPointer(B.aPos, 3, gl.FLOAT, false, 20, 0);
+  if (B.aUV >= 0) { gl.enableVertexAttribArray(B.aUV); gl.vertexAttribPointer(B.aUV, 2, gl.FLOAT, false, 20, 12); }
+  const c = bg.色 || [0.8, 0.8, 0.8];
+  gl.uniform4f(B.uCol, c[0], c[1], c[2], 1);
+  gl.uniform1f(B.uUseTex, 0);
+  gl.drawArrays(gl.TRIANGLES, 0, bg.塗る.length / 5);
+  let v = bg.塗る.length / 5, 枚 = 0;
+  if (地図.length) {
+    gl.uniform1f(B.uUseTex, 1); gl.uniform1i(B.uTex, 0); gl.activeTexture(gl.TEXTURE0);
+    for (const q of 地図) { const n = q.点.length / 5; gl.bindTexture(gl.TEXTURE_2D, q.tex); gl.drawArrays(gl.TRIANGLES, v, n); v += n; 枚++; }
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+  gl.disableVertexAttribArray(B.aPos); if (B.aUV >= 0) gl.disableVertexAttribArray(B.aUV);
+  gl.depthMask(true);
+  return 枚;
+}
+
+// ══ 遠くの塊を上から見た屋根の絵にして地面に貼る・2026-12-12 ユーザー指示「これも戻せるようにしたうえで実装してみろ」══
+//   建物の層（solidsGL）で、塊の屋根を真上から見た絵を1枚に焼き（solidsGLFarTexBake）、地面の描き方へ渡す。
+//   塊の中の建物が全部、画面で数画素未満に写るとき（呼ぶ側が塊ごとに決める＝印の絵）、地面の色の上に屋根の絵を重ねて描く。
+//   建物の層はその塊を描かない。屋根は地面の高さに貼るので、建物の高さの分（数画素未満）だけ位置がずれる。
+//   絵は版が同じなら送らない。印（塊ごとの 0/1）は変わったときだけ送る（数百バイト）
+function terrainGLSetFarTex(G, px, size, 版) {
+  if (!G || !G.gl) return false;
+  const gl = G.gl;
+  if (G.遠絵 && G.遠絵.版 === 版) return true;
+  const t = (G.遠絵 && G.遠絵.tex) || gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  G.遠絵 = { tex: t, 版, size };
+  return true;
+}
+function terrainGLDropFarTex(G) {
+  if (!G || !G.gl || !G.遠絵) return;
+  G.gl.deleteTexture(G.遠絵.tex); G.遠絵 = null;
+}
+// 塊ごとの印（1＝屋根の絵を貼る）。flags は Uint8Array（NX×NY・0 か 255）
+function terrainGLSetFarFlags(G, flags, NX, NY, 鍵) {
+  if (!G || !G.gl) return false;
+  const gl = G.gl;
+  if (G.遠印 && G.遠印.鍵 === 鍵) return true;
+  const t = (G.遠印 && G.遠印.tex) || gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, NX, NY, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, flags);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  G.遠印 = { tex: t, 鍵, NX, NY };
+  return true;
+}
+// その描き方（prog）に遠くの塊の絵の値を渡す。far … { 幅, 高さ, S, NX, NY } か null（貼らない）。絵は画像の口 2・印は口 3
+function _tglFarUniforms(gl, G, prog, far) {
+  const 控 = G.遠の口 || (G.遠の口 = new Map());
+  let u = 控.get(prog);
+  if (!u) { const g = (n) => gl.getUniformLocation(prog, n); u = { mul: g('uFarMul'), far: g('uFar'), n: g('uFarN'), tex: g('uFarTex'), flag: g('uFarFlag') }; 控.set(prog, u); }
+  const 使う = !!(far && G.遠絵 && G.遠印 && u.far);
+  if (u.far) gl.uniform4f(u.far, 使う ? 1 : 0, 使う ? far.幅 / far.S : 0, 使う ? far.高さ / far.S : 0, 0);
+  if (u.mul) gl.uniform2f(u.mul, 使う ? 1 / far.幅 : 0, 使う ? 1 / far.高さ : 0);
+  if (u.n) gl.uniform2f(u.n, 使う ? far.NX : 1, 使う ? far.NY : 1);
+  if (u.tex) gl.uniform1i(u.tex, 2);
+  if (u.flag) gl.uniform1i(u.flag, 3);
+  if (使う) {
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, G.遠絵.tex);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, G.遠印.tex);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+  return 使う;
+}
+
 // 頂点を送る。pos は Float32Array（x,y,z の並び）、col は Uint8Array（r,g,b,a の並び）
 // 【版】同じ版なら送り直さない（カメラが動いただけなら行列だけ送れば済む）
-function terrainGLUpload(G, pos, col, 版) {
+function terrainGLUpload(G, pos, col, 版, 塊ら) {
   if (!G || !G.gl) return false;
   const gl = G.gl;
   if (版 != null && G.版 === 版) { G.送った = false; return true; }
+  G.塊ら = 塊ら || null;
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos);
   gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol);
@@ -364,6 +548,7 @@ function _tglDrawFineTexChunks(gl, G, L, mat) {
   gl.uniform1f(T.uSkirt, 下);
   { const u = I.下地 || [0, 0, 0, 0]; gl.uniform4f(T.uUnder, u[0], u[1], u[2], u[3]); }
   gl.uniform4f(T.uShade, I.強 > 0 ? 1 : 0, I.強 || 0, 0, 1);
+  _tglFarUniforms(gl, G, T.prog, L.遠絵);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.colTex); gl.uniform1i(T.uColTex, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, T.shTex); gl.uniform1i(T.uShTex, 1);
   // 頂点の並びは位置だけ（色は画像から）。使わない並びは切る（描いた後に元へ戻す）
@@ -413,6 +598,8 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
   gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  // 範囲の外の背景（地面より先に・奥行きは使わない。_tglDrawBackground の説明）
+  G.背景の枚数 = (opts && opts.背景) ? _tglDrawBackground(gl, G, mat, opts.背景) : -1;
   gl.enable(gl.DEPTH_TEST);
   gl.depthFunc(gl.LEQUAL);
   // 【裏面を落とさない】地下から見ると回り方が反転する。2D 版も裏表を見ていない
@@ -422,6 +609,7 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
   // opts.下地 … [r, g, b, 地形の割合]（0〜1）。渡さなければ従来（そのままの色・canvas の CSS opacity で透かす）
   { const u = (opts && opts.下地) || [0, 0, 0, 0]; if (G.uUnder) gl.uniform4f(G.uUnder, u[0], u[1], u[2], u[3]); }
   if (G.uShade) gl.uniform4f(G.uShade, 0, 0, 0, 1);
+  G.遠を貼った = _tglFarUniforms(gl, G, G.prog, opts && opts.遠絵);
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos);
   gl.enableVertexAttribArray(G.aPos);
   gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
@@ -446,9 +634,25 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
     else { gl.drawElements(gl.TRIANGLES, F.数, gl.UNSIGNED_INT, 0); G.細描いた = { 面: F.数 / 3, 段: 1, 塊: 1, 全塊: 1 }; }
     if (_面陰) gl.uniform4f(G.uShade, 0, 0, 0, 1);
     if (opts.壁数 > 0) {
+      if (G.遠を貼った) _tglFarUniforms(gl, G, G.prog, null);   // 崖の壁には屋根の絵を貼らない
       gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-      gl.drawArrays(gl.TRIANGLES, opts.壁から || 0, opts.壁数);
+      // 崖の壁は塊で並べてあれば画面に入る塊だけ（段 1＝壁）
+      if (G.塊ら && !opts.塊なし) { const 範 = terrainVisibleRanges(mat, G.塊ら, w, h, 0, 1); _tglDrawRanges(gl, gl.TRIANGLES, 範); G.塊の観測 = { 壁: 範.見えた + '/' + 範.全塊 }; }
+      else gl.drawArrays(gl.TRIANGLES, opts.壁から || 0, opts.壁数);
+    }
+  } else if (G.塊ら && !(opts && opts.塊なし)) {
+    // 粗い地面（2.5km以下では止まっているときもこれ）: 画面に入る塊だけ。屋根の絵を貼るときは崖の壁（段 1）には貼らない
+    if (G.遠を貼った) {
+      const 範0 = terrainVisibleRanges(mat, G.塊ら, w, h, 0, 0), 範1 = terrainVisibleRanges(mat, G.塊ら, w, h, 0, 1);
+      _tglDrawRanges(gl, gl.TRIANGLES, 範0);
+      _tglFarUniforms(gl, G, G.prog, null);
+      _tglDrawRanges(gl, gl.TRIANGLES, 範1);
+      G.塊の観測 = { 見えた: 範0.見えた + 範1.見えた, 全塊: 範0.全塊 + 範1.全塊 };
+    } else {
+      const 範 = terrainVisibleRanges(mat, G.塊ら, w, h, 0, null);
+      _tglDrawRanges(gl, gl.TRIANGLES, 範);
+      G.塊の観測 = { 見えた: 範.見えた, 全塊: 範.全塊 };
     }
   } else gl.drawArrays(gl.TRIANGLES, 0, G.数);
   if (_線) {
@@ -484,6 +688,7 @@ function terrainGLUploadLines(G, pos, col, 版) {
 
 function terrainGLClear(G) {
   if (!G || !G.gl) return;
+  G.遠を貼った = false;   // 屋根の絵も消えた（建物の層はその塊をまた描く）
   const gl = G.gl;
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -493,6 +698,75 @@ function terrainGLClear(G) {
 // 色は 色を決める(q, 隅) → [r,g,b] を呼ぶ。隅は 0..3（q の p0..p3 の順）
 // 【段階1】隅によらず同じ色を返せば**いまの canvas 2D と同じ見た目**（面ごとに単色）。
 // 【段階2】隅ごとに違う色を返せば GPU が補間して**滑らか**になる。
+// ══ 地面の三角形を塊ごとに並べ、画面に入る塊だけ描く・2026-12-12 ══
+//   ユーザー指示「なぜ描く？…見た目は妥協したくなく、余計な処理（見えないところで処理しているとか）は止めにして軽くするべき」。
+//   地面（terrainGL）・山で隠すための地面の奥行き（solidsGL の occ）・道路の塗りを山で隠すための地面の奥行き（groundPaint の 地面）は
+//   どれも範囲全部の三角形を毎コマ描いていた。三角形を塊（S グリッドpx 四方・建物と同じ升目）ごとに並べ替え、
+//   描くとき画面の外の塊を飛ばす。平行投影なので、画面の外の三角形は1画素も描かれない＝絵は1画素も変わらない。
+//   pos … Float32Array（三角形ごとに3頂点 × x,y,z）。区切り … 三角形の番号の境目の列（境目の前後は混ぜない。崖の壁を地面の後ろにまとめたまま）
+//   戻り: { order: Uint32Array（新しい並び → 元の三角形の番号）, 塊ら: [{ a: 頂点の始め, n: 頂点の数, 箱: [x0,y0,z0,x1,y1,z1], 段: 区切りの何番目 }] }
+function terrainTriChunkOrder(pos, 塊, 区切り) {
+  const nt = Math.floor(pos.length / 9);
+  const 境 = [0, ...(区切り || []).filter(v => v > 0 && v < nt), nt];
+  const NX = 塊.NX, NY = 塊.NY, Sg = 塊.S, NC = NX * NY;
+  const 番 = new Uint32Array(nt);
+  for (let t = 0; t < nt; t++) {
+    const o = t * 9, cx = (pos[o] + pos[o + 3] + pos[o + 6]) / 3, cy = (pos[o + 1] + pos[o + 4] + pos[o + 7]) / 3;
+    const ix = Math.min(NX - 1, Math.max(0, Math.floor(cx / Sg) | 0)), iy = Math.min(NY - 1, Math.max(0, Math.floor(cy / Sg) | 0));
+    番[t] = iy * NX + ix;
+  }
+  const order = new Uint32Array(nt), 塊ら = [];
+  let w = 0;
+  for (let si = 0; si + 1 < 境.length; si++) {
+    const t0 = 境[si], t1 = 境[si + 1];
+    const 数 = new Uint32Array(NC + 1);
+    for (let t = t0; t < t1; t++) 数[番[t] + 1]++;
+    for (let c = 0; c < NC; c++) 数[c + 1] += 数[c];
+    const 始 = 数.slice(0, NC);
+    for (let t = t0; t < t1; t++) order[w + 始[番[t]]++] = t;
+    for (let c = 0; c < NC; c++) {
+      const a = 数[c], b = 数[c + 1]; if (b <= a) continue;
+      const 箱 = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (let k = a; k < b; k++) { const o = order[w + k] * 9;
+        for (let v = 0; v < 9; v += 3) { const x = pos[o + v], y = pos[o + v + 1], z = pos[o + v + 2];
+          if (x < 箱[0]) 箱[0] = x; if (y < 箱[1]) 箱[1] = y; if (z < 箱[2]) 箱[2] = z; if (x > 箱[3]) 箱[3] = x; if (y > 箱[4]) 箱[4] = y; if (z > 箱[5]) 箱[5] = z; } }
+      塊ら.push({ a: (w + a) * 3, n: (b - a) * 3, 箱, 段: si });
+    }
+    w += t1 - t0;
+  }
+  return { order, 塊ら };
+}
+// 並べ替えた順に、三角形ごとの値（per … 1頂点の値の数）を写す
+function terrainGatherTris(arr, order, per) {
+  const out = new arr.constructor(order.length * 3 * per), L = 3 * per;
+  for (let i = 0; i < order.length; i++) { const s0 = order[i] * L, d0 = i * L; for (let k = 0; k < L; k++) out[d0 + k] = arr[s0 + k]; }
+  return out;
+}
+// 画面に入る塊の範囲（続いている塊はまとめる）。m … 行列（列優先）・w, h … 描く画素・下 … 箱の下を広げる量・段 … その段の塊だけ（null＝全部）
+//   戻り: [始め, 数, 始め, 数, …]（頂点の番号）。観測用に 見えた・全塊 も付ける
+function terrainVisibleRanges(m, 塊ら, w, h, 下, 段) {
+  const mx = 1 + 4 / Math.max(1, w), my = 1 + 4 / Math.max(1, h), 範 = [];
+  let a0 = -1, n0 = 0, 見えた = 0, 全 = 0;
+  for (const c of 塊ら) {
+    if (段 != null && c.段 !== 段) continue;
+    全++;
+    const B = c.箱; let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let q = 0; q < 8; q++) {
+      const x = (q & 1) ? B[3] : B[0], y = (q & 2) ? B[4] : B[1], z = (q & 4) ? B[5] : B[2] - (下 || 0);
+      const W = m[3] * x + m[7] * y + m[11] * z + m[15] || 1;
+      const X = (m[0] * x + m[4] * y + m[8] * z + m[12]) / W, Y = (m[1] * x + m[5] * y + m[9] * z + m[13]) / W;
+      if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
+    }
+    if (x1 < -mx || x0 > mx || y1 < -my || y0 > my) continue;
+    見えた++;
+    if (a0 >= 0 && a0 + n0 === c.a) n0 += c.n; else { if (a0 >= 0) 範.push(a0, n0); a0 = c.a; n0 = c.n; }
+  }
+  if (a0 >= 0) 範.push(a0, n0);
+  範.見えた = 見えた; 範.全塊 = 全;
+  return 範;
+}
+function _tglDrawRanges(gl, mode, 範) { for (let i = 0; i < 範.length; i += 2) gl.drawArrays(mode, 範[i], 範[i + 1]); }
+
 function terrainGLBuild(quads, 色を決める) {
   const n = quads.length;
   const pos = new Float32Array(n * 6 * 3);
@@ -634,7 +908,9 @@ function _gpglColor(c) {
 //   切り … 範囲の形の輪 [{x,y,z}...]（無ければ null）
 // 戻り: { pos: Float32Array, 束: [{色:[r,g,b], s0, sN, c0, cN, 面}], 切り: {s0,sN}|null, 箱: [x0,y0,z0,x1,y1,z1], 三角形, 読めない色 }
 //   色が読めない面は飛ばさず、読めない数を返す（呼ぶ側が canvas 2D に落とす判断に使う）
-function groundPaintGLBuild(面ら, 切り) {
+// 塊 … { S, NX, NY }（建物と同じ升目・グリッドpx）を渡すと、束の中の面を塊ごとに続けて並べ、塊ごとの扇・箱・縁の範囲を持つ（2026-12-12）。
+//   描くとき画面に入る塊だけ型抜きして塗る（groundPaintGLDraw）。面の並びは束の中だけで入れ替える（同じ色・不透明なので結果は同じ）
+function groundPaintGLBuild(面ら, 切り, 塊) {
   // 輪の符号付き面積（x,y 平面）
   const 面積 = (R) => { let a = 0; for (let i = 0, n = R.length; i < n; i++) { const p = R[i], q = R[(i + 1) % n]; a += p.x * q.y - q.x * p.y; } return a; };
   let 点 = 0;
@@ -687,33 +963,75 @@ function groundPaintGLBuild(面ら, 切り) {
     if (!色) { 読めない色 += j - i; i = j; continue; }
     const s0 = w / 3;
     const B = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
-    for (let k = i; k < j; k++) {
-      const f = 面ら[k];
-      // 外側の輪は正の向き・穴は負の向きにそろえる（穴の中は +1-1=0 で塗られない）
-      f.輪ら.forEach((R, ri) => {
-        if (!輪の点(R)) return;
-        const s = 面積(R) >= 0 ? 1 : -1;
-        if (ri === 0) { 扇(R, s); 箱を足す(B, R); }
-        else 扇(R, -s);
-      });
+    // 塊ごとに続けて並べる（塊が無ければ元の順のまま1組）
+    const 組 = [];
+    if (塊) {
+      const 鍵 = new Map();
+      for (let k = i; k < j; k++) {
+        const R0 = 面ら[k].輪ら[0]; if (!輪の点(R0)) continue;
+        let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+        for (const p of R0) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+        const ix = Math.min(塊.NX - 1, Math.max(0, Math.floor((x0 + x1) / 2 / 塊.S))), iy = Math.min(塊.NY - 1, Math.max(0, Math.floor((y0 + y1) / 2 / 塊.S)));
+        const c = iy * 塊.NX + ix;
+        let g = 鍵.get(c); if (!g) { g = { c, 面: [] }; 鍵.set(c, g); 組.push(g); }
+        g.面.push(k);
+      }
+      組.sort((a, b) => a.c - b.c);
+    } else { const g = { c: -1, 面: [] }; for (let k = i; k < j; k++) g.面.push(k); 組.push(g); }
+    for (const g of 組) {
+      g.s0 = w / 3; g.箱 = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (const k of g.面) {
+        const f = 面ら[k];
+        // 外側の輪は正の向き・穴は負の向きにそろえる（穴の中は +1-1=0 で塗られない）
+        f.輪ら.forEach((R, ri) => {
+          if (!輪の点(R)) return;
+          const s = 面積(R) >= 0 ? 1 : -1;
+          if (ri === 0) { 扇(R, s); 箱を足す(B, R); 箱を足す(g.箱, R); }
+          else 扇(R, -s);
+        });
+      }
+      g.sN = w / 3 - g.s0;
     }
     const sN = w / 3 - s0;
     三角形 += sN / 3;
     if (sN > 0 && Number.isFinite(B[0])) {
       const c0 = w / 3; 箱を描く(B); const cN = w / 3 - c0;
-      // 縁の線（外側も穴も。canvas 2D は面のパス全体をなぞっている）
+      // 塊ごとの箱（画面に入る塊だけ塗るとき・型を 0 に戻すのもこの箱）
+      if (塊) for (const g of 組) { g.c0 = w / 3; if (g.sN > 0 && Number.isFinite(g.箱[0])) 箱を描く(g.箱); g.cN = w / 3 - g.c0; }
+      // 縁の線（外側も穴も。canvas 2D は面のパス全体をなぞっている）。塊ごとに続けて並べる
       const l0 = w / 3;
-      for (let k = i; k < j; k++) for (const R of 面ら[k].輪ら) {
-        const n = 輪の点(R); if (!n) continue;
-        for (let q = 0; q < n; q++) { const a = R[q], b = R[(q + 1) % n]; 置(a.x, a.y, a.z); 置(b.x, b.y, b.z); }
+      for (const g of 組) {
+        g.l0 = w / 3;
+        for (const k of g.面) for (const R of 面ら[k].輪ら) {
+          const n = 輪の点(R); if (!n) continue;
+          for (let q = 0; q < n; q++) { const a = R[q], b = R[(q + 1) % n]; 置(a.x, a.y, a.z); 置(b.x, b.y, b.z); }
+        }
+        g.lN = w / 3 - g.l0;
       }
       const lN = w / 3 - l0;
-      束.push({ 色, s0, sN, c0, cN, l0, lN, 面: j - i, 面0: i, 面N: j, 透かす: 透 });
+      束.push({ 色, s0, sN, c0, cN, l0, lN, 面: j - i, 面0: i, 面N: j, 透かす: 透,
+        塊: 塊 ? 組.map(g => ({ c: g.c, s0: g.s0, sN: g.sN, c0: g.c0, cN: g.cN, l0: g.l0, lN: g.lN, 面: g.面 })) : null });
       for (let q = 0; q < 3; q++) { if (B[q] < 全箱[q]) 全箱[q] = B[q]; if (B[q + 3] > 全箱[q + 3]) 全箱[q + 3] = B[q + 3]; }
     }
     i = j;
   }
-  return { pos: pos.subarray(0, w), 束, 切り: 切り範囲, 箱: 全箱, 三角形, 読めない色 };
+  // 塊ごとの箱（束をまたいだ外接箱）。画面に入る塊を決めるのに使う
+  let 塊箱 = null;
+  if (塊) {
+    塊箱 = new Float64Array(塊.NX * 塊.NY * 6).fill(NaN);
+    for (const k of 束) if (k.塊) for (const g of k.塊) {
+      if (!(g.cN > 0)) continue;
+      const o = g.c * 6, q = g.c0 * 3;   // 箱の頂点から外接を拾う（箱を描いた36頂点）
+      for (let v = 0; v < 36; v++) { const x = pos[q + v * 3], y = pos[q + v * 3 + 1], z = pos[q + v * 3 + 2];
+        if (!(塊箱[o] <= x)) 塊箱[o] = Number.isNaN(塊箱[o]) ? x : Math.min(塊箱[o], x);
+        if (!(塊箱[o + 1] <= y)) 塊箱[o + 1] = Number.isNaN(塊箱[o + 1]) ? y : Math.min(塊箱[o + 1], y);
+        if (!(塊箱[o + 2] <= z)) 塊箱[o + 2] = Number.isNaN(塊箱[o + 2]) ? z : Math.min(塊箱[o + 2], z);
+        if (!(塊箱[o + 3] >= x)) 塊箱[o + 3] = Number.isNaN(塊箱[o + 3]) ? x : Math.max(塊箱[o + 3], x);
+        if (!(塊箱[o + 4] >= y)) 塊箱[o + 4] = Number.isNaN(塊箱[o + 4]) ? y : Math.max(塊箱[o + 4], y);
+        if (!(塊箱[o + 5] >= z)) 塊箱[o + 5] = Number.isNaN(塊箱[o + 5]) ? z : Math.max(塊箱[o + 5], z); }
+    }
+  }
+  return { pos: pos.subarray(0, w), 束, 切り: 切り範囲, 箱: 全箱, 三角形, 読めない色, 塊箱, 塊数: 塊 ? 塊.NX * 塊.NY : 0 };
 }
 
 // 頂点を送る（口＝'粗' か '細'。版が同じなら送らない）
@@ -724,7 +1042,7 @@ function groundPaintGLUpload(G, 口, built, 版) {
   if (版 != null && S.版 === 版) { G.送った = false; return true; }
   gl.bindBuffer(gl.ARRAY_BUFFER, S.buf);
   gl.bufferData(gl.ARRAY_BUFFER, built.pos, gl.STATIC_DRAW);
-  S.束 = built.束; S.切り = built.切り; S.版 = 版; S.箱 = built.箱;
+  S.束 = built.束; S.切り = built.切り; S.版 = 版; S.箱 = built.箱; S.塊箱 = built.塊箱 || null; S.塊数 = built.塊数 || 0;
   G.送った = true;
   return true;
 }
@@ -745,7 +1063,9 @@ function groundPaintGLUploadHide(G, 口, H, 版) {
   gl.bindBuffer(gl.ARRAY_BUFFER, S.地面buf);
   gl.bufferData(gl.ARRAY_BUFFER, H.地面 || new Float32Array(0), gl.STATIC_DRAW);
   S.被せ範囲 = H.範囲 || [];
+  S.被せ塊範囲 = H.塊範囲 || null;
   S.地面頂点 = H.地面 ? Math.floor(H.地面.length / 3) : 0;
+  S.地面塊ら = H.地面塊ら || null;
   S.被せ頂点 = H.被せ ? Math.floor(H.被せ.length / 3) : 0;
   S.隠す版 = 版;
   return true;
@@ -791,7 +1111,8 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
     gl.depthMask(true);
     if (G.uDown) gl.uniform1f(G.uDown, +(opts.隠す.下げ) || 0);
     入れ物(S.地面buf);
-    gl.drawArrays(gl.TRIANGLES, 0, S.地面頂点);
+    if (S.地面塊ら && !(opts && opts.塊なし)) _tglDrawRanges(gl, gl.TRIANGLES, terrainVisibleRanges(mat, S.地面塊ら, w, h, 0, null));
+    else gl.drawArrays(gl.TRIANGLES, 0, S.地面頂点);
     if (G.uDown) gl.uniform1f(G.uDown, 0);
     gl.depthMask(false);
     gl.disable(gl.DEPTH_TEST);
@@ -800,6 +1121,36 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   gl.enable(gl.STENCIL_TEST);
   入れ物(S.buf);
   gl.frontFace(gl.CCW);
+  // 画面に入る塊（2026-12-12）。塊の箱を行列で写し、画面の外（2画素の余白込み）の塊は描かない。塊で組み立てていなければ全部描く
+  let 見え = null, 見えた塊 = 0;
+  if (S.塊箱 && S.塊数 > 0 && !(opts && opts.塊なし)) {
+    見え = new Uint8Array(S.塊数);
+    const m = mat, B = S.塊箱, mx = 1 + 4 / w, my = 1 + 4 / h;
+    for (let c = 0; c < S.塊数; c++) {
+      const o = c * 6; if (Number.isNaN(B[o])) continue;
+      let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+      for (let q = 0; q < 8; q++) {
+        const x = (q & 1) ? B[o + 3] : B[o], y = (q & 2) ? B[o + 4] : B[o + 1], z = (q & 4) ? B[o + 5] : B[o + 2];
+        const W = m[3] * x + m[7] * y + m[11] * z + m[15] || 1;
+        const X = (m[0] * x + m[4] * y + m[8] * z + m[12]) / W, Y = (m[1] * x + m[5] * y + m[9] * z + m[13]) / W;
+        if (X < a0) a0 = X; if (X > a1) a1 = X; if (Y < b0) b0 = Y; if (Y > b1) b1 = Y;
+      }
+      if (a1 >= -mx && a0 <= mx && b1 >= -my && b0 <= my) { 見え[c] = 1; 見えた塊++; }
+    }
+  }
+  G.塊の観測 = 見え ? { 塊: S.塊数, 見えた: 見えた塊 } : null;
+  // 続いている塊の範囲はまとめて1回で描く
+  const 範囲で = (mode, gs, ka, kn) => {
+    let a = -1, n = 0;
+    for (const g of gs) {
+      if (!(g[kn] > 0)) continue;
+      if (a >= 0 && a + n === g[ka]) { n += g[kn]; continue; }
+      if (a >= 0) gl.drawArrays(mode, a, n);
+      a = g[ka]; n = g[kn];
+    }
+    if (a >= 0) gl.drawArrays(mode, a, n);
+  };
+  let 描いた束 = 0;
   // opts.切りなし … 検査の陽性対照（範囲の形で切らない）。製品は立てない
   const 切り = (opts && opts.切りなし) ? null : S.切り;
   if (切り) {
@@ -812,15 +1163,24 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   }
   for (let bi = 0; bi < S.束.length; bi++) {
     const k = S.束[bi];
+    // 画面に入る塊だけ（全部入るなら束ごと1回で描く）
+    let gs = null;
+    if (見え && k.塊) {
+      gs = k.塊.filter(g => 見え[g.c]);
+      if (!gs.length) continue;
+      if (gs.length === k.塊.length) gs = null;
+    }
+    描いた束++;
     // 山で隠すときは、透かす束（トンネルの破線）でなければ被せで塗る
     const 被 = 隠す && !k.透かす ? S.被せ範囲[bi] : null;
+    const 被塊 = (被 && gs && Array.isArray(S.被せ塊範囲) && S.被せ塊範囲[bi] && S.被せ塊範囲[bi].length === k.塊.length) ? S.被せ塊範囲[bi] : null;
     // ① 型を数える（下の7ビット。表向き +1・裏向き -1）。奥行きは見ない
     gl.colorMask(false, false, false, false);
     gl.stencilMask(0x7F);
     gl.stencilFunc(gl.ALWAYS, 0, 0xFF);
     gl.stencilOpSeparate(gl.FRONT, gl.KEEP, gl.KEEP, gl.INCR_WRAP);
     gl.stencilOpSeparate(gl.BACK, gl.KEEP, gl.KEEP, gl.DECR_WRAP);
-    gl.drawArrays(gl.TRIANGLES, k.s0, k.sN);
+    if (gs) 範囲で(gl.TRIANGLES, gs, 's0', 'sN'); else gl.drawArrays(gl.TRIANGLES, k.s0, k.sN);
     // ② 型が 0 でない所だけ塗り、型を 0 に戻す（通らなかった所も戻す＝次の束に残さない）
     gl.colorMask(true, true, true, true);
     if (切り) gl.stencilFunc(gl.LESS, 0x80, 0xFF);
@@ -831,25 +1191,26 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
       gl.enable(gl.DEPTH_TEST);
       入れ物(S.被せbuf);
-      gl.drawArrays(gl.TRIANGLES, 被[0], 被[1]);
+      if (被塊) { const 選 = k.塊.map((g, i) => 見え[g.c] ? i : -1).filter(i => i >= 0).map(i => ({ a: 被塊[i][0], n: 被塊[i][1] })); 範囲で(gl.TRIANGLES, 選, 'a', 'n'); }
+      else gl.drawArrays(gl.TRIANGLES, 被[0], 被[1]);
       gl.disable(gl.DEPTH_TEST);
       入れ物(S.buf);
       // 残った型（山に隠れた所・被せの外）を箱で 0 に戻す（色は書かない）
       gl.colorMask(false, false, false, false);
       gl.stencilFunc(gl.ALWAYS, 0, 0xFF);
       gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
-      gl.drawArrays(gl.TRIANGLES, k.c0, k.cN);
+      if (gs) 範囲で(gl.TRIANGLES, gs, 'c0', 'cN'); else gl.drawArrays(gl.TRIANGLES, k.c0, k.cN);
       gl.colorMask(true, true, true, true);
     } else {
       gl.stencilOp(gl.ZERO, gl.ZERO, gl.ZERO);
-      gl.drawArrays(gl.TRIANGLES, k.c0, k.cN);
+      if (gs) 範囲で(gl.TRIANGLES, gs, 'c0', 'cN'); else gl.drawArrays(gl.TRIANGLES, k.c0, k.cN);
     }
     // ③ 縁の線（範囲の形の中だけ＝上のビットだけを見る。型は書き換えない）。山で隠すときは奥行きも比べる（透かす束は比べない）
     if (_縁 && k.lN > 0) {
       if (切り) { gl.stencilFunc(gl.EQUAL, 0x80, 0x80); gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP); }
       else gl.disable(gl.STENCIL_TEST);
       if (被) gl.enable(gl.DEPTH_TEST);
-      gl.drawArrays(gl.LINES, k.l0, k.lN);
+      if (gs) 範囲で(gl.LINES, gs, 'l0', 'lN'); else gl.drawArrays(gl.LINES, k.l0, k.lN);
       if (被) gl.disable(gl.DEPTH_TEST);
       if (!切り) gl.enable(gl.STENCIL_TEST);
     }
@@ -857,7 +1218,7 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   gl.disable(gl.STENCIL_TEST);
   gl.disable(gl.DEPTH_TEST);
   gl.stencilMask(0xFF);
-  return S.束.length;
+  return 描いた束;
 }
 
 function groundPaintGLClear(G) {

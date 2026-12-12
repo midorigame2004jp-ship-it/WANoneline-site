@@ -257,11 +257,21 @@ function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, di
   const 被せ = [];
   const 範囲 = [];
   let 升目 = 0;
+  // 束が塊ごとに並んでいれば（terrainGL.js の groundPaintGLBuild に塊を渡したとき）、被せも塊ごとに続けて並べ、塊ごとの範囲を持つ。
+  //   同じ升目を2回作らない控えは塊ごとに空にする（画面に入る塊だけ描いても、その塊の面の下の升目は全部そろう）
+  const 塊範囲 = [];
+  let 塊あり = false;
   for (const k of (束 || [])) {
     const 始め = 被せ.length / 3;
-    if (k.透かす) { 範囲.push([始め, 0]); continue; }
-    const 済 = new Set();   // 束の中で同じ升目・同じ高さの引き方を2回作らない
-    for (let fi = k.面0; fi < k.面N; fi++) {
+    if (k.透かす) { 範囲.push([始め, 0]); 塊範囲.push(null); continue; }
+    const 組ら = (Array.isArray(k.塊) && k.塊.every(g => Array.isArray(g.面))) ? k.塊.map(g => g.面) : null;
+    if (組ら) 塊あり = true;
+    const 面の列 = 組ら || [Array.from({ length: Math.max(0, k.面N - k.面0) }, (_, q) => k.面0 + q)];
+    const この塊範囲 = 組ら ? [] : null;
+    for (const 面々 of 面の列) {
+    const 塊始め = 被せ.length / 3;
+    const 済 = new Set();   // 塊（無ければ束）の中で同じ升目・同じ高さの引き方を2回作らない
+    for (const fi of 面々) {
       const f = 面ら[fi];
       if (!f || f.透かす || typeof f.zf !== 'function' || !Array.isArray(f.輪ら) || !f.輪ら[0] || f.輪ら[0].length < 3) continue;
       const zi = 番of(f.zf);
@@ -312,7 +322,10 @@ function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, di
         升目++;
       }
     }
+    if (この塊範囲) この塊範囲.push([塊始め, 被せ.length / 3 - 塊始め]);
+    }
     範囲.push([始め, 被せ.length / 3 - 始め]);
+    塊範囲.push(この塊範囲);
   }
   // 地面（奥行きだけに使う三角形）。塗りのある升目にかかる地面の面の頂点を、その升目の被せのいちばん低い高さまで下げる
   const STEPc = terrainStep(terrain, divC || div);
@@ -346,7 +359,7 @@ function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, di
     }
   }
   for (let i = 2; i < 被せ.length; i += 3) { const z = 被せ[i]; if (z < zmin) zmin = z; if (z > zmax) zmax = z; }
-  return { 被せ: new Float32Array(被せ), 範囲, 地面, 升目, 下げた点: Math.round(下げた点 / 1), zmin: Number.isFinite(zmin) ? zmin : 0, zmax: Number.isFinite(zmax) ? zmax : 0,
+  return { 被せ: new Float32Array(被せ), 範囲, 塊範囲: 塊あり ? 塊範囲 : null, 地面, 升目, 下げた点: Math.round(下げた点 / 1), zmin: Number.isFinite(zmin) ? zmin : 0, zmax: Number.isFinite(zmax) ? zmax : 0,
     ms: +(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)).toFixed(0) };
 }
 // ══ 道路の高さ（縦断）を道路として決める・2026-12-04 ユーザー指摘「こんなに道路が急こう配なわけないがどうにかならないの」══

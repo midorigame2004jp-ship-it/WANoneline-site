@@ -1,5 +1,10 @@
 ﻿// ===== Cesiumユーティリティ =====
-const CESIUM_TOKEN = (typeof window !== 'undefined' && window._ENV && window._ENV.CESIUM_ION_TOKEN) || '';
+// Cesium ion の鍵: サーバーの .env（/env.js）か、この PC のブラウザに入れた鍵（2026-12-12 ユーザー「個人のパソコンだから表示してみろ」）。
+//   公開版には鍵を置かない方針はそのまま。ブラウザに入れた鍵はその PC のそのブラウザだけに残り、GitHub にも公開物にも入らない。
+//   入れ方: CesiumJS 3D の窓の「鍵を入れる」、または「Google 地図の確認（デモ）」の窓。消すときも同じ所。
+const CESIUM_ION_LOCAL_KEY = 'wanoneline.cesiumIonToken';
+const CESIUM_TOKEN = (typeof window !== 'undefined' && window._ENV && window._ENV.CESIUM_ION_TOKEN)
+  || (() => { try { return (typeof localStorage !== 'undefined' && localStorage.getItem(CESIUM_ION_LOCAL_KEY)) || ''; } catch (_) { return ''; } })();
 const DEF_GEO_ORIGIN = { lat: 33.275, lng: 131.667 }; // デフォルト原点（大分臨海工業地帯付近）
 const M_PER_DEG_LAT = 111320;
 

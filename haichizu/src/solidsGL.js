@@ -548,19 +548,21 @@ function solidsGLOrderStep(G, J, 予算ms) {
 //   いま GPU にある形（G.B）の不透明な面の線の番号を1つの列にして送る。形が同じなら送らない（向きが変わっても作り直さない）
 function solidsGLStaticLines(G) {
   if (!G || !G.gl || !G.B || !G.B.不透明) return 0;
-  if (G.線の層 && G.線の層.B === G.B) return G.線の層.数;
+  // 塊で描く片（G.塊の片）はここに入れない（塊の線は塊ごとに描く・2026-12-12）
+  const 外 = G.塊の片 || null, 外版 = G.塊の片版 || 0;
+  if (G.線の層 && G.線の層.B === G.B && G.線の層.外版 === 外版) return G.線の層.数;
   const gl = G.gl, B = G.B, 範 = B.範囲, 塗 = B.塗り終わり, 不 = B.不透明;
   const np = B.片数 != null ? B.片数 : 塗.length;
   let n = 0;
-  for (let q = 0; q < np; q++) if (不[q]) { const d = 範[q * 2 + 1] - 塗[q]; if (d > 0) n += d; }
+  for (let q = 0; q < np; q++) if (不[q] && !(外 && 外[q])) { const d = 範[q * 2 + 1] - 塗[q]; if (d > 0) n += d; }
   const 列 = G.u32 ? new Uint32Array(n) : new Uint16Array(n), idx = B.idx;
   let o = 0;
-  for (let q = 0; q < np; q++) if (不[q]) { const s0 = 塗[q], e = 範[q * 2 + 1]; for (let i = s0; i < e; i++) 列[o++] = idx[i]; }
+  for (let q = 0; q < np; q++) if (不[q] && !(外 && 外[q])) { const s0 = 塗[q], e = 範[q * 2 + 1]; for (let i = s0; i < e; i++) 列[o++] = idx[i]; }
   if (!G.線の層) G.線の層 = { buf: gl.createBuffer() };
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.線の層.buf);
   gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, 列, gl.STATIC_DRAW);
   if (G.bufIdx) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
-  G.線の層.B = G.B; G.線の層.数 = n;
+  G.線の層.B = G.B; G.線の層.数 = n; G.線の層.外版 = 外版;
   G.線の層を作った = (G.線の層を作った || 0) + 1;
   return n;
 }
@@ -569,7 +571,7 @@ const SGL_LINE_LIFT = 2e-5;
 
 // 描く。mat は makeProjMatrix の列優先16要素。cw, ch は CSS 画素の大きさ、sc は letterbox の倍率
 // 【canvas の大きさ】変わったときだけ代入する（毎回代入すると中身が消える・確保し直しで重い）
-function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ) {
+function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ, 塊描き) {
   if (!G || !G.gl) return 0;
   const gl = G.gl, cv = gl.canvas;
   const w = Math.max(1, Math.round(cw * (dpr || 1)));
@@ -579,7 +581,7 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ) {
   gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
-  if (!G.番号) return 0;
+  if (!G.番号 && !(塊描き && (塊描き.塗n || 塊描き.線n))) return 0;
   gl.disable(gl.CULL_FACE);
   solidsGLDepthBegin(G, occ);
   gl.enable(gl.BLEND);
@@ -600,6 +602,10 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ) {
   at(G.bufCol, G.aCol, 4, gl.UNSIGNED_BYTE, true);
   const 型 = G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT;
   if (G.uLineLift) gl.uniform1f(G.uLineLift, 0);
+  // 【塊（画面に入る所だけ）・2026-12-12】塊で描く不透明な建物を先に描く（奥行きを書く）。線は手前へ少し出して奥行きを比べるだけ。
+  //   並べ順の番号（G.番号）にはこの建物は入っていない（呼ぶ側が外して並べている）。奥行きの入れ物が使えるときだけ呼ばれる
+  const 塊の数 = solidsGLDrawChunks(G, 塊描き);
+  if (!G.番号 && !塊の数) return 0;
   // 不透明の塗り → 線の層 → 半透明（塗り＋線）の順（solidsGLOrder の 静的）。不透明な面が先に奥行きを書くので、
   //   半透明な面の後ろの不透明な線は今まで通り透けて見え、不透明な面の後ろの線は隠れる
   if (G.静的 && gl.isEnabled(gl.DEPTH_TEST)) {
@@ -617,11 +623,144 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ) {
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
     }
     if (G.番号 > n不) gl.drawElements(gl.TRIANGLES, G.番号 - n不, 型, n不 * (G.u32 ? 4 : 2));
-    return G.番号 + n線;
+    return G.番号 + n線 + 塊の数;
   }
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
-  gl.drawElements(gl.TRIANGLES, G.番号, 型, 0);
-  return G.番号;
+  if (G.番号) gl.drawElements(gl.TRIANGLES, G.番号, 型, 0);
+  return G.番号 + 塊の数;
+}
+
+// ══ 塊（画面に入る所だけ描く・小さく写る建物は簡単な形で）・2026-12-12 ユーザー指示 ══
+//   「非表示範囲を表示するようなカメラ移動をした時に重くならなければその方法がいいじゃん」
+//   不透明な建物（取り込んだ建物の大半）は奥行きで前後が決まるので、並べ順に入れなくてよい。範囲を塊（升目）に分け、
+//   塊ごとに番号（塗り｜線｜屋根）を続けて並べた列を **1回だけ** GPU に置く。カメラが動いたら、画面に入る塊の範囲だけを選んで描く
+//   （番号の作り直し・送り直しは無い＝隠れていた所が見えるように動かしても重くならない）。
+//   塊の中は建物の大きさの順（大→小）に並べてあるので、「画面で4画素以上の建物」は塊の頭からの範囲、それ未満は残りの範囲になる。
+// 塊の建物を描く（建物の頂点の入れ物を結んだ後に呼ぶ・solidsGLDraw と cabPlanesGL の cpgDraw が同じこれを呼ぶ）。
+//   塗り（奥行きを書く）→ 線（手前へ少し出し、奥行きを比べるだけ）。奥行きの比べが有効なときだけ描く。戻りは描いた番号の数
+function solidsGLDrawChunks(G, 塊描き) {
+  if (!塊描き || !G || !G.gl || !G.塊 || !G.塊.buf) return 0;
+  const gl = G.gl;
+  if (!gl.isEnabled(gl.DEPTH_TEST)) return 0;
+  let n = 0;
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.塊.buf);
+  n += _sglDrawRanges(G, 塊描き.塗始, 塊描き.塗数, 塊描き.塗n);
+  if (塊描き.線n) {
+    if (G.uLineLift) gl.uniform1f(G.uLineLift, SGL_LINE_LIFT);
+    const 書く = gl.getParameter(gl.DEPTH_WRITEMASK);
+    gl.depthMask(false);
+    n += _sglDrawRanges(G, 塊描き.線始, 塊描き.線数, 塊描き.線n);
+    gl.depthMask(!!書く);
+    if (G.uLineLift) gl.uniform1f(G.uLineLift, 0);
+  }
+  if (G.bufIdx) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
+  return n;
+}
+// ══ 遠くの塊を上から見た屋根の絵にする・2026-12-12 ══（地面に貼るのは terrainGL.js の terrainGLSetFarTex の説明）
+//   塊の屋根（塊の番号の列の「屋根」の範囲）を、範囲全体を真上から見た正方形の絵（size×size）に描き、画素を返す（色に不透明度を掛けた値）。
+//   色は建物を描くときと同じ頂点の色（屋根の明るさは向きに依らない）。高い屋根が手前（奥行きで決める）。
+//   描く入れ物（絵・奥行き）は描き終えたら捨てる（手元に残すのは返した画素だけ・送り先は地面の描き方）。
+//   範囲 … { 始め: Int32Array, 数: Int32Array, n }（番号の個数）。mat … 真上から見る行列（列優先）
+function solidsGLFarTexBake(G, 範囲, mat, size) {
+  if (!G || !G.gl || !G.塊 || !G.塊.buf || !範囲 || !範囲.n) return null;
+  const gl = G.gl;
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  const rb = gl.createRenderbuffer();
+  gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+  gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, size, size);
+  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+  let px = null;
+  try {
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+    gl.viewport(0, 0, size, size);
+    gl.colorMask(true, true, true, true);
+    gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.depthMask(true);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(G.prog);
+    gl.uniformMatrix4fv(G.uMVP, false, mat);
+    gl.uniform2f(G.uHalfView, size / 2, size / 2);
+    gl.uniform1f(G.uPxPerCab, 1);
+    if (G.uDepth) gl.uniform1f(G.uDepth, 1);
+    if (G.uLineLift) gl.uniform1f(G.uLineLift, 0);
+    if (G.occ && G.occ.aPos >= 0) gl.disableVertexAttribArray(G.occ.aPos);
+    _sglBindSolidAttrs(G);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.塊.buf);
+    _sglDrawRanges(G, 範囲.始め, 範囲.数, 範囲.n);
+    px = new Uint8Array(size * size * 4);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  } finally {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteFramebuffer(fb); gl.deleteRenderbuffer(rb); gl.deleteTexture(tex);
+    if (G.bufIdx) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
+  }
+  return px;
+}
+// 建物の頂点の入れ物を結ぶ（solidsGLDraw と同じ並び）
+function _sglBindSolidAttrs(G) {
+  const gl = G.gl;
+  const at = (buf, loc, size, type, norm) => {
+    if (loc < 0 || !buf) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, type, norm, 0, 0);
+  };
+  at(G.bufPos, G.aPos, 3, gl.FLOAT, false);
+  at(G.bufOther, G.aOther, 3, gl.FLOAT, false);
+  at(G.bufSide, G.aSide, 1, gl.FLOAT, false);
+  at(G.bufCol, G.aCol, 4, gl.UNSIGNED_BYTE, true);
+}
+// 並べ順の番号の入れ物を小さくする（塊で描く建物を並べ順から外したとき。足りる長さの1.25倍より大きければ取り直す）
+function solidsGLShrinkOrder(G, 要る) {
+  if (!G || !G.gl || !G.idxCpu) return false;
+  const 長 = Math.max(1024, Math.ceil(要る * 1.25));
+  if (G.idxCpu.length <= 長 * 1.6 && G.idxCpu.length >= 要る) return false;
+  const gl = G.gl;
+  G.idxCpu = G.u32 ? new Uint32Array(長) : new Uint16Array(長);
+  if (G.idxRing) for (const b0 of G.idxRing) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b0); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, G.idxCpu.byteLength || 4, gl.DYNAMIC_DRAW); }
+  G.idxK = 0; if (G.idxRing) G.bufIdx = G.idxRing[0];
+  G.番号 = 0; G.並べ = null;
+  return true;
+}
+// 塊の番号の列を GPU に置く（版が同じなら送らない）
+function solidsGLChunksUpload(G, idx, 版) {
+  if (!G || !G.gl || !idx) return false;
+  const gl = G.gl;
+  if (!G.塊) G.塊 = { buf: gl.createBuffer(), 版: null, md: gl.getExtension('WEBGL_multi_draw') || null };
+  if (版 != null && G.塊.版 === 版) return true;
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.塊.buf);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  G.塊.版 = 版; G.塊.数 = idx.length;
+  if (G.bufIdx) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.bufIdx);
+  return true;
+}
+// 範囲の列（始め・数は番号の個数）を描く。まとめて描く部品（WEBGL_multi_draw）があれば1回で。戻りは描いた番号の数
+//   旗 window.__CAB_GL_MULTI_DRAW = false で1つずつ描く（陽性対照・部品の無い GPU と同じ）
+function _sglDrawRanges(G, 始め, 数, n) {
+  if (!n) return 0;
+  const gl = G.gl, 型 = G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 単 = G.u32 ? 4 : 2;
+  let 計 = 0;
+  for (let i = 0; i < n; i++) 計 += 数[i];
+  const md = G.塊 && G.塊.md;
+  if (md && !(typeof window !== 'undefined' && window.__CAB_GL_MULTI_DRAW === false)) {
+    let off = G.塊.offs;
+    if (!off || off.length < n) off = G.塊.offs = new Int32Array(Math.max(n, 256));
+    for (let i = 0; i < n; i++) off[i] = 始め[i] * 単;
+    md.multiDrawElementsWEBGL(gl.TRIANGLES, 数, 0, 型, off, 0, n);
+  } else for (let i = 0; i < n; i++) gl.drawElements(gl.TRIANGLES, 数[i], 型, 始め[i] * 単);
+  G.塊.描いた回数 = (G.塊.描いた回数 || 0) + 1;
+  return 計;
 }
 
 // ══ 毎コマ引く少しの線を建物の上に重ねる（円柱の見た目の左右の端＝輪郭・2026-12-10）══
@@ -670,7 +809,7 @@ function solidsGLDrawLines(G, lines, mat, dpr, sc, occ) {
 
 // 地面の三角形（山で隠すための奥行きだけ）を送る。pos＝三角形ごとに3頂点の (x, y, 高さ)（地面の WebGL と同じグリッド空間）
 //   版が同じなら送らない
-function solidsGLUploadOccluder(G, pos, 版) {
+function solidsGLUploadOccluder(G, pos, 版, 塊ら) {
   if (!G || !G.gl) return false;
   const gl = G.gl;
   if (版 != null && G.occ && G.occ.版 === 版) return true;
@@ -689,6 +828,7 @@ function solidsGLUploadOccluder(G, pos, 版) {
   gl.bufferData(gl.ARRAY_BUFFER, pos || new Float32Array(0), gl.STATIC_DRAW);
   G.occ.頂点 = pos ? Math.floor(pos.length / 3) : 0;
   G.occ.版 = (版 != null) ? 版 : null;
+  G.occ.塊ら = 塊ら || null;   // 塊ごとに並べてあれば、画面に入る塊だけ描く（terrainGL.js の terrainTriChunkOrder）
   return true;
 }
 
@@ -731,7 +871,11 @@ function solidsGLDepthBegin(G, occ) {
   gl.bindBuffer(gl.ARRAY_BUFFER, G.occ.buf);
   gl.enableVertexAttribArray(G.occ.aPos);
   gl.vertexAttribPointer(G.occ.aPos, 3, gl.FLOAT, false, 0, 0);
-  gl.drawArrays(gl.TRIANGLES, 0, G.occ.頂点);
+  if (G.occ.塊ら && typeof terrainVisibleRanges === 'function') {
+    const 範 = terrainVisibleRanges(occ.matT, G.occ.塊ら, gl.drawingBufferWidth, gl.drawingBufferHeight, 0, null);
+    for (let i = 0; i < 範.length; i += 2) gl.drawArrays(gl.TRIANGLES, 範[i], 範[i + 1]);
+    G.occ.塊の観測 = { 見えた: 範.見えた, 全塊: 範.全塊 };
+  } else gl.drawArrays(gl.TRIANGLES, 0, G.occ.頂点);
   gl.disableVertexAttribArray(G.occ.aPos);
   gl.colorMask(true, true, true, true);
   // 建物: 奥行きを比べて書く（不透明な面の前後を奥行きで決める・上の説明）。旗が切れていれば従来（比べるが書かない）

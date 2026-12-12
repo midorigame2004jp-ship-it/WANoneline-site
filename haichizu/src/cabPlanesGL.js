@@ -91,7 +91,7 @@ function cpgUpload(P, B) {
 // 描く。建物の番号の列（G.bufIdx の先頭 G.番号 個）を、平面の位置 at（建物の番号の何個目の後か）で区切り、間に平面の片を挟む。
 //   ats[k] … k 番目の平面の片を描く位置（小さい順）。mat・cw・ch・dpr・sc は solidsGLDraw と同じ
 //   戻り: 描いた三角形の番号の数（建物＋平面）
-function cpgDraw(G, P, ats, mat, cw, ch, dpr, sc, occ) {
+function cpgDraw(G, P, ats, mat, cw, ch, dpr, sc, occ, 塊描き) {
   if (!G || !G.gl) return 0;
   const gl = G.gl, cv = gl.canvas;
   const w = Math.max(1, Math.round(cw * (dpr || 1)));
@@ -132,6 +132,8 @@ function cpgDraw(G, P, ats, mat, cw, ch, dpr, sc, occ) {
   };
   const 全 = G.番号 || 0, 型 = G.u32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, 幅 = G.u32 ? 4 : 2;
   let 前 = 0, 数 = 0, 今 = '';
+  // 塊で描く不透明な建物（並べ順に入っていない）を先に描く（solidsGL.js の solidsGLDrawChunks・2026-12-12）
+  if (塊描き && typeof solidsGLDrawChunks === 'function') { 建物へ(); 今 = '建'; 数 += solidsGLDrawChunks(G, 塊描き); }
   const 建物を = (s, e) => { if (e <= s) return; if (今 !== '建') { 建物へ(); 今 = '建'; } gl.drawElements(gl.TRIANGLES, e - s, 型, s * 幅); 数 += e - s; };
   for (let k = 0; k < ats.length; k++) {
     const a = Math.max(前, Math.min(全, ats[k] | 0));

@@ -416,18 +416,49 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
     return null;
   };
   const ホバーにする = (id) => { if (id !== ホバー建物) { setホバー建物(id); if (typeof onHoverBld === 'function') onHoverBld(id); } };
-  React.useEffect(() => {
+  // 【ドラッグで地図を動かしている間は描き直さず、絵をずらすだけ・2026-12-12 ユーザー報告「国土地理院ウインドウの中をドラッグしてカメラ移動しようとしたら
+  //   おいてるアイコンが遅れてついてきて重い。どうにかしろ」】
+  //   従来は地図が1歩動くたびに（中心が変わるたびに）全部の建物を描き直していた（実測 30歩で30回）。しかも描き直しは画面を塗った後に走る
+  //   （useEffect）ので、建物の絵だけ1コマ遅れて見えた。
+  //   直し方: 絵は窓より一回り大きく（上下左右に 余白＝窓の長い辺の半分）描いておき、中心が動いた分は「地図のタイルと同じ描き直しの中で」
+  //   絵の置き場所（left/top）をずらすだけにする（タイルと同じコマで動く＝遅れない）。ずれが余白の6割を超えたとき・倍率・回転・建物・選択・
+  //   マウスの下が変わったときだけ描き直す。描き直すときは画面を塗る前（useLayoutEffect）に済ませる。
+  //   旗 window.__GSI_BLD_CANVAS_SHIFT = false で従来（毎回描き直す・塗った後）
+  const _絵ずらし = !(typeof window !== 'undefined' && window.__GSI_BLD_CANVAS_SHIFT === false);
+  const 絵の余白 = _絵ずらし ? Math.round(Math.max(size.w, size.h) / 2) : 0;
+  const 絵の控えRef = React.useRef(null);   // 描いたときの { cx, cy, z, 回転, w, h }
+  // いまの中心が描いたときの中心からどれだけずれたか（画面の画素・回した向き）。同じ倍率・回転・大きさのときだけ
+  const _絵のずれ = (() => {
+    const c = 絵の控えRef.current;
+    if (!_絵ずらし || !c || c.z !== z || c.回転 !== 回転 || c.w !== size.w || c.h !== size.h) return null;
+    const dx = (c.cx - cx) * GSI_TILE_SIZE, dy = (c.cy - cy) * GSI_TILE_SIZE;
+    return { x: dx * _cA - dy * _sA, y: dx * _sA + dy * _cA };
+  })();
+  // 中心以外の描き直しのきっかけ（これが変わったら必ず描き直す）。建物の形は配列そのものの同一性で見る
+  const _絵の形版Ref = React.useRef({ 形: null, 版: 0 });
+  if (_絵の形版Ref.current.形 !== 建物の形) _絵の形版Ref.current = { 形: 建物の形, 版: _絵の形版Ref.current.版 + 1 };
+  const _絵の鍵 = [建物表示 ? 1 : 0, _絵の形版Ref.current.版, selectedBldId || '', ホバー建物 || '', typeof _毎回 === 'object' ? Math.random() : 0].join('|');
+  const _絵の効果 = _絵ずらし ? React.useLayoutEffect : React.useEffect;
+  _絵の効果(() => {
     const cv = 建物canvasRef.current; if (!cv) return;
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    const W = size.w, H = size.h;
+    const M = 絵の余白;
+    // 中心が動いただけで、ずれが余白の6割以内なら描き直さない（置き場所は描き直しの中でずらしてある）
+    if (_絵ずらし && _絵のずれ && 絵の控えRef.current && 絵の控えRef.current.鍵 === _絵の鍵
+        && Math.abs(_絵のずれ.x) <= M * 0.6 && Math.abs(_絵のずれ.y) <= M * 0.6) return;
+    const W = size.w + 2 * M, H = size.h + 2 * M;
     if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    // 描き直した絵はずらさずに置く（次の描き直しで React が同じ値を書く）
+    if (_絵ずらし) { cv.style.left = (-M) + 'px'; cv.style.top = (-M) + 'px'; 絵の控えRef.current = { cx, cy, z, 回転, w: size.w, h: size.h, 鍵: _絵の鍵 }; }
     const ctx = cv.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, cv.width, cv.height);
     if (!建物表示 || !建物の形.length) { if (typeof window !== 'undefined') window.__gsiBldDrawn = 0; return; }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // 余白の分だけ右下へ（絵の左上＝窓の左上から −M）
+    if (M) ctx.translate(M, M);
     const k = Math.pow(2, z) * GSI_TILE_SIZE;
-    const 余 = 回転 ? Math.hypot(半W, 半H) : Math.max(半W, 半H);
+    const 余 = (回転 ? Math.hypot(半W, 半H) : Math.max(半W, 半H)) + M * (回転 ? Math.SQRT2 : 1);
     const 左 = cx * GSI_TILE_SIZE - 余, 右 = cx * GSI_TILE_SIZE + 余, 上 = cy * GSI_TILE_SIZE - 余, 下 = cy * GSI_TILE_SIZE + 余;
     // 回した画面へ（CSS の rotate と同じ向き。画面へ と同じ式を配列向けに）
     ctx.translate(半W, 半H); if (回転) ctx.rotate(_角); ctx.translate(-半W, -半H);
@@ -459,7 +490,7 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
     }
     ctx.globalAlpha = 1; ctx.lineWidth = 1;
     if (typeof window !== 'undefined') { window.__gsiBldDrawn = 描いた; window.__gsiBldCircles = 円で描いた; }
-  }, [size.w, size.h, 建物表示, 建物の形, z, cx, cy, 回転, selectedBldId, ホバー建物, _毎回]);
+  }, [size.w, size.h, 建物表示, 建物の形, z, cx, cy, 回転, selectedBldId, ホバー建物, _毎回, 絵の余白]);
 
   // 【地図の建物の名前・2026-12-03 ユーザー要望「カーソルあてたときに建物名も出して。3次元図と同じ仕様」】
   //   出すかと大きさは3次元図・平面図と同じ1つの規則（pdcLabelMetrics・この地図の画面px/m）。近いときは全部、
@@ -469,7 +500,27 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
   // じわっと出し入れの控え（この地図の分）と、消えていく名前を片付ける描き直し（2026-12-09）
   const 名前の出入りRef = React.useRef(new Map()), 名前の出入り予約Ref = React.useRef(0);
   const [名前の出入り版, set名前の出入り版] = React.useState(0);
+  // 【ドラッグで地図を動かしている間は名前を選び直さず、ずらすだけ・2026-12-12 ユーザー報告「おいてるアイコンが遅れてついてきて重い」】
+  //   名前の候補は全部の建物の点を画面へ写して作る（1万件で1歩あたり約7ms）。ドラッグで中心が動くだけのときは、選び直すのを
+  //   0.15秒に1回（3次元図の名前と同じ間隔）にし、その間は前に選んだ名前を建物の絵と同じだけずらす。止まったら選び直す。
+  //   旗 window.__GSI_BLD_NAMES_SHIFT = false で従来（毎歩選び直す）
+  const 名前の控えRef = React.useRef(null);   // { cx, cy, z, 回転, w, h, t }
+  const [名前の選び直し版, set名前の選び直し版] = React.useState(0);
+  const 名前の選び直し予約Ref = React.useRef(0);
+  const _名前の中心 = (() => {
+    const c = 名前の控えRef.current, d = dragRef.current;
+    const 使い回す = !(typeof window !== 'undefined' && window.__GSI_BLD_NAMES_SHIFT === false) && c && d && d.動いた
+      && c.z === z && c.回転 === 回転 && c.w === size.w && c.h === size.h && (performance.now() - c.t) < 150;
+    if (使い回す) {
+      if (!名前の選び直し予約Ref.current) 名前の選び直し予約Ref.current = setTimeout(() => { 名前の選び直し予約Ref.current = 0; set名前の選び直し版(v => v + 1); }, 160);
+      const dx = (c.cx - cx) * GSI_TILE_SIZE, dy = (c.cy - cy) * GSI_TILE_SIZE;
+      return { cx: c.cx, cy: c.cy, ずれ: { x: dx * _cA - dy * _sA, y: dx * _sA + dy * _cA } };
+    }
+    名前の控えRef.current = { cx, cy, z, 回転, w: size.w, h: size.h, t: performance.now() };
+    return { cx, cy, ずれ: null };
+  })();
   const 名前ら = React.useMemo(() => {
+    const cx = _名前の中心.cx, cy = _名前の中心.cy;   // 選んだときの中心（ドラッグ中はしばらく前の中心のまま）
     if (typeof window !== 'undefined' && window.__GSI_BLD_NAMES === false) return null;
     if (!_建物を描ける || !建物表示 || !建物の形.length || 飛倍 !== 1 || typeof pdcLabelMetrics !== 'function') return null;
     const 緯 = Math.atan(Math.sinh(Math.PI * (1 - 2 * cy / Math.pow(2, z))));
@@ -548,7 +599,7 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
       if (字.length >= 400) break;
     }
     return { ppm, 字 };
-  }, [建物の形, z, cx, cy, size.w, size.h, 回転, 建物表示, 飛倍, _建物を描ける, bldNameMode, bldNameLevels, ホバー建物, selectedBldId, _毎回, 名前の出入り版]);
+  }, [建物の形, z, _名前の中心.cx, _名前の中心.cy, size.w, size.h, 回転, 建物表示, 飛倍, _建物を描ける, bldNameMode, bldNameLevels, ホバー建物, selectedBldId, _毎回, 名前の出入り版, 名前の選び直し版]);
   // いまのフィールド（図面の範囲）を枠で出す
   const 枠 = (() => {
     const poly = (typeof getSavedFieldPolygon === 'function') ? getSavedFieldPolygon() : null;
@@ -1352,7 +1403,8 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
         </div>
 
         {_建物を描ける && <canvas ref={建物canvasRef} data-gsi-buildings="1"
-          style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, pointerEvents: 'none' }} />}
+          style={{ position: 'absolute', left: -絵の余白 + (_絵のずれ ? _絵のずれ.x : 0), top: -絵の余白 + (_絵のずれ ? _絵のずれ.y : 0),
+            width: size.w + 2 * 絵の余白, height: size.h + 2 * 絵の余白, pointerEvents: 'none' }} />}
 
         <svg style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
           {図面の枠 && (
@@ -1418,7 +1470,7 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
         </svg>
         {/* 建物の名前は寄せ先の印より上に描く（印に文字が隠れないように） */}
         {名前ら && 名前ら.字.length > 0 && (
-          <svg data-gsi-bld-names="1" style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h, pointerEvents: 'none', overflow: 'visible' }}>
+          <svg data-gsi-bld-names="1" style={{ position: 'absolute', left: _名前の中心.ずれ ? _名前の中心.ずれ.x : 0, top: _名前の中心.ずれ ? _名前の中心.ずれ.y : 0, width: size.w, height: size.h, pointerEvents: 'none', overflow: 'visible' }}>
             {名前ら.字.map(t => (
               <text key={t.id} data-gsi-bld-name={t.出入り === 'out' ? undefined : t.id} data-name-fade={t.出入り || undefined} x={t.x} y={t.y + t.lm.fs * 0.35} fontSize={t.lm.fs} textAnchor="middle"
                 fill={PDC_LABEL.TEXT} fontWeight={PDC_LABEL.WEIGHT} stroke={PDC_LABEL.HALO} strokeWidth={t.lm.strokeW} paintOrder="stroke"
@@ -1485,6 +1537,13 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
           <div>読み込み対象が上限（1つの種類あたり {取り込み確認.上限.toLocaleString()} 件）より多くあります：
             {取り込み確認.超え.map(x => x.名 + ' ' + x.数.toLocaleString() + ' 件').join('・')}（合計 {取り込み確認.合計.toLocaleString()} 件）。
             すべて読み込むと3次元図が重くなることがあります。</div>
+          {/* 【記憶の量の目安・2026-12-12 ユーザー指示「パソコンによっては止まるってこと？制限をかけるかなにか改善するようにしろ」】
+              実測（大分市・本物のデータ）: 建物 9万7千件で PC の記憶 約1.3GB＋画面（GPU）の記憶 約1.3GB＝1件あたり約26KB（地面は別）。
+              1.5GB を超えると、記憶の少ない PC（8GB 以下・内蔵 GPU）では止まることがある */}
+          {(() => { const MB = Math.round(取り込み確認.合計 * 26 / 1024), 上MB = Math.round((取り込み確認.合計 - 取り込み確認.超え.reduce((a, x) => a + Math.max(0, x.数 - 取り込み確認.上限), 0)) * 26 / 1024);
+            return <div data-gsi-import-mem="1" style={{ marginTop: 3, color: MB > 1500 ? '#fca5a5' : '#fde68a' }}>
+              記憶の量の目安: すべて読み込むと 約{MB.toLocaleString()}MB・上限までなら 約{上MB.toLocaleString()}MB（PC と画面の記憶の合計・地面は別）。
+              {MB > 1500 ? '記憶の少ない PC（8GB 以下・内蔵の画面）では止まることがあります。' : ''}</div>; })()}
           <div style={{ display: 'flex', gap: 6, marginTop: 5, flexWrap: 'wrap' }}>
             <button data-gsi-import-ask-btn="all" style={ボタン('rgba(234,88,12,0.95)')} onClick={() => 確認に答える('すべて')}>すべて読み込む（{取り込み確認.合計.toLocaleString()} 件）</button>
             <button data-gsi-import-ask-btn="max" style={ボタン('rgba(59,130,246,0.9)')} onClick={() => 確認に答える('上限まで')}>上限まで読み込む</button>

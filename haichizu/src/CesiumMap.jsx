@@ -1395,7 +1395,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       // 鍵が無い＝立体の地図は必ず読めない。地図そのものを作らない（何も描かず、重さも使わない）
       setUnavail3d('CesiumJS 3D を表示できません。\n'
         + '立体の地図（Google の 3D タイル）は Cesium ion の鍵で読み込みますが、この公開版には鍵を置いていません（鍵は GitHub に置かないため）。\n'
-        + '鍵を入れた手元のサーバーでは使えます。衛星写真の地図は「CesiumJS 2D」で見られます。');
+        + '自分の鍵をこの PC だけに入れると表示できます（下の欄）。衛星写真の地図は「CesiumJS 2D」で見られます。');
       console.warn('[CESIUM_INIT 3d] Cesium ion の鍵が無いので 3D の地図を作りません');
       return;
     }
@@ -8912,7 +8912,24 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       {unavail3d && (
         <div data-cesium3d-unavailable="1" style={{ position: 'absolute', inset: 0, zIndex: 30, display: 'flex', alignItems: 'center', justifyContent: 'center',
           background: '#1E293B', color: '#FCA5A5', fontSize: 13, lineHeight: 1.6, padding: 20, textAlign: 'center', whiteSpace: 'pre-wrap' }}>
-          {unavail3d}
+          <div>
+            {unavail3d}
+            {/* 鍵が無いときだけ、この PC に鍵を入れる欄を出す（2026-12-12）。鍵はこのブラウザの localStorage だけに残る */}
+            {!CESIUM_TOKEN && (
+              <form data-cesium-ion-key-form="1" style={{ marginTop: 12, display: 'flex', gap: 6, justifyContent: 'center', flexWrap: 'wrap' }}
+                onSubmit={e => {
+                  e.preventDefault();
+                  const v = (e.currentTarget.elements.ionKey.value || '').trim();
+                  if (!v) return;
+                  try { localStorage.setItem(CESIUM_ION_LOCAL_KEY, v); } catch (_) { alert('このブラウザでは保存できません'); return; }
+                  location.reload();
+                }}>
+                <input name="ionKey" type="password" autoComplete="off" placeholder="Cesium ion の鍵（この PC だけに保存）"
+                  style={{ width: 260, fontSize: 12, padding: '3px 6px', borderRadius: 4, border: '1px solid #64748B', background: '#0F172A', color: '#E2E8F0' }} />
+                <button type="submit" style={{ fontSize: 12, padding: '3px 10px', borderRadius: 4, border: 'none', background: '#2563EB', color: '#FFF', cursor: 'pointer' }}>鍵を入れて読み直す</button>
+              </form>
+            )}
+          </div>
         </div>
       )}
       {/* ワイヤー描画Canvas: postRenderで同期描画（ちらつきなし） */}
