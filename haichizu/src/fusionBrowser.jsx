@@ -60,8 +60,12 @@ function FusionBrowser({ c }) {
   const 行の高さ = 20;
   return (<div ref={rootRef} data-fusion-browser data-browser-open={c.開 ? '1' : '0'} data-bld-window="fusion-browser"
     onMouseDown={止} onMouseUp={止} onClick={止} onDoubleClick={止} onContextMenu={止} onMouseMove={止} onWheel={止}
+    // 【左下の案内の1行を覆わない・2026-12-12】ブラウザ（重なり順 41）が窓の下端近くまで伸び、左下の案内（重なり順 20）の頭を隠していた
+    //   （〔スケッチを終了〕の後の「〔スケッチを編集〕で戻る」が読めなかった）。下端は案内の2行ぶん空けて止め、中は自分で巻く。
+    //   旗 window.__SKETCH_FINISHED_REACH = false で従来（下端の 8px まで伸びる）
     style={{ position: 'absolute', left: 8, top: 8, zIndex: 41, width: c.開 ? 210 : 'auto',
-      maxHeight: 'calc(100% - 16px)', display: 'flex', flexDirection: 'column',
+      maxHeight: (typeof window !== 'undefined' && window.__SKETCH_FINISHED_REACH === false) ? 'calc(100% - 16px)' : 'calc(100% - 64px)',
+      display: 'flex', flexDirection: 'column',
       background: 'rgba(255,255,255,0.96)', border: '1px solid #CBD5E1', borderRadius: 5,
       boxShadow: '0 4px 12px rgba(15,23,42,0.14)', fontFamily: "'Segoe UI', 'Noto Sans JP', sans-serif",
       fontSize: 11, color: '#1E293B', userSelect: 'none', cursor: 'default' }}>
@@ -89,19 +93,22 @@ function FusionBrowser({ c }) {
             <div key={it.鍵} data-browser-item={it.鍵} data-selected={it.選 ? '1' : '0'} data-browser-selected={選んだ === it.鍵 ? '1' : '0'}
               title={(it.説明 || '') + (it.消す ? (it.説明 ? '\n' : '') + '消す：右の 🗑・行を押して Delete キー・右クリック' : '')}
               onClick={it.消す && !it.押す ? ((e) => { e.stopPropagation(); set選んだ(it.鍵); set小窓(null); }) : undefined}
-              onContextMenu={it.消す ? ((e) => { e.preventDefault(); e.stopPropagation(); set選んだ(it.鍵);
+              onContextMenu={(it.消す || it.編集) ? ((e) => { e.preventDefault(); e.stopPropagation(); set選んだ(it.鍵);
                 const r = rootRef.current ? rootRef.current.getBoundingClientRect() : { left: 0, top: 0 };
                 set小窓({ 鍵: it.鍵, x: e.clientX - r.left, y: e.clientY - r.top }); }) : undefined}
               style={{ display: 'flex', alignItems: 'center', gap: 4, height: 行の高さ, padding: '0 6px 0 18px',
                 background: 選んだ === it.鍵 ? '#E0E7FF' : (it.選 ? '#DBEAFE' : 'transparent'),
                 outline: 選んだ === it.鍵 ? '1px solid #6366F1' : 'none', outlineOffset: -1 }}>
-              <button data-browser-eye={it.鍵} data-visible={it.見える ? '1' : '0'}
+              {it.目 ? (<button data-browser-eye={it.鍵} data-visible={it.見える ? '1' : '0'}
                 title={it.見える ? '3次元図に出さない' : '3次元図に出す'}
                 onClick={(e) => { e.stopPropagation(); it.目(); }}
                 style={{ border: 'none', background: 'transparent', padding: 1, cursor: 'pointer', display: 'inline-flex' }}>
-                <FusionBrowserEye 見える={it.見える} /></button>
+                <FusionBrowserEye 見える={it.見える} /></button>)
+                : (<span aria-hidden="true" style={{ width: 16, flex: '0 0 16px' }} />)}
+              {/* 名前のダブルクリックで〔スケッチを編集〕（Fusion 360 と同じ・2026-12-12） */}
               <span data-browser-name={it.鍵} data-pickable={it.押す ? '1' : '0'}
                 onClick={it.押す ? ((e) => { e.stopPropagation(); it.押す(); }) : undefined}
+                onDoubleClick={it.編集 ? ((e) => { e.stopPropagation(); it.編集(); }) : undefined}
                 style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                   cursor: it.押す ? 'pointer' : 'default', color: it.見える ? '#1E293B' : '#94A3B8' }}>{it.名}</span>
               {it.編集 && (<button data-browser-edit={it.鍵} title="スケッチを編集（線を直して〔スケッチを終了〕で建屋に反映）" aria-label="スケッチを編集"
@@ -127,10 +134,12 @@ function FusionBrowser({ c }) {
     {小窓 && (() => { const it = 項目を探す(小窓.鍵); if (!it) return null;
       return (<div data-browser-menu={小窓.鍵} style={{ position: 'absolute', left: 小窓.x, top: 小窓.y, zIndex: 50, minWidth: 120,
         background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 4, boxShadow: '0 4px 12px rgba(15,23,42,0.18)', padding: '3px 0' }}>
-        <div data-browser-menu-del onClick={(e) => { e.stopPropagation(); if (it.消す) it.消す(); set選んだ(null); set小窓(null); }}
-          style={{ padding: '4px 10px', cursor: 'pointer', color: '#B91C1C', fontWeight: 700 }}>消す（Delete）</div>
-        <div data-browser-menu-eye onClick={(e) => { e.stopPropagation(); it.目(); set小窓(null); }}
-          style={{ padding: '4px 10px', cursor: 'pointer' }}>{it.見える ? '3次元図に出さない' : '3次元図に出す'}</div>
+        {it.編集 && (<div data-browser-menu-edit onClick={(e) => { e.stopPropagation(); it.編集(); set選んだ(null); set小窓(null); }}
+          style={{ padding: '4px 10px', cursor: 'pointer', color: '#1D4ED8', fontWeight: 700 }}>スケッチを編集</div>)}
+        {it.消す && (<div data-browser-menu-del onClick={(e) => { e.stopPropagation(); if (it.消す) it.消す(); set選んだ(null); set小窓(null); }}
+          style={{ padding: '4px 10px', cursor: 'pointer', color: '#B91C1C', fontWeight: 700 }}>消す（Delete）</div>)}
+        {it.目 && (<div data-browser-menu-eye onClick={(e) => { e.stopPropagation(); it.目(); set小窓(null); }}
+          style={{ padding: '4px 10px', cursor: 'pointer' }}>{it.見える ? '3次元図に出さない' : '3次元図に出す'}</div>)}
       </div>); })()}
   </div>);
 }

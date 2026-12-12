@@ -54,8 +54,8 @@ function csgLoad() {
   if (_csgModulePromise) return _csgModulePromise;
   // eval されたスコープでは import() を直接書けない。Function で包むと動的インポートになる
   const dynImport = new Function('u', 'return import(u)');
-  _csgModulePromise = dynImport('/node_modules/manifold-3d/manifold.js')
-    .then(m => m.default({ locateFile: (f) => '/node_modules/manifold-3d/' + f }))
+  _csgModulePromise = dynImport('/vendor/manifold-3d/manifold.js')
+    .then(m => m.default({ locateFile: (f) => '/vendor/manifold-3d/' + f }))
     .then(Module => { Module.setup(); return Module; })
     .catch(e => { _csgModulePromise = null; throw e; });
   return _csgModulePromise;
