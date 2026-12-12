@@ -203,7 +203,18 @@ async function loadApp() {
       _bt.取得 = _先.ms;
     } else {
       const texts = await Promise.all(srcFiles.map(async (f) => {
-        const res = await fetch(f);
+        // 【機器モデル（/models/）は置き場所を順に試す・2026-12-12 ユーザー報告「開けなくなった」（Failed to load /models/equipmentMaster.js: 404）】
+        //   /models/ は server.js（node 配置図/server.js）が jsx/src/models から配る特別な道。ほかのサーバー（配置図フォルダをそのまま配る物など）で
+        //   開くと 404 になり、画面全体が開けなかった。公開版と同じ「models/（ページの隣）」、リポジトリの元の場所（../jsx/src/models/）の順に試す。
+        //   どこにも無ければ、試した場所と開き方を画面に出す
+        let res = await fetch(f);
+        if (!res.ok && f.startsWith('models/')) {
+          const 名 = f.slice('models/'.length), 試した = [f + '（' + res.status + '）'];
+          for (const 先 of ['models/' + 名, '../jsx/src/models/' + 名, '/jsx/src/models/' + 名]) {
+            try { const r2 = await fetch(先); if (r2.ok) { res = r2; break; } 試した.push(先 + '（' + r2.status + '）'); } catch (e2) { 試した.push(先 + '（' + e2.message + '）'); }
+          }
+          if (!res.ok) { const err = new Error('機器モデル ' + 名 + ' が読めません（試した場所: ' + 試した.join('・') + '）'); err.機器モデル = true; throw err; }
+        }
         if (!res.ok) throw new Error(`Failed to load ${f}: ${res.status}`);
         return res.text();
       }));
@@ -265,7 +276,10 @@ async function loadApp() {
       '<div style="padding:40px;font-family:sans-serif;color:#EF4444;">' +
       '<h2>読み込みエラー</h2>' +
       '<p>' + e.message + '</p>' +
-      '<p style="color:#94A3B8;margin-top:12px;">HTTPサーバーで開いているか確認してください。</p>' +
+      (e && e.機器モデル
+        ? '<p style="color:#475569;margin-top:12px;">配置図のサーバーで開いてください: リポジトリのフォルダで <code>node 配置図/server.js</code> を起動し、<code>http://localhost:3456/</code> を開きます。'
+          + '<br>（ほかのサーバーで開くときは、配置図フォルダとその隣の jsx フォルダの両方が見える場所から配ってください）</p>'
+        : '<p style="color:#94A3B8;margin-top:12px;">HTTPサーバーで開いているか確認してください。</p>') +
       '</div>';
   }
 }

@@ -1064,6 +1064,7 @@ function groundPaintGLUploadHide(G, 口, H, 版) {
   gl.bufferData(gl.ARRAY_BUFFER, H.地面 || new Float32Array(0), gl.STATIC_DRAW);
   S.被せ範囲 = H.範囲 || [];
   S.被せ塊範囲 = H.塊範囲 || null;
+  S.被せ段範囲 = H.段範囲 || null;   // 粗い被せ（terrain.js の terrainPaintHideBuild の opt.段の最大）
   S.地面頂点 = H.地面 ? Math.floor(H.地面.length / 3) : 0;
   S.地面塊ら = H.地面塊ら || null;
   S.被せ頂点 = H.被せ ? Math.floor(H.被せ.length / 3) : 0;
@@ -1102,25 +1103,6 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   if (G.uDown) gl.uniform1f(G.uDown, 0);
   gl.enableVertexAttribArray(G.aPos);
   const 入れ物 = (buf) => { gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0); };
-  if (隠す) {
-    // ① 地面の奥行きだけ書く（色・型は書かない）。少し下げる（奥行きの精度の分）
-    gl.colorMask(false, false, false, false);
-    gl.disable(gl.STENCIL_TEST);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LESS);
-    gl.depthMask(true);
-    if (G.uDown) gl.uniform1f(G.uDown, +(opts.隠す.下げ) || 0);
-    入れ物(S.地面buf);
-    if (S.地面塊ら && !(opts && opts.塊なし)) _tglDrawRanges(gl, gl.TRIANGLES, terrainVisibleRanges(mat, S.地面塊ら, w, h, 0, null));
-    else gl.drawArrays(gl.TRIANGLES, 0, S.地面頂点);
-    if (G.uDown) gl.uniform1f(G.uDown, 0);
-    gl.depthMask(false);
-    gl.disable(gl.DEPTH_TEST);
-    gl.depthFunc(gl.LEQUAL);
-  }
-  gl.enable(gl.STENCIL_TEST);
-  入れ物(S.buf);
-  gl.frontFace(gl.CCW);
   // 画面に入る塊（2026-12-12）。塊の箱を行列で写し、画面の外（2画素の余白込み）の塊は描かない。塊で組み立てていなければ全部描く
   let 見え = null, 見えた塊 = 0;
   if (S.塊箱 && S.塊数 > 0 && !(opts && opts.塊なし)) {
@@ -1139,6 +1121,60 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
     }
   }
   G.塊の観測 = 見え ? { 塊: S.塊数, 見えた: 見えた塊 } : null;
+  // 【被せの段・2026-12-12 ユーザー指示「範囲がいくら広くても…遠くは画質を落としたりしていつでも速くなるように」】
+  //   塊ごとに、粗い被せ（s 升を1升）で描いたときの高さの差が画面で opts.被せの段.許px 画素以下になる一番粗い段を選ぶ
+  //   （地面の層の段の選び方と同じ。平行投影なので、高さの差が画面で何画素になるかは行列の z の列だけで決まる）。
+  //   粗い被せは細かい面より最大で 差 だけ低い所があるので、山で隠すための地面をその分だけ余計に下げる（下げても画面で 許px 以下）。
+  //   選んだ結果は 被せの選び[bi] = [[始め, 頂点数] …]（並べて続いた範囲はまとめる）。旗は呼ぶ側（App.jsx の window.__PAINT_COVER_LOD）
+  let 被せの選び = null, 余計に下げる = 0;
+  if (隠す && opts.被せの段 && Array.isArray(S.被せ段範囲) && Array.isArray(S.被せ塊範囲)) {
+    const m = mat, 画素 = Math.hypot(m[8] * w / 2, m[9] * h / 2);   // z が 1 違うと画面で何画素ずれるか
+    const 許 = 画素 > 0 ? (opts.被せの段.許px || 1) / 画素 : 0;
+    被せの選び = [];
+    const 内訳 = {};
+    for (let bi = 0; bi < S.束.length; bi++) {
+      const k = S.束[bi], 段ら = S.被せ段範囲[bi], 細 = S.被せ塊範囲[bi];
+      if (!k.塊 || !Array.isArray(段ら) || !Array.isArray(細) || 細.length !== k.塊.length) { 被せの選び.push(null); continue; }
+      const 範 = [];
+      for (let gi = 0; gi < k.塊.length; gi++) {
+        if (見え && !見え[k.塊[gi].c]) continue;
+        let 選 = 細[gi], sv = 1, 差 = 0;
+        for (let li = 段ら.length - 1; li >= 0; li--) {
+          const r = 段ら[li].範[gi];
+          if (r && r[2] <= 許) { 選 = r; sv = 段ら[li].s; 差 = r[2]; break; }
+        }
+        if (差 > 余計に下げる) 余計に下げる = 差;
+        内訳[sv] = (内訳[sv] || 0) + 1;
+        if (選 && 選[1] > 0) 範.push(選[0], 選[1]);
+      }
+      // 始めの順に並べ、続いている範囲はまとめる
+      const 組 = []; for (let q = 0; q < 範.length; q += 2) 組.push([範[q], 範[q + 1]]);
+      組.sort((x, y) => x[0] - y[0]);
+      const 出 = [];
+      for (const [a, n] of 組) { const L = 出.length; if (L && 出[L - 1][0] + 出[L - 1][1] === a) 出[L - 1][1] += n; else 出.push([a, n]); }
+      被せの選び.push(出);
+    }
+    G.被せの段の観測 = { 内訳, 余計に下げた: +余計に下げる.toFixed(3), 許: +許.toFixed(3) };
+  } else G.被せの段の観測 = null;
+  if (隠す) {
+    // ① 地面の奥行きだけ書く（色・型は書かない）。少し下げる（奥行きの精度の分）
+    gl.colorMask(false, false, false, false);
+    gl.disable(gl.STENCIL_TEST);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(true);
+    if (G.uDown) gl.uniform1f(G.uDown, (+(opts.隠す.下げ) || 0) + 余計に下げる);
+    入れ物(S.地面buf);
+    if (S.地面塊ら && !(opts && opts.塊なし)) _tglDrawRanges(gl, gl.TRIANGLES, terrainVisibleRanges(mat, S.地面塊ら, w, h, 0, null));
+    else gl.drawArrays(gl.TRIANGLES, 0, S.地面頂点);
+    if (G.uDown) gl.uniform1f(G.uDown, 0);
+    gl.depthMask(false);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+  }
+  gl.enable(gl.STENCIL_TEST);
+  入れ物(S.buf);
+  gl.frontFace(gl.CCW);
   // 続いている塊の範囲はまとめて1回で描く
   const 範囲で = (mode, gs, ka, kn) => {
     let a = -1, n = 0;
@@ -1191,7 +1227,9 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.ZERO);
       gl.enable(gl.DEPTH_TEST);
       入れ物(S.被せbuf);
-      if (被塊) { const 選 = k.塊.map((g, i) => 見え[g.c] ? i : -1).filter(i => i >= 0).map(i => ({ a: 被塊[i][0], n: 被塊[i][1] })); 範囲で(gl.TRIANGLES, 選, 'a', 'n'); }
+      const 段で = 被せの選び && 被せの選び[bi];
+      if (段で) { for (const [a, n] of 段で) gl.drawArrays(gl.TRIANGLES, a, n); }
+      else if (被塊) { const 選 = k.塊.map((g, i) => 見え[g.c] ? i : -1).filter(i => i >= 0).map(i => ({ a: 被塊[i][0], n: 被塊[i][1] })); 範囲で(gl.TRIANGLES, 選, 'a', 'n'); }
       else gl.drawArrays(gl.TRIANGLES, 被[0], 被[1]);
       gl.disable(gl.DEPTH_TEST);
       入れ物(S.buf);

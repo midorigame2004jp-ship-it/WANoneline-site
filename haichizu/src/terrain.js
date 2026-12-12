@@ -235,8 +235,15 @@ function terrainDrapeRing(pts, terrain, worldW, worldH, maxDiv, zAt, tol) {
 //   束 … groundPaintGLBuild の束（面0・面N・透かす）。戻りの 範囲 は束と同じ順・同じ数
 //   terrain, TW, TH, div … 塗りを乗せた地面と細かさ（terrainResample と同じ間隔の升目にする）
 //   quads … 地面の面（{x0..x3, y0..y3, z0..z3}）、壁 … 崖の面（下げない）、divC … quads の網目の細かさ
-function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, divC) {
+// opt … { 段の最大: 2 以上なら、塊ごとに粗い被せ（s 升を1升にまとめた物・s=2,4,…,段の最大）も作る }（2026-12-12）
+//   引いて見ると 5m の升目は画面で1画素前後になり、被せの三角形（5km 四方で約145万）が1コマの描く量の6割を占めていた（実測）。
+//   粗い被せは、地面の層（_tglDrawFineTexChunks）と同じく「細かい升目の頂点での高さの差の最大」を塊ごとに控え、
+//   描くとき画面でその差が許す画素以下になる一番粗い段を選ぶ（terrainGL.js の groundPaintGLDraw）。差は塗りのある升目の角だけで測る
+//   （塗りの外は型で塗られない）。粗い段は 範囲 の外（束ごとの領域の後ろ）に置くので、段を使わない描き方は今までと同じ。
+//   戻りに 段範囲: [束ごとに [{ s, 範: [[始め, 頂点数, 差] …塊ごと] }] | null] を足す
+function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, divC, opt) {
   const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const 段の最大 = (opt && opt.段の最大 >= 2) ? opt.段の最大 : 0;
   const 空 = { 被せ: new Float32Array(0), 範囲: (束 || []).map(() => [0, 0]), 地面: new Float32Array(0), 升目: 0, 下げた点: 0, zmin: 0, zmax: 0, ms: 0 };
   if (!terrain || !terrain.cols || !terrain.rows || !Array.isArray(quads)) return 空;
   const STEP = terrainStep(terrain, div);
@@ -254,27 +261,40 @@ function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, di
     return z;
   };
   const 升の最低 = new Map();   // 升目 → 被せの頂点のいちばん低い高さ（地面を下げるのに使う）
-  const 被せ = [];
+  // 被せは数値の列（Float32Array）に直接書く（JS の配列に積むと 5km 四方で数千万個の数＝数百MBを一時に使っていた・2026-12-12）
+  let 被a = new Float32Array(1 << 20), 被n = 0;
+  const 被置 = (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17) => {
+    if (被n + 18 > 被a.length) { const b = new Float32Array(被a.length * 2); b.set(被a.subarray(0, 被n)); 被a = b; }
+    const A = 被a; let i = 被n;
+    A[i] = a0; A[i + 1] = a1; A[i + 2] = a2; A[i + 3] = a3; A[i + 4] = a4; A[i + 5] = a5; A[i + 6] = a6; A[i + 7] = a7; A[i + 8] = a8;
+    A[i + 9] = a9; A[i + 10] = a10; A[i + 11] = a11; A[i + 12] = a12; A[i + 13] = a13; A[i + 14] = a14; A[i + 15] = a15; A[i + 16] = a16; A[i + 17] = a17;
+    被n = i + 18;
+  };
   const 範囲 = [];
   let 升目 = 0;
   // 束が塊ごとに並んでいれば（terrainGL.js の groundPaintGLBuild に塊を渡したとき）、被せも塊ごとに続けて並べ、塊ごとの範囲を持つ。
   //   同じ升目を2回作らない控えは塊ごとに空にする（画面に入る塊だけ描いても、その塊の面の下の升目は全部そろう）
   const 塊範囲 = [];
-  let 塊あり = false;
+  const 段範囲 = [];
+  const zfの列 = [];   // 高さの引き方の番号 → 引き方（粗い被せの角の高さに使う）
+  let 塊あり = false, 粗い升目 = 0, 粗ms = 0;
   for (const k of (束 || [])) {
-    const 始め = 被せ.length / 3;
-    if (k.透かす) { 範囲.push([始め, 0]); 塊範囲.push(null); continue; }
+    const 始め = 被n / 3;
+    if (k.透かす) { 範囲.push([始め, 0]); 塊範囲.push(null); 段範囲.push(null); continue; }
     const 組ら = (Array.isArray(k.塊) && k.塊.every(g => Array.isArray(g.面))) ? k.塊.map(g => g.面) : null;
     if (組ら) 塊あり = true;
     const 面の列 = 組ら || [Array.from({ length: Math.max(0, k.面N - k.面0) }, (_, q) => k.面0 + q)];
     const この塊範囲 = 組ら ? [] : null;
+    const 塊の升目ら = (組ら && 段の最大) ? [] : null;   // 塊ごとの細かい升目（高さの引き方の番号・升目の番号の組）。粗い被せを作るのに使う
     for (const 面々 of 面の列) {
-    const 塊始め = 被せ.length / 3;
+    const 塊始め = 被n / 3;
     const 済 = new Set();   // 塊（無ければ束）の中で同じ升目・同じ高さの引き方を2回作らない
+    const 升目ら = 塊の升目ら ? [] : null;
     for (const fi of 面々) {
       const f = 面ら[fi];
       if (!f || f.透かす || typeof f.zf !== 'function' || !Array.isArray(f.輪ら) || !f.輪ら[0] || f.輪ら[0].length < 3) continue;
       const zi = 番of(f.zf);
+      zfの列[zi] = f.zf;
       const R = f.輪ら[0], n = R.length;
       const 印 = new Set();
       const 付 = (ix, iy) => { if (ix >= 0 && iy >= 0 && ix < NXc && iy < NYc) 印.add(iy * NXc + ix); };
@@ -316,16 +336,84 @@ function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, di
         const x0 = Math.min(TW, ix * cw), x1 = Math.min(TW, (ix + 1) * cw), y0 = Math.min(TH, iy * ch), y1 = Math.min(TH, (iy + 1) * ch);
         if (!(x1 > x0) || !(y1 > y0)) continue;
         const z00 = 点z(zi, f.zf, ix, iy), z10 = 点z(zi, f.zf, ix + 1, iy), z11 = 点z(zi, f.zf, ix + 1, iy + 1), z01 = 点z(zi, f.zf, ix, iy + 1);
-        被せ.push(x0, y0, z00, x1, y0, z10, x1, y1, z11, x0, y0, z00, x1, y1, z11, x0, y1, z01);
+        被置(x0, y0, z00, x1, y0, z10, x1, y1, z11, x0, y0, z00, x1, y1, z11, x0, y1, z01);
         const 低 = Math.min(z00, z10, z11, z01), 前 = 升の最低.get(key);
         if (前 === undefined || 低 < 前) 升の最低.set(key, 低);
         升目++;
+        if (升目ら) 升目ら.push(zi, ix, iy, z00, z10, z11, z01, 0);
       }
     }
-    if (この塊範囲) この塊範囲.push([塊始め, 被せ.length / 3 - 塊始め]);
+    if (この塊範囲) この塊範囲.push([塊始め, 被n / 3 - 塊始め]);
+    if (塊の升目ら) 塊の升目ら.push(升目ら);
     }
-    範囲.push([始め, 被せ.length / 3 - 始め]);
+    範囲.push([始め, 被n / 3 - 始め]);
     塊範囲.push(この塊範囲);
+    // 粗い被せ（s=2,4,… 段の最大）。束の細かい被せ（範囲）の後ろに、段ごとに塊の順で並べる（同じ段の続いた塊は1回で描ける）
+    //   1つ前の段の升目（細かい升目から始める）を4つずつまとめる。差の上限＝前の段の差＋前の段の角での新しい段との差
+    //   （どちらも升目の中で直線なので、差の最大は前の段の角に出る。細かい升目まで戻って測らないので速い・上限は大きめに出る＝安全側）
+    let この段ら = null;
+    if (塊の升目ら) {
+      const _t粗 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      この段ら = [];
+      let 前の数 = Infinity;
+      let 今ら = 塊の升目ら;   // 塊ごとに [zi, ix, iy, z00, z10, z11, z01, 差, …]（ix・iy はその段の升目の番号）
+      for (let sv = 2; sv <= 段の最大; sv *= 2) {
+        const 範s = [], 次ら = [];
+        let この数 = 0;
+        const 前s = sv / 2;
+        for (const 升目ら of 今ら) {
+          const a = 被n / 3;
+          const C = new Map(), 出 = [];
+          for (let q = 0; q < 升目ら.length; q += 8) {
+            const zi = 升目ら[q], px = 升目ら[q + 1], py = 升目ら[q + 2], 前差 = 升目ら[q + 7];
+            const cx = px >> 1, cy = py >> 1;
+            const ck = (zi * 65536 + cy) * 65536 + cx;
+            let o = C.get(ck);
+            if (o === undefined) {
+              const zf = zfの列[zi], ix0 = cx * sv, iy0 = cy * sv, ix1 = ix0 + sv, iy1 = iy0 + sv;
+              o = 出.length;
+              出.push(zi, cx, cy, 点z(zi, zf, ix0, iy0), 点z(zi, zf, ix1, iy0), 点z(zi, zf, ix1, iy1), 点z(zi, zf, ix0, iy1), 0,
+                Math.min(TW, ix0 * cw), Math.min(TW, ix1 * cw), Math.min(TH, iy0 * ch), Math.min(TH, iy1 * ch));
+              C.set(ck, o);
+            }
+            const X0 = 出[o + 8], X1 = 出[o + 9], Y0 = 出[o + 10], Y1 = 出[o + 11];
+            if (!(X1 > X0) || !(Y1 > Y0)) continue;
+            const z00 = 出[o + 3], z10 = 出[o + 4], z11 = 出[o + 5], z01 = 出[o + 6];
+            let 差 = 出[o + 7];
+            for (let t = 0; t < 4; t++) {
+              const jx = (px + (t === 1 || t === 2 ? 1 : 0)) * 前s, jy = (py + (t >= 2 ? 1 : 0)) * 前s;
+              const x = Math.min(TW, jx * cw), y = Math.min(TH, jy * ch);
+              const u = (x - X0) / (X1 - X0), v = (y - Y0) / (Y1 - Y0);
+              const zc = u >= v ? z00 + u * (z10 - z00) + v * (z11 - z10) : z00 + v * (z01 - z00) + u * (z11 - z01);
+              const e = Math.abs(升目ら[q + 3 + t] - zc) + 前差;
+              if (e > 差) 差 = e;
+            }
+            出[o + 7] = 差;
+          }
+          let 差 = 0;
+          const 次 = [];
+          for (let o = 0; o < 出.length; o += 12) {
+            const X0 = 出[o + 8], X1 = 出[o + 9], Y0 = 出[o + 10], Y1 = 出[o + 11];
+            if (!(X1 > X0) || !(Y1 > Y0)) continue;
+            const z00 = 出[o + 3], z10 = 出[o + 4], z11 = 出[o + 5], z01 = 出[o + 6];
+            被置(X0, Y0, z00, X1, Y0, z10, X1, Y1, z11, X0, Y0, z00, X1, Y1, z11, X0, Y1, z01);
+            if (出[o + 7] > 差) 差 = 出[o + 7];
+            次.push(出[o], 出[o + 1], 出[o + 2], z00, z10, z11, z01, 出[o + 7]);
+            この数++;
+          }
+          範s.push([a, 被n / 3 - a, 差]);
+          次ら.push(次);
+        }
+        この段ら.push({ s: sv, 範: 範s });
+        粗い升目 += この数;
+        今ら = 次ら;
+        // まとめても升目が減らなくなったら（塊が1升に収まった）それ以上粗くしない
+        if (この数 >= 前の数 * 0.9) break;
+        前の数 = この数;
+      }
+      粗ms += (typeof performance !== 'undefined' ? performance.now() : Date.now()) - _t粗;
+    }
+    段範囲.push(この段ら);
   }
   // 地面（奥行きだけに使う三角形）。塗りのある升目にかかる地面の面の頂点を、その升目の被せのいちばん低い高さまで下げる
   const STEPc = terrainStep(terrain, divC || div);
@@ -358,8 +446,8 @@ function terrainPaintHideBuild(面ら, 束, terrain, TW, TH, div, quads, 壁, di
       if (z < zmin) zmin = z; if (z > zmax) zmax = z;
     }
   }
-  for (let i = 2; i < 被せ.length; i += 3) { const z = 被せ[i]; if (z < zmin) zmin = z; if (z > zmax) zmax = z; }
-  return { 被せ: new Float32Array(被せ), 範囲, 塊範囲: 塊あり ? 塊範囲 : null, 地面, 升目, 下げた点: Math.round(下げた点 / 1), zmin: Number.isFinite(zmin) ? zmin : 0, zmax: Number.isFinite(zmax) ? zmax : 0,
+  for (let i = 2; i < 被n; i += 3) { const z = 被a[i]; if (z < zmin) zmin = z; if (z > zmax) zmax = z; }
+  return { 被せ: 被a.subarray(0, 被n), 範囲, 塊範囲: 塊あり ? 塊範囲 : null, 段範囲: (塊あり && 段の最大) ? 段範囲 : null, 粗い升目, 粗ms: Math.round(粗ms), 地面, 升目, 下げた点: Math.round(下げた点 / 1), zmin: Number.isFinite(zmin) ? zmin : 0, zmax: Number.isFinite(zmax) ? zmax : 0,
     ms: +(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)).toFixed(0) };
 }
 // ══ 道路の高さ（縦断）を道路として決める・2026-12-04 ユーザー指摘「こんなに道路が急こう配なわけないがどうにかならないの」══

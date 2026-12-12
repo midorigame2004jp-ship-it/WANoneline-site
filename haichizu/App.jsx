@@ -8098,12 +8098,15 @@ window.App = function App() {
   const _bldNameLevelsRef = useRef({ 指紋: null, m: null });
   const _bldNameLevels = () => {
     const L = _cabBldNameGeo(), c = _bldNameLevelsRef.current;
+    // 同じ付け根の列（_cabBldNameGeo は建物が変わらなければ同じ列を返す）なら指紋を取り直さない（全部の建物の id を毎回1文字ずつ読んでいた・
+    //   10km 四方で1コマ約5ms・2026-12-12）。旗 window.__SKETCH_LIST_MEMO === false で従来
+    if (c.m && c.L === L && !(typeof window !== 'undefined' && window.__SKETCH_LIST_MEMO === false)) return c.m;
     let h = L.length;
     for (const g of L) { h = (h * 31 + Math.round(g.cx) * 7 + Math.round(g.cy) * 13) | 0; const id = String(g.bid); for (let i = 0; i < id.length; i++) h = (h * 33 + id.charCodeAt(i)) | 0; }
-    if (c.m && c.指紋 === h) return c.m;
+    if (c.m && c.指紋 === h) { c.L = L; return c.m; }
     const mpp = _mppNow();
     const m = (typeof pdcBldNameLevels === 'function') ? pdcBldNameLevels(L.map(g => ({ id: g.bid, xm: g.cx * mpp, ym: g.cy * mpp }))) : new Map();
-    _bldNameLevelsRef.current = { 指紋: h, m };
+    _bldNameLevelsRef.current = { 指紋: h, m, L };
     return m;
   };
   if (typeof window !== 'undefined') window.__bldNameLevelsForCheck = () => _bldNameLevels();   // 検査用（製品は読まない）
@@ -8121,6 +8124,26 @@ window.App = function App() {
       (typeof PDC_NAME_FADE_MS === 'number' ? PDC_NAME_FADE_MS : 220) + 30); };
   // 建物 id → 名前の付け根（消えていく名前の位置を引き直すのに使う。付け根の表が変わったときだけ作る）
   const _bldNameGeoByIdRef = useRef({ src: null, m: null });
+  // 名前の付け根を約250m 四方の升に分けた物（3次元図で画面に入る升だけ見る・2026-12-12）。付け根の列と高さの倍率が同じなら使い回す
+  //   升: [{ x0,x1,y0,y1（グリッド）, z0,z1（proj に渡す高さ）, 番: [付け根の列の番号…（昇順）] }]
+  const _名前の升Ref = useRef({ L: null, zk: null, 升: null });
+  const _名前の升を得る = (L, zk) => {
+    const c = _名前の升Ref.current;
+    if (c.L === L && c.zk === zk && c.升) return c.升;
+    const S = Math.max(1, Math.round(250 / (_mppNow() || 0.1)));
+    const m = new Map();
+    for (let i = 0; i < L.length; i++) {
+      const g = L[i], z = (g.zTop || 0) * zk;
+      const k = (Math.floor(g.cx / S) + 32768) * 65536 + (Math.floor(g.cy / S) + 32768);
+      let b = m.get(k);
+      if (!b) m.set(k, b = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity, 番: [] });
+      if (g.cx < b.x0) b.x0 = g.cx; if (g.cx > b.x1) b.x1 = g.cx; if (g.cy < b.y0) b.y0 = g.cy; if (g.cy > b.y1) b.y1 = g.cy;
+      if (z < b.z0) b.z0 = z; if (z > b.z1) b.z1 = z;
+      b.番.push(i);
+    }
+    _名前の升Ref.current = { L, zk, 升: [...m.values()] };
+    return _名前の升Ref.current.升;
+  };
   const _bldNameGeoById = (id) => { const L = _cabBldNameGeo(), c = _bldNameGeoByIdRef.current;
     if (c.src !== L) { c.src = L; c.m = new Map(L.map(g => [g.bid, g])); } return c.m.get(id) || null; };
   const _renderCabFloorIconLabels = () => {
@@ -14241,12 +14264,17 @@ window.App = function App() {
               && terrainMesh && Array.isArray(terrainMesh.quads) && typeof terrainPaintHideBuild === 'function' && typeof groundPaintGLUploadHide === 'function') {
               const _壁h = (terrainWalls && _skirtGLOn() && !_旗('__CAB_HILL_WALLS')) ? terrainWalls.壁 : null;
               const _地塊h = _terrainChunkGrid();
-              const _鍵h = [_版, 乗.作った, terrainMesh.quads.length, terrainMesh.z範囲 ? terrainMesh.z範囲.join(',') : '', _壁h ? terrainWalls.版 : '-', _div, _terrainDiv(), _gridKey(_地塊h)].join('|');
+              // 【被せの段・2026-12-12 ユーザー指示「範囲がいくら広くても読み込む範囲を限定したり遠くは画質を落としたりしていつでも速くなるように」】
+              //   実測（5km 四方・全体を見て回す）: 1コマに描く量 約720万頂点のうち 434万が被せ（面の下の 5m の升目）。引いて見ると 5m は画面で1画素前後。
+              //   被せを塊ごとに粗い升目（2・4・8… 升を1升）でも作っておき、描くとき高さの差が画面で1画素以下（地面の層と同じ許し
+              //   window.__TERRAIN_LOD_ERR_PX）になる一番粗い段を選ぶ（terrainGL.js の groundPaintGLDraw）。旗 window.__PAINT_COVER_LOD === false で従来
+              const _被せの段 = !(typeof window !== 'undefined' && window.__PAINT_COVER_LOD === false) && !!_地塊h;
+              const _鍵h = [_版, 乗.作った, terrainMesh.quads.length, terrainMesh.z範囲 ? terrainMesh.z範囲.join(',') : '', _壁h ? terrainWalls.版 : '-', _div, _terrainDiv(), _gridKey(_地塊h), _被せの段 ? '段' : ''].join('|');
               let Hc = groundPaintHideRef.current[口];
               // 送った後は手元の三角形を捨てている（記憶の量・下）。塗りの描き方が作り直されて送り直しが要るときは作り直す
               if (Hc && !Hc.H.地面 && (Hc.上げた !== PG || !PG.口[口] || PG.口[口].隠す版 !== _鍵h)) Hc = null;
               if (!Hc || Hc.鍵 !== _鍵h || Hc.t !== terrainDraw || Hc.m !== terrainMesh) {
-                const _H = terrainPaintHideBuild(乗.面ら, S.束, terrainDraw, TW, TH, _div, terrainMesh.quads, _壁h, _terrainDiv());
+                const _H = terrainPaintHideBuild(乗.面ら, S.束, terrainDraw, TW, TH, _div, terrainMesh.quads, _壁h, _terrainDiv(), { 段の最大: _被せの段 ? 32 : 0 });
                 // 奥行きだけに使う地面も塊ごとに並べ、画面に入る塊だけ描く（terrainGL.js の terrainTriChunkOrder）
                 if (_地塊h && _H.地面 && _H.地面.length) { const O = terrainTriChunkOrder(_H.地面, _地塊h, null); _H.地面 = terrainGatherTris(_H.地面, O.order, 3); _H.地面塊ら = O.塊ら; }
                 Hc = { 鍵: _鍵h, t: terrainDraw, m: terrainMesh, H: _H };
@@ -14255,8 +14283,9 @@ window.App = function App() {
               }
               if (groundPaintGLUploadHide(PG, 口, Hc.H, _鍵h)) {
                 _隠す = { 下げ: 0.3 * (terrainExag || 1) * (_terrainMToPx() || 1), H: Hc.H };
+                if (_被せの段) _隠す.段 = { 許px: (typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_LOD_ERR_PX) && window.__TERRAIN_LOD_ERR_PX > 0) ? window.__TERRAIN_LOD_ERR_PX : 1 };
                 if (Hc.H.地面) Hc.数 = { 被せ: Hc.H.被せ.length / 9, 地面: Hc.H.地面.length / 9 };
-                _隠す観測 = { 升目: Hc.H.升目, 被せの三角形: Hc.数 ? Hc.数.被せ : 0, 地面の三角形: Hc.数 ? Hc.数.地面 : 0, 下げた点: Hc.H.下げた点, 作った時間ms: Hc.H.ms };
+                _隠す観測 = { 升目: Hc.H.升目, 粗い升目: Hc.H.粗い升目 || 0, 粗ms: Hc.H.粗ms || 0, 被せの三角形: Hc.数 ? Hc.数.被せ : 0, 地面の三角形: Hc.数 ? Hc.数.地面 : 0, 下げた点: Hc.H.下げた点, 作った時間ms: Hc.H.ms };
                 // 【記憶の量・2026-12-12 ユーザー指示「制限をかけるかなにか改善するようにしろ」】GPU に送ったら手元の三角形（地面と同じ大きさ）は捨てる。
                 //   旗 window.__FREE_AFTER_UPLOAD === false で従来（持ったまま）
                 if (!(typeof window !== 'undefined' && window.__FREE_AFTER_UPLOAD === false)) { Hc.H.被せ = null; Hc.H.地面 = null; Hc.上げた = PG; }
@@ -14280,7 +14309,7 @@ window.App = function App() {
             groundPaintGLDraw(PG, 口, _Mp, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
               { 縁: !_旗('__GROUND_AREA_SEAM_STROKE'),   // 継ぎ目隠しの縁取りは canvas 2D と同じ旗
                 切りなし: typeof window !== 'undefined' && window.__GROUND_PAINT_GL_NO_CLIP === true,   // 検査の陽性対照だけが立てる
-                隠す: _隠す });
+                隠す: _隠す, 被せの段: _隠す && _隠す.段 ? _隠す.段 : null });
             // 観測（製品は読まない）: 塗りの面の輪の点（間引いて n 個まで）。検査が「山に隠れる点」を調べるのに使う
             if (typeof window !== 'undefined') window.__groundPaintPtsForCheck = (n) => { const out = []; const F = 乗.面ら; let 全 = 0;
               for (const f of F) 全 += f.輪ら[0] ? f.輪ら[0].length : 0;
@@ -14288,7 +14317,7 @@ window.App = function App() {
               let k = 0; F.forEach((f, fi) => { const R = f.輪ら[0]; if (!R) return; for (const q of R) { if ((k++ % 飛) === 0) out.push({ x: q.x, y: q.y, z: q.z, 面: fi, 色: f.色, 透かす: !!f.透かす, 元: f.元 }); } });
               return out; };
             if (typeof window !== 'undefined') window.__groundPaintGLForCheck = () => { const T2 = PG.口[口]; return T2 ? { 口, 切り: !!T2.切り, 束: T2.束.length,
-              透かす束: T2.束.filter(k => k.透かす).length, 山で隠した: !!PG.隠した, 隠す: _隠す観測, 塊: PG.塊の観測 || null } : null; };
+              透かす束: T2.束.filter(k => k.透かす).length, 山で隠した: !!PG.隠した, 隠す: _隠す観測, 塊: PG.塊の観測 || null, 被せの段: PG.被せの段の観測 || null } : null; };
             _塗りGL描いた = true;
             for (const f of 乗.面ら) 穴数 += f.穴;
             塗数 = 乗.面ら.length;
@@ -14954,6 +14983,7 @@ window.App = function App() {
     ? (buildings || []).filter(b => b && b.id !== selectedBld && _絵にする建物(b)) : []), [buildings, selectedBld]);
   const _bldCanvasIds = useMemo(() => new Set(_bldCanvasItems.map(b => b.id)), [_bldCanvasItems]);
   const _bldCanvasIdsAll = useMemo(() => new Set((buildings || []).filter(b => _絵にする建物(b)).map(b => b.id)), [buildings]);   // 取り込んだ建物ぜんぶ（選んだ建物も）
+  const _cabSvgBldGroupsRef = useRef(null);   // 3次元図で立体の無い棟を SVG で描くときの組分けの控え（入力が同じなら使い回す・2026-12-12）
   // 【部品にする建物の組は1回だけ作る・2026-12-07 ユーザー指示「建物の数増えても重くならないようにしろ」】
   //   断面図・側面図は描き直しのたびに全部の建物（取り込んだ1万件）を組に分け直し、絵に描く建物まで1件ずつ見ていた
   //   （実測: 1万棟で描き直し1回あたり 各約5.6ms）。部品にするのは絵に描かない建物とマウスの下の1件だけなので、
@@ -20070,10 +20100,55 @@ window.App = function App() {
   //   旗 window.__CAB_PICK_SLICED = false で従来（止まったら一度に作る）
   const _cabPickSlicedOn = () => !(typeof window !== 'undefined' && window.__CAB_PICK_SLICED === false);
   const cabPickJobRef = useRef(null);
+  // 【画面に入る立体だけで面の列を作る・2026-12-12 ユーザー指示「範囲がいくら広くても読み込む範囲を限定したり…いつでも速くなるように」】
+  //   面の列（マウスの下の面・名前の隠れ）は、カメラが止まるたびに全部の立体の面を写していた（10km 四方・約9.7万件で、寄って少しずつ
+  //   ずらすと主スレッドの約4割）。マウスは窓の中にしか無く、名前も画面に入る建物だけなので、画面の外の立体は要らない。
+  //   建物の立体を約250m 四方の升に分け（立体の列が変わったときだけ）、升の箱を写して画面の外の升は入れない。立体の並びは元のまま。
+  //   旗 window.__CAB_PICK_CULL === false で従来（全部の立体）
+  const _当たりの升Ref = useRef({ L: null, 升: null });
+  const _当たりの升 = (L) => {
+    const c = _当たりの升Ref.current;
+    if (c.L === L && c.升) return c.升;
+    const S = Math.max(1, Math.round(250 / (_mpp || 0.1)));
+    const m = new Map();
+    for (let i = 0; i < L.length; i++) {
+      const sd = L[i]; if (!sd || !sd.faces) continue;
+      let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+      for (const f of sd.faces) for (const v of (f.vertices || [])) { const z = v.z || 0;
+        if (v.x < x0) x0 = v.x; if (v.x > x1) x1 = v.x; if (v.y < y0) y0 = v.y; if (v.y > y1) y1 = v.y; if (z < z0) z0 = z; if (z > z1) z1 = z; }
+      if (!Number.isFinite(x0)) continue;
+      const k = (Math.floor((x0 + x1) / 2 / S) + 32768) * 65536 + (Math.floor((y0 + y1) / 2 / S) + 32768);
+      let b = m.get(k);
+      if (!b) m.set(k, b = { x0: Infinity, x1: -Infinity, y0: Infinity, y1: -Infinity, z0: Infinity, z1: -Infinity, 番: [] });
+      if (x0 < b.x0) b.x0 = x0; if (x1 > b.x1) b.x1 = x1; if (y0 < b.y0) b.y0 = y0; if (y1 > b.y1) b.y1 = y1; if (z0 < b.z0) b.z0 = z0; if (z1 > b.z1) b.z1 = z1;
+      b.番.push(i);
+    }
+    _当たりの升Ref.current = { L, 升: [...m.values()] };
+    return _当たりの升Ref.current.升;
+  };
+  const _画面に入る建物の立体 = (L) => {
+    if (!L || L.length < 64 || (typeof window !== 'undefined' && window.__CAB_PICK_CULL === false)) return L || [];
+    const C = _cabFaceProjCtx();
+    const _box = _cabBoxSize(), _csc = cabSvgScale || 1;
+    const vw = (_box.w > 0) ? _box.w / _csc : CAB_W, vh = (_box.h > 0) ? _box.h / _csc : CAB_H;
+    const vx0 = (CAB_W - vw) / 2 - 20, vx1 = (CAB_W + vw) / 2 + 20, vy0 = (CAB_H - vh) / 2 - 20, vy1 = (CAB_H + vh) / 2 + 20;
+    const 番 = [];
+    for (const B of _当たりの升(L)) {
+      let 左 = 0, 右 = 0, 上 = 0, 下 = 0;
+      for (let t = 0; t < 8; t++) { const r = C.proj((t & 1) ? B.x1 : B.x0, (t & 2) ? B.y1 : B.y0, ((t & 4) ? B.z1 : B.z0) * C._zk);
+        if (r.x < vx0) 左++; else if (r.x > vx1) 右++; if (r.y < vy0) 上++; else if (r.y > vy1) 下++; }
+      if (左 === 8 || 右 === 8 || 上 === 8 || 下 === 8) continue;
+      for (const i of B.番) 番.push(i);
+    }
+    if (番.length === L.length) return L;
+    番.sort((a, b) => a - b);
+    if (typeof window !== 'undefined') window.__cabPickCullInfo = { 立体: L.length, 入れた: 番.length };   // 観測（製品は読まない）
+    return 番.map(i => L[i]);
+  };
   const _cabPickJobNew = () => {
     const [camKey, 印] = _cabPickKey();
     const 立体ら = [solidsShown, csgSolidsShown, sketchSolids, previewSolids];
-    const 全 = [...(solidsShown || []), ...((csgSolidsShown && csgSolidsShown.length) ? csgSolidsShown : []), ...(sketchSolids || []), ...(previewSolids || [])];
+    const 全 = [..._画面に入る建物の立体(solidsShown), ...((csgSolidsShown && csgSolidsShown.length) ? csgSolidsShown : []), ...(sketchSolids || []), ...(previewSolids || [])];
     return { camKey, lookSig: 印, 立体ら, 全, C: _cabFaceProjCtx(), 相: 0, si: 0, allFaces: [], 塊: 8192, 幅: 0, k: 0, 併: null,
       当: [], byKey: new Map(), fi: 0, 働いたms: 0, 回: 0, 最長ms: 0 };
   };
@@ -22571,10 +22646,25 @@ window.App = function App() {
   // 新しいツールバーに渡す状態と関数（台帳 FUSION_COMMANDS が読む c）。新しい作図の仕組みは作らない
   // ════ ブラウザに渡す一覧（src/fusionBrowser.jsx の c）・段U-4・2026-12-03 ════
   //   スケッチは、建屋に記録された描いた輪郭の原本（_sketchSrc）。目を開けると3次元図に輪郭を出す
-  const スケッチの一覧 = () => {
-    const out = [];
+  // 【スケッチを持つ棟の控え・2026-12-12 ユーザー指示「範囲がいくら広くても…いつでも速くなるように」】
+  //   スケッチの一覧は描き直すたびに（回している間は毎コマ）呼ばれ、全部の建物の全部の棟を見ていた（10km 四方・約9.7万件で1コマ約10ms）。
+  //   スケッチを持つ棟（描いた輪郭の原本 _sketchSrc がある棟）は建物の列が変わったときだけ探し直す。行の中身（目・名前など）は今までどおり毎回作る。
+  //   旗 window.__SKETCH_LIST_MEMO === false で従来（毎回全部の建物を見る）
+  const _スケッチの棟Ref = useRef({ src: null, 列: [] });
+  const _スケッチの棟 = () => {
+    const c = _スケッチの棟Ref.current;
+    if (c.src === buildings && !(typeof window !== 'undefined' && window.__SKETCH_LIST_MEMO === false)) return c.列;
+    const 列 = [];
     (buildings || []).forEach(b => (b.blocks || []).forEach((blk, i) => {
       if (!blk || !blk._sketchSrc || !Array.isArray(blk._sketchSrc.pts) || blk._sketchSrc.pts.length < 2) return;
+      列.push([b, blk, i]);
+    }));
+    _スケッチの棟Ref.current = { src: buildings, 列 };
+    return 列;
+  };
+  const スケッチの一覧 = () => {
+    const out = [];
+    _スケッチの棟().forEach(([b, blk, i]) => {
       const 鍵 = 'sketch:' + b.id + '_' + i;
       out.push({ 鍵, 名: (b.label || b.id) + ' のスケッチ' + ((b.blocks || []).length > 1 ? (i + 1) : ''),
         見える: 見せるか(鍵), 目: () => 見せる切替(鍵), 押す: null,
@@ -22583,7 +22673,7 @@ window.App = function App() {
         編集ボタン: !_Fusionの入口か(),
         説明: 'この形を作ったときに描いた輪郭。目を開けると3次元図に出ます'
           + (_Fusionの入口か() ? '。直すには右クリック →〔スケッチを編集〕（ダブルクリックでも）' : ''), 建屋: b, 棟: blk });
-    }));
+    });
     return out;
   };
   // 【いま描いているスケッチもブラウザに出す・2026-12-12 ユーザー報告「一度書いてしまいスケッチを終了した後、トリムをしようとしたが
@@ -22785,6 +22875,14 @@ window.App = function App() {
   //   左上に出る札（選んだ棟の大きさ・面に描く）はブラウザの右へずらす（重ならないように）
   const _左上の札の左 = () => !ブラウザを出すか() ? 8 : (ブラウザ開 ? 226 : 96);
   const 作業平面を消す = (id) => setPlanes(prev => prev.filter(q => q.id !== id));
+  const _取り込みでない建物Ref = useRef({ src: null, 取: null, 列: [] });
+  const _取り込みでない建物 = () => {
+    const c = _取り込みでない建物Ref.current;
+    if (c.src === buildings && c.取 === _bldCanvasIdsAll && !(typeof window !== 'undefined' && window.__SKETCH_LIST_MEMO === false)) return c.列;
+    const 列 = (buildings || []).filter(b => !_bldCanvasIdsAll.has(b.id));
+    _取り込みでない建物Ref.current = { src: buildings, 取: _bldCanvasIdsAll, 列 };
+    return 列;
+  };
   const ブラウザの入力 = () => {
     const 目 = (鍵) => () => 見せる切替(鍵);
     // 【平面を選ぶ最中はブラウザの行を押しても選べる・段U-5・2026-12-07】Fusion 360 と同じく、〔スケッチを作成〕の面選び・
@@ -22805,7 +22903,8 @@ window.App = function App() {
       押す: () => _selectBldPart({ kind: 'body', id: b.id }),
       選: !!(selBldPart && selBldPart.kind === 'body' && selBldPart.id === b.id) }));
     // 取り込んだ建物（国土地理院など・数千件になる）は1行にまとめる（1件ずつ並べると行が数千になり、作り直すたびに重い）
-    const 建屋 = (buildings || []).filter(b => !_bldCanvasIdsAll.has(b.id)).map(b => ({ 鍵: 'bld:' + b.id, 名: b.label || b.id,
+    //   取り込んでいない建物の顔ぶれは建物の列が変わったときだけ探し直す（全部の建物を毎コマ見ていた・2026-12-12・旗は _スケッチの棟 と同じ）
+    const 建屋 = _取り込みでない建物().map(b => ({ 鍵: 'bld:' + b.id, 名: b.label || b.id,
       見える: 見せるか('bld:' + b.id), 目: 目('bld:' + b.id),
       押す: () => _selectBuilding(b.id, 'cab'), 選: selectedBld === b.id }));
     if (_bldCanvasIdsAll.size) 建屋.push({ 鍵: 'imported:bld', 名: '取り込んだ建物（' + _bldCanvasIdsAll.size.toLocaleString() + '件）',
@@ -27257,17 +27356,28 @@ window.App = function App() {
             {/* buildings - ポリゴン押し出し: solidモデル未保有建物のみ（solidあり建物は下の solid描画で表示） */}
             {(() => {
               // solidモデルが存在する建物IDセット（それらはflatBlocks描画をスキップ）
-              const _solidBldIds = new Set(solids.map(s => s.buildingId));
-              const cabBldGroups = {};
               // 【取り込んだ直後の1コマで約2万個の部品を作らない・2026-11-30（抜本対策1）】
               //   立体（solids）は建物が変わった後の effect で作るので、取り込んだ直後の1回だけ、取り込んだ建物が全部「立体の無い建物」になり、
               //   この古い描き方で面を SVG の部品にしていた（建物約2,500件で約2万個・それだけで約2秒止まる。次のコマで全部消す）。
               //   止まっている間も絵が描く図（_cabAlwaysGPU）では、取り込んだ建物はここで描かない（次のコマで立体ができて絵に出る）
               const _取込は描かない = _cabAlwaysGPU();
-              flatBlocks.filter(b => !_solidBldIds.has(b.buildingId) && !(_取込は描かない && _bldCanvasIdsAll.has(b.buildingId)) && 建屋を見せるか(b.buildingId)).forEach((b, i) => {
-                if (!cabBldGroups[b.buildingId]) cabBldGroups[b.buildingId] = [];
-                cabBldGroups[b.buildingId].push(b);
-              });
+              // 【組分けは入力が変わったときだけ・2026-12-12 ユーザー指示「範囲がいくら広くても…いつでも速くなるように」】
+              //   立体のある建物の集合づくりと全部の棟の選り分けを、描き直すたびに（回している間は毎コマ）やっていた
+              //   （5km 四方・建物 約3.5万件で1コマ約3ms、10km 四方で約14ms）。描く棟はふつう0件。立体・棟・取り込みの集合・目・描き方が
+              //   変わったときだけ選り分け直す。旗 window.__CAB_SVG_BLD_GROUPS_MEMO === false で従来（毎回）
+              const _鍵組 = [solids, flatBlocks, _bldCanvasIdsAll, 隠す, _取込は描かない];
+              const _控組 = _cabSvgBldGroupsRef.current;
+              let cabBldGroups;
+              if (_控組 && _控組.鍵.every((v, k) => v === _鍵組[k]) && !(typeof window !== 'undefined' && window.__CAB_SVG_BLD_GROUPS_MEMO === false)) cabBldGroups = _控組.組;
+              else {
+                const _solidBldIds = new Set(solids.map(s => s.buildingId));
+                cabBldGroups = {};
+                flatBlocks.filter(b => !_solidBldIds.has(b.buildingId) && !(_取込は描かない && _bldCanvasIdsAll.has(b.buildingId)) && 建屋を見せるか(b.buildingId)).forEach((b, i) => {
+                  if (!cabBldGroups[b.buildingId]) cabBldGroups[b.buildingId] = [];
+                  cabBldGroups[b.buildingId].push(b);
+                });
+                _cabSvgBldGroupsRef.current = { 鍵: _鍵組, 組: cabBldGroups };
+              }
               const lerpP = (a, b2, t) => ({ x: a.x + (b2.x - a.x) * t, y: a.y + (b2.y - a.y) * t });
               return Object.entries(cabBldGroups).flatMap(([bid, blocks]) => {
                 const els = [];
@@ -29395,9 +29505,40 @@ window.App = function App() {
                 const _最小 = _前 ? pdcBldNameMinSize(_lm.fs) : 0;
                 let _入った = 0, _前で小 = 0;
                 const _dbg = typeof window !== 'undefined' && window.__CAB_NAME_DEBUG;
-                for (const g of (_間引く ? [] : _cabBldNameGeo())) {
+                // 高さの換算は1回だけ（_bldZPx は線形。建物ごとに呼ぶと全部の建物 × 旗の読み出しになる・2026-12-12）
+                const _zk名 = _bldZPx(1);
+                // 【画面に入る升の建物だけ見る・2026-12-12 ユーザー指示「範囲がいくら広くても…いつでも速くなるように」】
+                //   名前の付け根を約250m 四方の升に分けておき（建物が変わったときだけ）、升の箱を写して画面の外の升は建物を見ない。
+                //   升がまるごと画面の中なら、名前を出せない建物（小さい・段がまだ）は位置を求めずに数えるだけにする（前ふるいと同じ数え方）。
+                //   候補の並びは元の並び（建物の列の順）に戻す＝選ばれる名前・数は従来と同じ。旗 window.__CAB_NAME_BUCKETS === false で従来（全部の建物を見る）
+                const _升で = !_間引く && !_dbg && !(typeof window !== 'undefined' && window.__CAB_NAME_BUCKETS === false);
+                const _名L = _間引く ? [] : _cabBldNameGeo();
+                const _候の番 = _升で ? [] : null;
+                const _見る列 = [];   // [番号, 升がまるごと画面の中か]
+                if (_升で) {
+                  for (const B of _名前の升を得る(_名L, _zk名)) {
+                    let 左 = 0, 右 = 0, 上 = 0, 下 = 0, 中 = 0;
+                    for (let t = 0; t < 8; t++) { const r = proj((t & 1) ? B.x1 : B.x0, (t & 2) ? B.y1 : B.y0, (t & 4) ? B.z1 : B.z0);
+                      if (r.x <= _vx0) 左++; else if (r.x >= _vx1) 右++;
+                      if (r.y <= _vy0) 上++; else if (r.y >= _vy1) 下++;
+                      if (r.x > _vx0 && r.x < _vx1 && r.y > _vy0 && r.y < _vy1) 中++; }
+                    if (左 === 8 || 右 === 8 || 上 === 8 || 下 === 8) continue;
+                    const 内 = 中 === 8;
+                    for (const i of B.番) _見る列.push(i, 内 ? 1 : 0);
+                  }
+                } else for (let i = 0; i < _名L.length; i++) _見る列.push(i, 0);
+                for (let _k = 0; _k < _見る列.length; _k += 2) {
+                  const _gi = _見る列[_k], g = _名L[_gi];
                   const _sz0 = _距 ? _基準の大きさ : _uni ? Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz : 0;
-                  const z = _bldZPx(g.zTop);
+                  // 升がまるごと画面の中で、名前を出せないと位置を求めずに分かる建物は数えるだけ（下の _外す と同じ判定）
+                  if (_見る列[_k + 1] && _前 && g.bid !== _hovBldIdNow && g.bid !== selectedBld) {
+                    let 外 = false;
+                    if (_mode !== 1) 外 = true;
+                    else if (_網) { const s0 = _段.has(g.bid) ? _段.get(g.bid) : 99; if (!(s0 <= _段上限)) 外 = true; }
+                    else if (!(_sz0 >= _最小)) 外 = true;
+                    if (外) { _入った++; if (_mode === 1) _前で小++; continue; }
+                  }
+                  const z = (g.zTop || 0) * _zk名;
                   const q = proj(g.cx, g.cy, z);
                   // ます目の段: 足元（地面）の画面の高さで奥を測る（屋根で測ると高い建物ほど奥扱いになる）。画面の下=0・上=1
                   let _ok網 = null, _始 = 0;
@@ -29415,22 +29556,27 @@ window.App = function App() {
                     const r = proj(px, py, z); if (r.x < x0) x0 = r.x; if (r.x > x1) x1 = r.x; if (r.y < y0) y0 = r.y; if (r.y > y1) y1 = r.y; }
                   // 大きさ: 揃える規則では建物の実際の大きさ（外枠の長い辺・グリッド）×拡大率（図の座標/グリッド）＝向きで変わらない。
                   //   並べる順は大きい建物から、同じ大きさなら手前から（pdcBldNamePick の order・order2）
+                  if (_候の番) _候の番.push(_gi);
                   if (_網) _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: 0, ok: _ok網, order: _始, order2: q.depth, 距離: q.depth, 段: _始, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
                   else if (_距) _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _基準の大きさ, order: q.depth, order2: 0, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
                   else if (_uni) { const _sz = Math.max(g.x1 - g.x0, g.y1 - g.y0) * _cz;
                     _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: _sz, order: -_sz, order2: q.depth, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) }); }
                   else _候.push({ id: g.bid, label: g.label, x: q.x, y: q.y - _lm.gap - _lm.fs * 0.38, size: Math.max(x1 - x0, y1 - y0), order: q.depth, 距離: q.depth, q, real: Math.max(g.x1 - g.x0, g.y1 - g.y0) });
                 }
+                // 升で見たときは候補を元の並び（建物の列の順）に戻す（同じ大きさ・同じ奥行きの並びを従来と同じにする）
+                if (_候の番 && _候の番.length > 1) { const 組 = _候.map((it, k) => [_候の番[k], it]); 組.sort((a, b) => a[0] - b[0]); for (let k = 0; k < 組.length; k++) _候[k] = 組[k][1]; }
                 // 隠れているか（止まっている間だけ。動かしている間は面の列を作らない＝重くしない）
                 // 旗 window.__BLD_NAME_OCCLUDE = false で隠れの判定をしない（陽性対照）
                 // 山で隠すとき（設定「山に隠れる物」）は、名前の付け根（屋根の真ん中）が手前の山に隠れた名前も出さない
                 const _山 = _cabHillActive(), _山の付け根 = new Map();
                 const _隠れ見ない = (typeof window !== 'undefined' && (window.__cabMoving || window.__BLD_NAME_OCCLUDE === false)) || !_cabOccReady();
                 // 付け根の表は隠れを見るときだけ作る（動かしている間は見ないのに、毎コマ全部の建物で作っていた・2026-12-07・旗は前ふるいと同じ）
-                if (!_間引く && _山 && (!_隠れ見ない || !_前)) for (const g of _cabBldNameGeo()) _山の付け根.set(g.bid, g);
+                //   付け根は建物の列の id→付け根の表（_bldNameGeoById・列が変わったときだけ作る）から引く（毎回全部の建物で表を作らない・2026-12-12・旗は升と同じ）
+                const _付け根の表で = _升で;
+                if (!_付け根の表で && !_間引く && _山 && (!_隠れ見ない || !_前)) for (const g of _cabBldNameGeo()) _山の付け根.set(g.bid, g);
                 const _隠れ = _隠れ見ない ? null
                   : (it) => { const b = _cabFrontBldAt(it.q.x, it.q.y); if (b != null && b !== it.id) return true;
-                      if (_山) { const g = _山の付け根.get(it.id); if (g && _cabHillHidesPt(g.cx, g.cy, _bldZPx(g.zTop))) return true; }
+                      if (_山) { const g = _付け根の表で ? _bldNameGeoById(it.id) : _山の付け根.get(it.id); if (g && _cabHillHidesPt(g.cx, g.cy, _bldZPx(g.zTop))) return true; }
                       return false; };
                 const _st = {};
                 // 間引く間は前に選んだ名前の位置だけを写し直す（画面の外へ出た名前は外す）
