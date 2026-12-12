@@ -1,4 +1,4 @@
-3915447-1uhx1qt
+3915638-1s4c2yd
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;// ===== models/equipmentMaster.js =====
 /**
  * equipmentMaster.js
@@ -9630,11 +9630,12 @@ const SETTING_DEFS=[// 【2026-11-29】地面を WebGL で描くようになっ�
 //   地面に埋まった建屋は、地面の上に出た所だけ見える（ユーザー「地面の中と外をまたがるようにあるなら地面の外の範囲だけは見えるようにしろ」）。
 // 【既定は山で隠す・2026-12-06 ユーザー指示「山に建物隠れてないけど。デフォルトは隠すにして」】設定は変えた項目だけ覚えるので、
 //   自分で選んでいない人は次に開いたときから山で隠す。旗 window.__CAB_HILL_HIDE === false で山で隠さない（陽性対照）
-// 【小さく写る建物・2026-12-12 ユーザー指示「見てみないとわからない。現状に戻せるように準備したうえで4画素で作ってみろ」】
-//   画面で4画素未満に写る建物（いちばん長い辺・高さのうち大きい方で見る）を簡単な形で描く。寄って大きく写れば今の描き方に戻る。
-//   「今のまま」で従来と同じ絵。読むのは App の _cabSmallMode 1つ（塊で描く不透明な建物だけに効く）
-{id:'cabSmallBld',label:'小さく写る建物（3次元図）',既定:2,min:0,max:2,step:1,選:[{v:0,label:'今のまま'},{v:1,label:'線を省く（画面で4画素未満）'},{v:2,label:'屋根だけ（画面で4画素未満）'}],note:'広い範囲を引いて見たとき、画面で4画素に満たない建物を簡単な形で描いて軽くする。寄って大きく写る建物は今の描き方のまま（すぐ効く）'},// 【遠くの塊を屋根の絵にして地面に貼る・2026-12-12 ユーザー指示「これも戻せるようにしたうえで実装してみろ」】
-{id:'cabFarTex',label:'遠くに小さく写る塊（3次元図）',既定:1,min:0,max:1,step:1,選:[{v:0,label:'建物として描く（今のまま）'},{v:1,label:'上から見た屋根の絵を地面に貼る（塊の建物が全部2画素未満のとき）'}],note:'広い範囲を引いて見たとき、建物が全部2画素に満たない塊（約250m四方）を、真上から見た屋根の絵にして地面に貼り、建物としては描かない。屋根は地面の高さに貼るので、建物の高さの分（2画素未満）だけ位置がずれる。地面を作っているときだけ効く（すぐ効く）'},// 【範囲の外の背景・2026-12-12 ユーザー指示「背景もやってみないとわからんからそれぞれ一旦実装してみろ。で、設定で変更できるようにしろ。
+// 【小さく写る建物・遠くの塊は軽くする方式だけ・2026-12-12 ユーザー指示「問題なく確認できた。設定で選べるようにする必要はない。
+//   もうその軽くなる方式のみにしろ」】歯車の「小さく写る建物（3次元図）」「遠くに小さく写る塊（3次元図）」は外した。
+//   画面で4画素未満の建物は屋根だけ、塊の建物が全部2画素未満の塊は上から見た屋根の絵を地面に貼る（App の _cabSmallMode・_cabFarOn）。
+//   前に覚えていた値は読まない（項目が無いので 設定を読む・設定を保存 が飛ばす）。
+//   従来の描き方は検査の陽性対照用の口（window.__setCabLightForCheck）と旗 __CAB_SMALL_MODE（0 今のまま／1 線を省く）・__CAB_FAR_TEX === false でだけ通る
+// 【範囲の外の背景・2026-12-12 ユーザー指示「背景もやってみないとわからんからそれぞれ一旦実装してみろ。で、設定で変更できるようにしろ。
 //   間違っても今の表示方法を失うことがないようにしろ」】既定は「出さない」＝今の表示のまま
 {id:'cabOutside',label:'範囲の外（3次元図）',既定:0,min:0,max:3,step:1,選:[{v:0,label:'出さない（今のまま）'},{v:1,label:'地面の色で塗る'},{v:2,label:'地図（標準地図）'},{v:3,label:'地図（淡色地図）'}],note:'範囲の外にも平らな地面を広げて描く。地図は国土地理院の地理院タイル（画面の細かさに合う大きさで、見えている所だけ取る）。起伏は付けない（範囲の地面のいちばん低い高さに置く）。地面を作っているときだけ効く（すぐ効く）'},{id:'cabHillHide',label:'山に隠れる物（3次元図）',既定:1,min:0,max:1,step:1,選:[{v:0,label:'透かす'},{v:1,label:'山で隠す'}],note:'「山で隠す」は、手前の地面（山・崖）に隠れる建物・道路・水面・鉄道と、建物の名前を描かない。トンネルの破線は地面の中を通るので透けて見える。地面に埋まった建屋は地面の上に出た所だけ見える。GPU で描いているときに効く（すぐ効く）'},// 等高線（2026-11-23 ユーザー要望）。色や陰影は相対的で絶対値が読めないが、
 //   等高線なら「線と線の間が 50cm」と数で分かる。0＝描かない。
@@ -9817,7 +9818,9 @@ const _skirtInGL=()=>_skirtGLOn()&&_terrainGLUsable();const terrainGLVerRef=useR
 const[uiSettings,setUiSettings]=useState(設定を読む);const[settingDraft,setSettingDraft]=useState(null);// スライダーを動かしている間だけの値
 const setUiSetting=useCallback((id,v)=>setUiSettings(p=>({...p,[id]:v})),[]);// 観測（製品は読まない）: 検査が歯車の値を変える口
 if(typeof window!=='undefined')window.__setUiSettingForCheck=setUiSetting;if(typeof window!=='undefined')window.__uiSettingForCheck=id=>uiSettingValue(uiSettings,id);// 検査用（製品は読まない）: いまの設定の値
-// 【地面の見た目のプリセット・2026-11-26 ユーザー指示】
+// 検査用（製品は読まない）: 小さく写る建物の描き方（small: 0 今のまま／1 線を省く／2 屋根だけ）と屋根の絵（far: true/false）を
+//   その場で切り替えて描き直させる（設定から外した後の陽性対照・2026-12-12）。描き直しのきっかけは設定を変えたときと同じ（新しい設定の入れ物）
+if(typeof window!=='undefined')window.__setCabLightForCheck=o=>{if(o&&'small'in o)window.__CAB_SMALL_MODE=o.small;if(o&&'far'in o)window.__CAB_FAR_TEX=!!o.far;setUiSettings(p=>({...p}));};// 【地面の見た目のプリセット・2026-11-26 ユーザー指示】
 //   「リアル描写」と「目で見てわかりやすい図形描写」を切り替える。
 //   **新しい描き方は作らない**。既にある設定（陰影の強さ・段数・細かさ・等高線）を束ねるだけ。
 //   選んだ後で歯車から個別に変えられる（固定ではない）。
@@ -12625,7 +12628,8 @@ if(typeof window!=='undefined')window.__terrainRawZAt=(x,y)=>terrain&&typeof ter
 //   _drawTerrainCanvas が読むのは terrainBands・terrainPalette・terrainShade・cabHillHide・terrainCellM（_terrainDiv 経由）。
 //   ★新しい設定を読ませるときは下の鍵にも足すこと（足さないとその設定を変えても地面が描き直されない）。
 //   旗 window.__TERRAIN_DEPS_NARROW = false で従来（設定全体）＝陽性対照
-const _地形の設定を絞る=!(typeof window!=='undefined'&&window.__TERRAIN_DEPS_NARROW===false);const _地形の設定鍵=_地形の設定を絞る?['terrainDatum','terrainLift'].map(k=>uiSettingValue(uiSettings,k)).join('|'):uiSettings;const _地面の絵の設定鍵=_地形の設定を絞る?['terrainBands','terrainPalette','terrainShade','cabHillHide','terrainCellM','cabFarTex','cabOutside'].map(k=>uiSettingValue(uiSettings,k)).join('|'):uiSettings;const terrainDraw=useMemo(()=>{const d=_makeTerrainDraw(terrain,uiSettings);if(!d||!roadNet||!_道路に地面を合わせる||typeof terrainConformRoads!=='function')return d;let 合=null;// 塗る面の形（道路・道路の縁・鉄道）。橋の面は触らない（谷の上を渡る）。トンネルの印・地面に乗せる印は入れない
+const _地形の設定を絞る=!(typeof window!=='undefined'&&window.__TERRAIN_DEPS_NARROW===false);const _地形の設定鍵=_地形の設定を絞る?['terrainDatum','terrainLift'].map(k=>uiSettingValue(uiSettings,k)).join('|'):uiSettings;const _地面の絵の設定鍵=_地形の設定を絞る?['terrainBands','terrainPalette','terrainShade','cabHillHide','terrainCellM','cabOutside'].map(k=>uiSettingValue(uiSettings,k)).join('|')+'|遠'+(typeof window!=='undefined'&&window.__CAB_FAR_TEX===false?0:1):uiSettings;// 屋根の絵は設定でなく旗だけ（2026-12-12）
+const terrainDraw=useMemo(()=>{const d=_makeTerrainDraw(terrain,uiSettings);if(!d||!roadNet||!_道路に地面を合わせる||typeof terrainConformRoads!=='function')return d;let 合=null;// 塗る面の形（道路・道路の縁・鉄道）。橋の面は触らない（谷の上を渡る）。トンネルの印・地面に乗せる印は入れない
 let 面ら=null;if(_塗りを地面に乗せる&&typeof gsiPaintRings==='function'&&typeof gsiPaintEdgeKind==='function'){面ら=[];const 絞る=_面の種類で絞る();for(const a of roadPaintSplitAtBridges(groundAreas||[])){if(!a||a.トンネル||a.トンネルの高さ||a.地面に乗せる)continue;const 網=a.layer==='railway'?_鉄道で地面を合わせる?railNet:null:a.layer==='road'||a.layer==='roadedge'?roadNet:null;if(!網)continue;const 種=roadPaintKindOf(a,網,絞る);const 輪ら=gsiPaintRings(a,_mppの今);if(!輪ら)continue;// 余白: 塗りと同じ 8m（種類で絞って引くときは roadPaintNetPick が 15m 足す＝縁の外の格子点も道路の高さを引ける）
 const 余白=8/(網.mpp||0.1);// 通常の区間は道路（線路）の高さに合わせる。橋の区間は削るだけ（橋の下の谷は触らず、橋台のまわりで床より高い地面だけ床の高さへ）
 if(種!=='bridge')面ら.push({輪ら,高さ:(x,y)=>{const r=roadPaintNetPick(網,x,y,余白,種);return r&&r.種===0?r.z:null;}});if((種==='bridge'||種==='mixed')&&!(typeof window!=='undefined'&&window.__BRIDGE_CONFORM_CUT===false))面ら.push({輪ら,下げるだけ:true,高さ:(x,y)=>{const r=roadPaintNetPick(網,x,y,余白,種);return r&&r.種===1?r.z:null;}});}}// 縁の外を何升目まで道路の高さにするか（既定 0.5・window.__ROAD_CONFORM_EDGE_CELLS で変えられる。terrainConformRoads の説明）
@@ -13334,7 +13338,7 @@ if(typeof terrainGLUploadLines==='function'){const tc=_contourGLOn()?terrainCont
 const 持=0.15*terrainExag*(_terrainMToPx()||1);const cr=Math.round(60*0.55),cg=Math.round(50*0.55),cb=Math.round(40*0.55),ca=Math.round(255*0.55);for(let i=0;i<S.length;i++){const[a,b2]=S[i],o=i*6,k=i*8;pos[o]=a.x;pos[o+1]=a.y;pos[o+2]=a.z+持;pos[o+3]=b2.x;pos[o+4]=b2.y;pos[o+5]=b2.z+持;col[k]=cr;col[k+1]=cg;col[k+2]=cb;col[k+3]=ca;col[k+4]=cr;col[k+5]=cg;col[k+6]=cb;col[k+7]=ca;}terrainGLUploadLines(G,pos,col,線版);}}// 自己診断の切り分け用（製品は立てない）: 地面を GPU で描く仕事そのものを止める
 if(typeof window!=='undefined'&&window.__PROBE_SKIP_TERRAIN_GL===true){if(typeof terrainGLClear==='function')terrainGLClear(G);_gl描いた=true;}// 【地形を不透明に描く・2026-12-01】下に見えていた色（板＋範囲の黄色＝_地形の下地色）と 3:7 で混ぜた色を不透明で描く（terrainGL.js の TGL_FS の説明）。
 //   canvas の CSS opacity はこのとき 1（下の JSX）。旗 window.__TERRAIN_OPAQUE = false で従来（0.7 で透かす）
-else{// 遠くの塊の屋根の絵（設定「遠くに小さく写る塊（3次元図）」・_cabFarForTerrain の説明）
+else{// 遠くの塊の屋根の絵（いつも使う・2026-12-12 設定から外した・_cabFarForTerrain の説明）
 const _遠=(()=>{try{return _cabFarForTerrain(G,b);}catch(e){return null;}})();if(_細段)_細段.遠絵=_遠;// 範囲の外の背景（設定「範囲の外（3次元図）」・_cabBgFor の説明）。色は地面のいちばん低い段の色（地面と同じく下地と 3:7 で混ぜる）
 const _背景=(()=>{try{const _低=/rgb\(([0-9]+),\s*([0-9]+),\s*([0-9]+)\)/.exec(_pal.fn(0.5/段));let 色=_低?[+_低[1]/255,+_低[2]/255,+_低[3]/255]:[0.75,0.75,0.72];if(_地形を不透明に()){const u=_地形の下地色();色=色.map((c,i)=>0.3*u[i]+0.7*c);}return _cabBgFor(G,_M,b,色,_zlo);}catch(e){return null;}})();if(typeof window!=='undefined')window.__cabBgInfo=_背景?{設定:_cabBgMode(),地図の枚数:_背景.枚数,欠け:_背景.欠け,z:_背景.z||null,種類:_背景.種類||null,覚えた:cabBgTilesRef.current.size}:{設定:_cabBgMode(),描いた:false};// 観測（製品は読まない）
 _gl描いた=terrainGLDraw(G,_M,b.cw,b.ch,(b.dpr||1)*_cabGLScale(),Object.assign({遠絵:_遠,背景:_背景},_細?{細:true,壁から:terrainMesh.quads.length*6,壁数:_壁?_壁.length*6:0}:null,_細&&_細段?{細段:_細段}:null,_細&&_細の面陰&&typeof LIGHT!=='undefined'?{面陰:{強,平:LIGHT[2],光:LIGHT,幅:Math.max(1e-6,(typeof window!=='undefined'&&Number.isFinite(window.__TERRAIN_SHADE_SLOPE)?Math.max(0.01,window.__TERRAIN_SHADE_SLOPE):SHADE_REF_SLOPE)*Math.hypot(LIGHT[0],LIGHT[1]))}}:null,_地形を不透明に()?{下地:[..._地形の下地色(),0.7]}:null));}if(typeof window!=='undefined')window.__terrainGLLines=G.線数||0;// 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
@@ -14625,14 +14629,17 @@ if(_円&&(f.type==='top'||f.type==='bottom')){const g=_cabCylGLCap(_円,f.type==
 const cabBgTilesRef=useRef(new Map());// 範囲の外の地図のタイル 鍵 → { 状態, tex, G, 使った }
 const cabBgFrameRef=useRef(0);const cabBgRedrawRef=useRef(0);const cabFarTexRef=useRef(null);// 焼いた屋根の絵 { 版, px（送るまで）, size, 幅, 高さ, S, NX, NY, 上げた }
 const cabFarBakeTimerRef=useRef(null);// 焼く予約 { id, 版 }
-const _cabChunksOn=()=>!(typeof window!=='undefined'&&window.__CAB_GL_CHUNKS===false)&&typeof solidsGLChunksUpload==='function';// 小さく写る建物の描き方（歯車「小さく写る建物（3次元図）」）。0＝今のまま／1＝線を省く／2＝屋根だけ（線も省く）
-const _cabSmallMode=()=>{const v=uiSettingValue(uiSettings,'cabSmallBld');return Number.isFinite(v)?v:0;};// 何画素未満を「小さい」とするか（ユーザー指示「4画素で作ってみろ」）。window.__CAB_SMALL_PX で変えられる（検査用）
-const _cabSmallPx=()=>typeof window!=='undefined'&&Number.isFinite(window.__CAB_SMALL_PX)&&window.__CAB_SMALL_PX>0?window.__CAB_SMALL_PX:4;// 【遠くの塊を上から見た屋根の絵にして地面に貼る・2026-12-12】設定「遠くに小さく写る塊（3次元図）」。
+const _cabChunksOn=()=>!(typeof window!=='undefined'&&window.__CAB_GL_CHUNKS===false)&&typeof solidsGLChunksUpload==='function';// 小さく写る建物の描き方。0＝今のまま／1＝線を省く／2＝屋根だけ（線も省く）。
+//   【2026-12-12 ユーザー指示「設定で選べるようにする必要はない。もうその軽くなる方式のみにしろ」】いつも 2（屋根だけ）。
+//   0・1 は検査の陽性対照用の旗 window.__CAB_SMALL_MODE でだけ通る
+const _cabSmallMode=()=>{const v=typeof window!=='undefined'?window.__CAB_SMALL_MODE:undefined;return v===0||v===1||v===2?v:2;};// 何画素未満を「小さい」とするか（ユーザー指示「4画素で作ってみろ」）。window.__CAB_SMALL_PX で変えられる（検査用）
+const _cabSmallPx=()=>typeof window!=='undefined'&&Number.isFinite(window.__CAB_SMALL_PX)&&window.__CAB_SMALL_PX>0?window.__CAB_SMALL_PX:4;// 【遠くの塊を上から見た屋根の絵にして地面に貼る・2026-12-12】
 //   塊の建物が全部、画面で _cabFarPx() 画素（既定2）未満に写る塊は、建物の層では描かず、地面の描き方が真上から見た屋根の絵を
 //   地面の色に重ねる（terrainGL.js の terrainGLSetFarTex の説明）。絵は塊を組み立て直した後に1回だけ焼く（手が空いてから・
 //   solidsGL.js の solidsGLFarTexBake）。どの塊を絵にするかは地面の層が決め（描いた印を残す）、建物の層はその印を読む＝2つの層で食い違わない。
 //   旗 window.__CAB_FAR_TEX === false で使わない（陽性対照）
-const _cabFarOn=()=>uiSettingValue(uiSettings,'cabFarTex')===1&&!(typeof window!=='undefined'&&window.__CAB_FAR_TEX===false)&&typeof solidsGLFarTexBake==='function'&&typeof terrainGLSetFarTex==='function';const _cabFarPx=()=>typeof window!=='undefined'&&Number.isFinite(window.__CAB_FAR_PX)&&window.__CAB_FAR_PX>0?window.__CAB_FAR_PX:2;const _cabFarVer=D=>D&&D.塊?D.塊鍵+'|'+TW+'x'+TH:null;// 1メートルが画面で何画素か（いちばん大きく写る向き＝横・縦・高さ）。pxPerCab … 3次元図の座標1が画面の何画素か
+//   【2026-12-12 ユーザー指示「もうその軽くなる方式のみにしろ」】設定は外し、いつも使う
+const _cabFarOn=()=>!(typeof window!=='undefined'&&window.__CAB_FAR_TEX===false)&&typeof solidsGLFarTexBake==='function'&&typeof terrainGLSetFarTex==='function';const _cabFarPx=()=>typeof window!=='undefined'&&Number.isFinite(window.__CAB_FAR_PX)&&window.__CAB_FAR_PX>0?window.__CAB_FAR_PX:2;const _cabFarVer=D=>D&&D.塊?D.塊鍵+'|'+TW+'x'+TH:null;// 1メートルが画面で何画素か（いちばん大きく写る向き＝横・縦・高さ）。pxPerCab … 3次元図の座標1が画面の何画素か
 const _cabPxPerM=(c5,pxPerCab)=>{const P=makeProjector(c5[0],c5[1],c5[2],c5[3],c5[4]),m=_mpp||0.1,o=P(0,0,0);const d=p=>Math.hypot(p.x-o.x,p.y-o.y);return Math.max(d(P(1/m,0,0)),d(P(0,1/m,0)),d(P(0,0,_bldZPx(1)*m)))*pxPerCab;};// 焼くのは塊を組み立て直した後、手が空いてから1回（形を変えている途中に何度も焼かない）
 const _cabFarBakeSoon=D=>{const 版=_cabFarVer(D),T=cabFarTexRef.current;if(!版||T&&T.版===版)return;const 予=cabFarBakeTimerRef.current;if(予&&予.版===版)return;if(予)clearTimeout(予.id);const id=setTimeout(()=>{cabFarBakeTimerRef.current=null;const G2=solidsGLRef.current,D2=solidsGLDataRef.current;if(!G2||!G2.gl||_cabFarVer(D2)!==版||!_cabFarOn())return;const C=D2.塊,始め=new Int32Array(C.塊.length),数=new Int32Array(C.塊.length);let k=0,zlo=Infinity,zhi=-Infinity;for(const c of C.塊){const n=c.cR[c.n];if(n>0){if(k>0&&始め[k-1]+数[k-1]===c.r0)数[k-1]+=n;else{始め[k]=c.r0;数[k]=n;k++;}}if(c.z0<zlo)zlo=c.z0;if(c.z1>zhi)zhi=c.z1;}if(!k||!Number.isFinite(zlo))return;const tg=terrainGLRef.current;const 上限=Math.min(G2.gl.getParameter(G2.gl.MAX_TEXTURE_SIZE)||2048,tg&&tg.gl&&tg.gl.getParameter(tg.gl.MAX_TEXTURE_SIZE)||2048);const 望=typeof window!=='undefined'&&[512,1024,2048,4096].includes(window.__CAB_FAR_TEX_SIZE)?window.__CAB_FAR_TEX_SIZE:2048;const size=Math.min(望,上限);zlo-=1;const dz=Math.max(1,zhi-zlo+1);// 真上から見る行列（列優先）: x→横・y→縦（絵の下が y=0）・高い屋根ほど手前
 const mat=new Float32Array([2/TW,0,0,0,0,2/TH,0,0,0,0,-2/dz,0,-1,-1,1+2*zlo/dz,1]);const t0=performance.now();const px=solidsGLFarTexBake(G2,{始め,数,n:k},mat,size);if(!px)return;cabFarTexRef.current={版,px,size,幅:TW,高さ:TH,S:C.S,NX:C.NX,NY:C.NY,ms:+(performance.now()-t0).toFixed(0)};if(typeof window!=='undefined')window.__cabFarBake={版,size,範囲の数:k,ms:cabFarTexRef.current.ms,焼いた回数:((window.__cabFarBake||{}).焼いた回数||0)+1};// 観測（製品は読まない）

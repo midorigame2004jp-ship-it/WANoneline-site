@@ -1158,16 +1158,11 @@ const SETTING_DEFS = [
   //   地面に埋まった建屋は、地面の上に出た所だけ見える（ユーザー「地面の中と外をまたがるようにあるなら地面の外の範囲だけは見えるようにしろ」）。
   // 【既定は山で隠す・2026-12-06 ユーザー指示「山に建物隠れてないけど。デフォルトは隠すにして」】設定は変えた項目だけ覚えるので、
   //   自分で選んでいない人は次に開いたときから山で隠す。旗 window.__CAB_HILL_HIDE === false で山で隠さない（陽性対照）
-  // 【小さく写る建物・2026-12-12 ユーザー指示「見てみないとわからない。現状に戻せるように準備したうえで4画素で作ってみろ」】
-  //   画面で4画素未満に写る建物（いちばん長い辺・高さのうち大きい方で見る）を簡単な形で描く。寄って大きく写れば今の描き方に戻る。
-  //   「今のまま」で従来と同じ絵。読むのは App の _cabSmallMode 1つ（塊で描く不透明な建物だけに効く）
-  { id: 'cabSmallBld', label: '小さく写る建物（3次元図）', 既定: 2, min: 0, max: 2, step: 1,
-    選: [{ v: 0, label: '今のまま' }, { v: 1, label: '線を省く（画面で4画素未満）' }, { v: 2, label: '屋根だけ（画面で4画素未満）' }],
-    note: '広い範囲を引いて見たとき、画面で4画素に満たない建物を簡単な形で描いて軽くする。寄って大きく写る建物は今の描き方のまま（すぐ効く）' },
-  // 【遠くの塊を屋根の絵にして地面に貼る・2026-12-12 ユーザー指示「これも戻せるようにしたうえで実装してみろ」】
-  { id: 'cabFarTex', label: '遠くに小さく写る塊（3次元図）', 既定: 1, min: 0, max: 1, step: 1,
-    選: [{ v: 0, label: '建物として描く（今のまま）' }, { v: 1, label: '上から見た屋根の絵を地面に貼る（塊の建物が全部2画素未満のとき）' }],
-    note: '広い範囲を引いて見たとき、建物が全部2画素に満たない塊（約250m四方）を、真上から見た屋根の絵にして地面に貼り、建物としては描かない。屋根は地面の高さに貼るので、建物の高さの分（2画素未満）だけ位置がずれる。地面を作っているときだけ効く（すぐ効く）' },
+  // 【小さく写る建物・遠くの塊は軽くする方式だけ・2026-12-12 ユーザー指示「問題なく確認できた。設定で選べるようにする必要はない。
+  //   もうその軽くなる方式のみにしろ」】歯車の「小さく写る建物（3次元図）」「遠くに小さく写る塊（3次元図）」は外した。
+  //   画面で4画素未満の建物は屋根だけ、塊の建物が全部2画素未満の塊は上から見た屋根の絵を地面に貼る（App の _cabSmallMode・_cabFarOn）。
+  //   前に覚えていた値は読まない（項目が無いので 設定を読む・設定を保存 が飛ばす）。
+  //   従来の描き方は検査の陽性対照用の口（window.__setCabLightForCheck）と旗 __CAB_SMALL_MODE（0 今のまま／1 線を省く）・__CAB_FAR_TEX === false でだけ通る
   // 【範囲の外の背景・2026-12-12 ユーザー指示「背景もやってみないとわからんからそれぞれ一旦実装してみろ。で、設定で変更できるようにしろ。
   //   間違っても今の表示方法を失うことがないようにしろ」】既定は「出さない」＝今の表示のまま
   { id: 'cabOutside', label: '範囲の外（3次元図）', 既定: 0, min: 0, max: 3, step: 1,
@@ -1731,6 +1726,13 @@ window.App = function App() {
   // 観測（製品は読まない）: 検査が歯車の値を変える口
   if (typeof window !== 'undefined') window.__setUiSettingForCheck = setUiSetting;
   if (typeof window !== 'undefined') window.__uiSettingForCheck = (id) => uiSettingValue(uiSettings, id);   // 検査用（製品は読まない）: いまの設定の値
+  // 検査用（製品は読まない）: 小さく写る建物の描き方（small: 0 今のまま／1 線を省く／2 屋根だけ）と屋根の絵（far: true/false）を
+  //   その場で切り替えて描き直させる（設定から外した後の陽性対照・2026-12-12）。描き直しのきっかけは設定を変えたときと同じ（新しい設定の入れ物）
+  if (typeof window !== 'undefined') window.__setCabLightForCheck = (o) => {
+    if (o && 'small' in o) window.__CAB_SMALL_MODE = o.small;
+    if (o && 'far' in o) window.__CAB_FAR_TEX = !!o.far;
+    setUiSettings(p => ({ ...p }));
+  };
   // 【地面の見た目のプリセット・2026-11-26 ユーザー指示】
   //   「リアル描写」と「目で見てわかりやすい図形描写」を切り替える。
    //   **新しい描き方は作らない**。既にある設定（陰影の強さ・段数・細かさ・等高線）を束ねるだけ。
@@ -11214,7 +11216,8 @@ window.App = function App() {
   const _地形の設定を絞る = !(typeof window !== 'undefined' && window.__TERRAIN_DEPS_NARROW === false);
   const _地形の設定鍵 = _地形の設定を絞る ? ['terrainDatum', 'terrainLift'].map(k => uiSettingValue(uiSettings, k)).join('|') : uiSettings;
   const _地面の絵の設定鍵 = _地形の設定を絞る
-    ? ['terrainBands', 'terrainPalette', 'terrainShade', 'cabHillHide', 'terrainCellM', 'cabFarTex', 'cabOutside'].map(k => uiSettingValue(uiSettings, k)).join('|') : uiSettings;
+    ? ['terrainBands', 'terrainPalette', 'terrainShade', 'cabHillHide', 'terrainCellM', 'cabOutside'].map(k => uiSettingValue(uiSettings, k)).join('|')
+      + '|遠' + ((typeof window !== 'undefined' && window.__CAB_FAR_TEX === false) ? 0 : 1) : uiSettings;   // 屋根の絵は設定でなく旗だけ（2026-12-12）
   const terrainDraw = useMemo(() => {
     const d = _makeTerrainDraw(terrain, uiSettings);
     if (!d || !roadNet || !_道路に地面を合わせる || typeof terrainConformRoads !== 'function') return d;
@@ -13933,7 +13936,7 @@ window.App = function App() {
           // 【地形を不透明に描く・2026-12-01】下に見えていた色（板＋範囲の黄色＝_地形の下地色）と 3:7 で混ぜた色を不透明で描く（terrainGL.js の TGL_FS の説明）。
           //   canvas の CSS opacity はこのとき 1（下の JSX）。旗 window.__TERRAIN_OPAQUE = false で従来（0.7 で透かす）
           else {
-            // 遠くの塊の屋根の絵（設定「遠くに小さく写る塊（3次元図）」・_cabFarForTerrain の説明）
+            // 遠くの塊の屋根の絵（いつも使う・2026-12-12 設定から外した・_cabFarForTerrain の説明）
             const _遠 = (() => { try { return _cabFarForTerrain(G, b); } catch (e) { return null; } })();
             if (_細段) _細段.遠絵 = _遠;
             // 範囲の外の背景（設定「範囲の外（3次元図）」・_cabBgFor の説明）。色は地面のいちばん低い段の色（地面と同じく下地と 3:7 で混ぜる）
@@ -20824,16 +20827,19 @@ window.App = function App() {
   const cabFarTexRef = useRef(null);         // 焼いた屋根の絵 { 版, px（送るまで）, size, 幅, 高さ, S, NX, NY, 上げた }
   const cabFarBakeTimerRef = useRef(null);   // 焼く予約 { id, 版 }
   const _cabChunksOn = () => !(typeof window !== 'undefined' && window.__CAB_GL_CHUNKS === false) && typeof solidsGLChunksUpload === 'function';
-  // 小さく写る建物の描き方（歯車「小さく写る建物（3次元図）」）。0＝今のまま／1＝線を省く／2＝屋根だけ（線も省く）
-  const _cabSmallMode = () => { const v = uiSettingValue(uiSettings, 'cabSmallBld'); return Number.isFinite(v) ? v : 0; };
+  // 小さく写る建物の描き方。0＝今のまま／1＝線を省く／2＝屋根だけ（線も省く）。
+  //   【2026-12-12 ユーザー指示「設定で選べるようにする必要はない。もうその軽くなる方式のみにしろ」】いつも 2（屋根だけ）。
+  //   0・1 は検査の陽性対照用の旗 window.__CAB_SMALL_MODE でだけ通る
+  const _cabSmallMode = () => { const v = (typeof window !== 'undefined') ? window.__CAB_SMALL_MODE : undefined; return (v === 0 || v === 1 || v === 2) ? v : 2; };
   // 何画素未満を「小さい」とするか（ユーザー指示「4画素で作ってみろ」）。window.__CAB_SMALL_PX で変えられる（検査用）
   const _cabSmallPx = () => (typeof window !== 'undefined' && Number.isFinite(window.__CAB_SMALL_PX) && window.__CAB_SMALL_PX > 0) ? window.__CAB_SMALL_PX : 4;
-  // 【遠くの塊を上から見た屋根の絵にして地面に貼る・2026-12-12】設定「遠くに小さく写る塊（3次元図）」。
+  // 【遠くの塊を上から見た屋根の絵にして地面に貼る・2026-12-12】
   //   塊の建物が全部、画面で _cabFarPx() 画素（既定2）未満に写る塊は、建物の層では描かず、地面の描き方が真上から見た屋根の絵を
   //   地面の色に重ねる（terrainGL.js の terrainGLSetFarTex の説明）。絵は塊を組み立て直した後に1回だけ焼く（手が空いてから・
   //   solidsGL.js の solidsGLFarTexBake）。どの塊を絵にするかは地面の層が決め（描いた印を残す）、建物の層はその印を読む＝2つの層で食い違わない。
   //   旗 window.__CAB_FAR_TEX === false で使わない（陽性対照）
-  const _cabFarOn = () => uiSettingValue(uiSettings, 'cabFarTex') === 1 && !(typeof window !== 'undefined' && window.__CAB_FAR_TEX === false)
+  //   【2026-12-12 ユーザー指示「もうその軽くなる方式のみにしろ」】設定は外し、いつも使う
+  const _cabFarOn = () => !(typeof window !== 'undefined' && window.__CAB_FAR_TEX === false)
     && typeof solidsGLFarTexBake === 'function' && typeof terrainGLSetFarTex === 'function';
   const _cabFarPx = () => (typeof window !== 'undefined' && Number.isFinite(window.__CAB_FAR_PX) && window.__CAB_FAR_PX > 0) ? window.__CAB_FAR_PX : 2;
   const _cabFarVer = (D) => (D && D.塊) ? D.塊鍵 + '|' + TW + 'x' + TH : null;
