@@ -30,6 +30,9 @@
 <!-- 起動時の変換結果を貯めておく（2回目以降は Babel を通さない）・2026-10-18。
      入口HTMLは2つあるので、中身は共有ファイル1つに置く -->
 <script src="bootCache.js"></script>
+<!-- 操作の記録係（右上の〔● 記録〕・2026-12-12）。画面・声・操作の順番を1つのファイルに書き出し、Claude に渡す。
+     App の組み立てとは別の独立した部品なので srcFiles には入れない -->
+<script src="opRecorder.js"></script>
 
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }

@@ -1163,11 +1163,10 @@ const SETTING_DEFS = [
   //   画面で4画素未満の建物は屋根だけ、塊の建物が全部2画素未満の塊は上から見た屋根の絵を地面に貼る（App の _cabSmallMode・_cabFarOn）。
   //   前に覚えていた値は読まない（項目が無いので 設定を読む・設定を保存 が飛ばす）。
   //   従来の描き方は検査の陽性対照用の口（window.__setCabLightForCheck）と旗 __CAB_SMALL_MODE（0 今のまま／1 線を省く）・__CAB_FAR_TEX === false でだけ通る
-  // 【範囲の外の背景・2026-12-12 ユーザー指示「背景もやってみないとわからんからそれぞれ一旦実装してみろ。で、設定で変更できるようにしろ。
-  //   間違っても今の表示方法を失うことがないようにしろ」】既定は「出さない」＝今の表示のまま
-  { id: 'cabOutside', label: '範囲の外（3次元図）', 既定: 0, min: 0, max: 3, step: 1,
-    選: [{ v: 0, label: '出さない（今のまま）' }, { v: 1, label: '地面の色で塗る' }, { v: 2, label: '地図（標準地図）' }, { v: 3, label: '地図（淡色地図）' }],
-    note: '範囲の外にも平らな地面を広げて描く。地図は国土地理院の地理院タイル（画面の細かさに合う大きさで、見えている所だけ取る）。起伏は付けない（範囲の地面のいちばん低い高さに置く）。地面を作っているときだけ効く（すぐ効く）' },
+  // 【範囲の外の背景は描かない・2026-12-12 ユーザー指示「何に選んでも見た目変わらん。一番軽いのにしろ。
+  //   もう選んだ3次元図の範囲以外はなんも見えんでいい」】歯車の「範囲の外（3次元図）」は外した。範囲の外は何も描かず、地理院タイルも取らない（App の _cabBgMode）。
+  //   前に覚えていた値は読まない（項目が無いので 設定を読む・設定を保存 が飛ばす）。
+  //   地面の色・地図で塗る従来の描き方は検査の陽性対照用の口（window.__setCabLightForCheck({ outside: 1〜3 })）と旗 __CAB_OUTSIDE_MODE でだけ通る
   { id: 'cabHillHide', label: '山に隠れる物（3次元図）', 既定: 1, min: 0, max: 1, step: 1,
     選: [{ v: 0, label: '透かす' }, { v: 1, label: '山で隠す' }],
     note: '「山で隠す」は、手前の地面（山・崖）に隠れる建物・道路・水面・鉄道と、建物の名前を描かない。トンネルの破線は地面の中を通るので透けて見える。地面に埋まった建屋は地面の上に出た所だけ見える。GPU で描いているときに効く（すぐ効く）' },
@@ -1726,11 +1725,13 @@ window.App = function App() {
   // 観測（製品は読まない）: 検査が歯車の値を変える口
   if (typeof window !== 'undefined') window.__setUiSettingForCheck = setUiSetting;
   if (typeof window !== 'undefined') window.__uiSettingForCheck = (id) => uiSettingValue(uiSettings, id);   // 検査用（製品は読まない）: いまの設定の値
-  // 検査用（製品は読まない）: 小さく写る建物の描き方（small: 0 今のまま／1 線を省く／2 屋根だけ）と屋根の絵（far: true/false）を
+  // 検査用（製品は読まない）: 小さく写る建物の描き方（small: 0 今のまま／1 線を省く／2 屋根だけ）と屋根の絵（far: true/false）と
+  //   範囲の外（outside: 0 描かない／1 地面の色／2 標準地図／3 淡色地図）を
   //   その場で切り替えて描き直させる（設定から外した後の陽性対照・2026-12-12）。描き直しのきっかけは設定を変えたときと同じ（新しい設定の入れ物）
   if (typeof window !== 'undefined') window.__setCabLightForCheck = (o) => {
     if (o && 'small' in o) window.__CAB_SMALL_MODE = o.small;
     if (o && 'far' in o) window.__CAB_FAR_TEX = !!o.far;
+    if (o && 'outside' in o) window.__CAB_OUTSIDE_MODE = o.outside;
     setUiSettings(p => ({ ...p }));
   };
   // 【地面の見た目のプリセット・2026-11-26 ユーザー指示】
@@ -11216,8 +11217,9 @@ window.App = function App() {
   const _地形の設定を絞る = !(typeof window !== 'undefined' && window.__TERRAIN_DEPS_NARROW === false);
   const _地形の設定鍵 = _地形の設定を絞る ? ['terrainDatum', 'terrainLift'].map(k => uiSettingValue(uiSettings, k)).join('|') : uiSettings;
   const _地面の絵の設定鍵 = _地形の設定を絞る
-    ? ['terrainBands', 'terrainPalette', 'terrainShade', 'cabHillHide', 'terrainCellM', 'cabOutside'].map(k => uiSettingValue(uiSettings, k)).join('|')
-      + '|遠' + ((typeof window !== 'undefined' && window.__CAB_FAR_TEX === false) ? 0 : 1) : uiSettings;   // 屋根の絵は設定でなく旗だけ（2026-12-12）
+    ? ['terrainBands', 'terrainPalette', 'terrainShade', 'cabHillHide', 'terrainCellM'].map(k => uiSettingValue(uiSettings, k)).join('|')
+      + '|遠' + ((typeof window !== 'undefined' && window.__CAB_FAR_TEX === false) ? 0 : 1)
+      + '|外' + ((typeof window !== 'undefined' && [1, 2, 3].includes(window.__CAB_OUTSIDE_MODE)) ? window.__CAB_OUTSIDE_MODE : 0) : uiSettings;   // 屋根の絵・範囲の外は設定でなく旗だけ（2026-12-12）
   const terrainDraw = useMemo(() => {
     const d = _makeTerrainDraw(terrain, uiSettings);
     if (!d || !roadNet || !_道路に地面を合わせる || typeof terrainConformRoads !== 'function') return d;
@@ -13939,7 +13941,7 @@ window.App = function App() {
             // 遠くの塊の屋根の絵（いつも使う・2026-12-12 設定から外した・_cabFarForTerrain の説明）
             const _遠 = (() => { try { return _cabFarForTerrain(G, b); } catch (e) { return null; } })();
             if (_細段) _細段.遠絵 = _遠;
-            // 範囲の外の背景（設定「範囲の外（3次元図）」・_cabBgFor の説明）。色は地面のいちばん低い段の色（地面と同じく下地と 3:7 で混ぜる）
+            // 範囲の外の背景（いつも描かない・2026-12-12 設定から外した・_cabBgFor の説明）。旗で従来にしたときの色は地面のいちばん低い段の色（地面と同じく下地と 3:7 で混ぜる）
             const _背景 = (() => { try {
               const _低 = /rgb\(([0-9]+),\s*([0-9]+),\s*([0-9]+)\)/.exec(_pal.fn(0.5 / 段));
               let 色 = _低 ? [+_低[1] / 255, +_低[2] / 255, +_低[3] / 255] : [0.75, 0.75, 0.72];
@@ -20913,8 +20915,9 @@ window.App = function App() {
   // 【範囲の外の背景・2026-12-12】設定「範囲の外（3次元図）」。地面の描き方が範囲の地面より先に、範囲の外まで広がる平らな面を描く
   //   （terrainGL.js の _tglDrawBackground の説明）。面の広さは画面の四隅を面に写した四角（範囲の長い辺の12倍まで）。
   //   地図はその四角に入る地理院タイルを、画面1画素≒タイル1画素の細かさで取る（一度に96枚まで・取った絵は160枚まで覚える）。
-  //   取れていないタイルは地面の色のまま（取れたら描き直す）。旗 window.__CAB_OUTSIDE === false で出さない（陽性対照）
-  const _cabBgMode = () => { if (typeof window !== 'undefined' && window.__CAB_OUTSIDE === false) return 0; const v = uiSettingValue(uiSettings, 'cabOutside'); return Number.isFinite(v) ? v : 0; };
+  //   取れていないタイルは地面の色のまま（取れたら描き直す）。
+  //   【2026-12-12 ユーザー指示で設定から外した】いつも描かない。旗 window.__CAB_OUTSIDE_MODE（1 地面の色／2 標準地図／3 淡色地図）でだけ従来の描き方（検査の比較用）
+  const _cabBgMode = () => { const v = (typeof window !== 'undefined') ? window.__CAB_OUTSIDE_MODE : undefined; return (v === 1 || v === 2 || v === 3) ? v : 0; };   // いつも 0＝描かない（2026-12-12 設定から外した）
   const _cabBgRedrawSoon = () => {
     if (cabBgRedrawRef.current) return;
     cabBgRedrawRef.current = requestAnimationFrame(() => { cabBgRedrawRef.current = 0; try { _terrainDrawRef.current && _terrainDrawRef.current(); } catch (e) { /* 次の描き直しで */ } });
@@ -27106,8 +27109,8 @@ window.App = function App() {
           <canvas ref={terrainGLCanvasRef} data-terrain-gl="1"
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
               pointerEvents: 'none', opacity: _地形を不透明に() ? 1 : 0.7 }} />
-          {/* 範囲の外の地図の出典（設定「範囲の外（3次元図）」が地図のとき・地理院タイルの利用条件） */}
-          {uiSettingValue(uiSettings, 'cabOutside') >= 2 && !(typeof window !== 'undefined' && window.__CAB_OUTSIDE === false) && terrainMesh && (
+          {/* 範囲の外の地図の出典（旗 __CAB_OUTSIDE_MODE で地図を描いたときだけ・地理院タイルの利用条件） */}
+          {_cabBgMode() >= 2 && terrainMesh && (
             <div data-cab-bg-credit="1" style={{ position: 'absolute', right: 6, bottom: 4, fontSize: 10, color: '#334155', background: 'rgba(255,255,255,0.7)',
               padding: '1px 4px', borderRadius: 3, pointerEvents: 'none', zIndex: 5 }}>背景の地図: 国土地理院（地理院タイル）</div>
           )}
