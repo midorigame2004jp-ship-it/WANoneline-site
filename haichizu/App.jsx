@@ -1515,6 +1515,23 @@ function _clipAxisLineToPoly(P, axis, v) {
   const out = []; for (let i = 0; i + 1 < ts.length; i += 2) if (ts[i + 1] - ts[i] > 1e-6) out.push([ts[i], ts[i + 1]]);
   return out;
 }
+// 【格子の線を形で切るのは形が変わったときだけ・2026-12-12 ユーザー報告「おせぇ」】3次元図の地面・地下の板の格子（10m おき）は、
+//   回している間も毎コマ全部の線を範囲の形で切り直していた（カメラに関係ない計算。実測: 5km 四方で4倍に寄って回すと1コマ約1ms）。
+//   切った線分（グリッド座標）を形と本数ごとに控え、毎コマは画面へ写すだけにする。並びは従来と同じ（縦の線→横の線）＝描く線は同じ。
+//   旗 window.__GRID_CLIP_CACHE === false で従来（毎回切る）
+const _格子の控え = new Map();
+function _格子の線分(形, nx, ny) {
+  const 鍵 = nx + '|' + ny + '|' + 形.map(p => p[0] + ',' + p[1]).join(';');
+  if (!(typeof window !== 'undefined' && window.__GRID_CLIP_CACHE === false)) { const c = _格子の控え.get(鍵); if (c) return c; }
+  const out = [];
+  for (let gx = 0; gx <= nx; gx++) { const xi = Math.round(TW * gx / nx);
+    for (const [y0, y1] of _clipAxisLineToPoly(形, 'x', xi)) out.push([xi, y0, xi, y1]); }
+  for (let gy = 0; gy <= ny; gy++) { const yi = Math.round(TH * gy / ny);
+    for (const [x0, x1] of _clipAxisLineToPoly(形, 'y', yi)) out.push([x0, yi, x1, yi]); }
+  if (_格子の控え.size > 8) _格子の控え.clear();
+  _格子の控え.set(鍵, out);
+  return out;
+}
 function _skirtPathEl(側, proj, key) {
   const cull = !(typeof window !== 'undefined' && window.__TERRAIN_SKIRT_CULL === false);
   let d = '';
@@ -1585,6 +1602,19 @@ function _camMarkerBox(name, opacity, parts) {
 //   大きさが同じなら確保し直さずに、状態を戻して中身だけ消す（ctx.reset()。無い古いブラウザは従来どおり width を入れ直す）。
 //   width を入れ直したときと同じく、変換・切り抜き・save の積み重ねも初期に戻る＝描く側の前提は変わらない。
 //   旗 window.__CANVAS_KEEP_SIZE=false で従来（毎回設定し直す）
+// 【何も描いていない2Dの描画面は重ね合わせに入れない・2026-12-12 ユーザー報告「おせぇ」（自己診断: そのまま 24ms のうち主スレッド 8ms・残りは GPU・合成の側）】
+//   地面と道路・水面を GPU で描くようになってからも、3次元図の2Dの描画面（GPU が使えないときの描き方）は毎コマ窓いっぱいの大きさに合わせて消し、
+//   何も描かないまま透明な1枚として重ね合わせ（不透明度 0.7）に入っていた。何も描いていない回は隠す（隠した物はブラウザが重ね合わせない）。
+//   描いた回は元に戻す。旗 window.__HIDE_EMPTY_2D_CANVAS === false で従来（隠さない）
+// 物ごとの番号（同じ物なら同じ番号）。「元のデータが変わったか」を文字の鍵にするのに使う（2026-12-12）
+const _物の番号 = new WeakMap(); let _物の番号の次 = 1;
+function _objId(o) { if (o == null || (typeof o !== 'object' && typeof o !== 'function')) return String(o); let n = _物の番号.get(o); if (!n) { n = _物の番号の次++; _物の番号.set(o, n); } return '#' + n; }
+function _空の2D面を隠す(canvas, 描いた) {
+  if (!canvas) return;
+  const 隠す = !描いた && !(typeof window !== 'undefined' && window.__HIDE_EMPTY_2D_CANVAS === false);
+  const v = 隠す ? 'hidden' : '';
+  if (canvas.dataset.emptyHidden !== (隠す ? '1' : '0')) { canvas.style.visibility = v; canvas.dataset.emptyHidden = 隠す ? '1' : '0'; }
+}
 function _canvasFitClear(canvas, w, h) {
   if (window.__CANVAS_KEEP_SIZE === false || canvas.width !== w || canvas.height !== h) {
     canvas.width = w; canvas.height = h;
@@ -1706,6 +1736,10 @@ window.App = function App() {
   const groundPaintHideRef = useRef({});
   const groundDrapeRef = useRef(null);      // 起伏に乗せた塗る面（道路・水面）の控え。地面・塗る面・細かさが変わったときだけ作り直す
   const groundDrapeFineRef = useRef(null);  // 同じ控えの「止まっているときの細かい地形」用（粗い方と行き来しても作り直さない・2026-11-30）
+  // 道路・水面を真上から見た絵（引いているとき地面に重ねる・2026-12-12・terrainGL.js の terrainGLSetPaintTex の説明）
+  //   今: このコマの地面に絵を重ねたか（道路・水面の層はそのときトンネルの破線だけ描く）。焼き: 焼いた結果の観測と、焼けなかった鍵
+  const _塗絵の今Ref = useRef(false);
+  const _塗絵の焼きRef = useRef({ 失敗鍵: null });
   const cabMovingNowRef = useRef(false);    // 3次元図をいま動かしているか（_useCabMoving が控える。止まっているときだけ細かい地形を描く）
   const terrainFineRef = useRef(null);      // 止まっているときの細かい地形の控え { mesh(粗い地形), 鍵, M, col }
   const terrainGLRef = useRef(null);        // { gl, prog, ... } or null（使えない）
@@ -8133,15 +8167,22 @@ window.App = function App() {
   // 【建物の名前をじわっと出し入れする・2026-12-09 ユーザー指示「じわっと出す」】出入りの控え（図ごと）と、消えていく名前を片付ける描き直しの予約。
   //   描き直すのは名前の層だけ（nameFadeStore を読む所だけ。App 全体は作り直さない）
   const nameFadeStoreRef = useRef(null);
-  if (!nameFadeStoreRef.current) nameFadeStoreRef.current = _makeStore({ v: 0 });
+  if (!nameFadeStoreRef.current) nameFadeStoreRef.current = _makeStore({ v: 0, cab: 0, plan: 0 });
   const nameFadeStore = nameFadeStoreRef.current;
   const _名前の出入りRef = useRef({ cab: new Map(), plan: new Map() });
   // 3次元図で動かしている間に名前の選び直しを間引くための控え（最後に選んだ時刻・条件・選んだ名前）・2026-12-11
   const _名前の選び控えRef = useRef(null);
-  const _名前の出入り予約Ref = useRef(0);
-  const _名前の出入りを予約 = () => { if (_名前の出入り予約Ref.current) return;
-    _名前の出入り予約Ref.current = setTimeout(() => { _名前の出入り予約Ref.current = 0; nameFadeStore.set({ v: (x) => x + 1 }); },
+  // 【図ごとに数える・2026-12-12 ユーザー報告「おせぇ」】3次元図を回している間は名前が出入りするたびにこの値が増え、
+  //   平面図の名前まで作り直していた（実測: 5km 四方で4倍に寄って回すと平面図の名前作りが1コマ約1ms）。図ごとに数を分け、
+  //   その図の名前は自分の数が変わったときだけ作り直す。旗 window.__NAME_FADE_PER_VIEW === false で従来（どちらの図の出入りでも両方作り直す）
+  const _名前の出入り予約Ref = useRef({ cab: 0, plan: 0 });
+  const _名前の出入りを予約 = (図) => {
+    const k = (図 === 'plan' || 図 === 'cab') ? 図 : 'cab';
+    if (_名前の出入り予約Ref.current[k]) return;
+    _名前の出入り予約Ref.current[k] = setTimeout(() => { _名前の出入り予約Ref.current[k] = 0; nameFadeStore.set({ v: (x) => x + 1, [k]: (x) => (x || 0) + 1 }); },
       (typeof PDC_NAME_FADE_MS === 'number' ? PDC_NAME_FADE_MS : 220) + 30); };
+  // その図の名前を作り直す鍵（旗が切れていれば従来どおり共通の数）
+  const _名前の出入りの数 = (図) => (typeof window !== 'undefined' && window.__NAME_FADE_PER_VIEW === false) ? nameFadeStore.get().v : nameFadeStore.get()[図];
   // 建物 id → 名前の付け根（消えていく名前の位置を引き直すのに使う。付け根の表が変わったときだけ作る）
   const _bldNameGeoByIdRef = useRef({ src: null, m: null });
   // 名前の付け根を約250m 四方の升に分けた物（3次元図で画面に入る升だけ見る・2026-12-12）。付け根の列と高さの倍率が同じなら使い回す
@@ -9177,7 +9218,7 @@ window.App = function App() {
     //   GPU と画面の合成の重さは利用者のパソコン（GPU）でしか測れないので、その場で切り分ける道具を置く。
     //   3次元図を中ボタンで回す操作を合成のマウス操作で再現し（実際の操作と同じ受け口を通る）、
     //   描画面や窓を1つずつ隠したときにコマの速さがどれだけ戻るかを表にする。隠したものは測り終えたら戻す。カメラも元に戻す。
-    //   使い方: コンソールで __perfProbe()（約30秒。測っている間はマウスを動かさない）
+    //   使い方: コンソールで __perfProbe()（約45秒。測っている間はマウスを動かさない）
     window.__perfProbe = async (秒 = 2) => {
       const cab = cabRef.current;
       // 【スマホでも使えるように・2026-11-30 ユーザー「スマホで開いてるんだけど __perfProbe() を使う方法教えて」】
@@ -9190,17 +9231,35 @@ window.App = function App() {
       const 札 = document.createElement('div');
       札.style.cssText = 'position:fixed;top:60px;right:12px;z-index:2147483647;background:#0F172A;color:#E2E8F0;font:12px/1.6 monospace;padding:8px 12px;border-radius:6px;white-space:pre;box-shadow:0 4px 20px rgba(0,0,0,.4);'
         + 'max-width:calc(100vw - 24px);max-height:calc(100vh - 80px);overflow:auto;box-sizing:border-box' + (innerWidth < 700 ? ';font-size:10px' : '');
-      札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）';
+      札.textContent = '自己診断中…（画面に触らず、マウスも動かさないでください）';
       document.body.appendChild(札);
       const 待つ = (ms) => new Promise(ok => setTimeout(ok, ms));
       // ページの中の時間: コマの初め（rAF）に知らせを1つ投げ、届くまでの時間＝そのコマでページ（主スレッド）が忙しかった時間
       //   （マウスの処理・作り直し・配置と塗り）。コマの間隔からこれを引いた残りは、ページの外（合成・GPU）の時間
       const _ch = new MessageChannel(); let _投 = 0; const _内 = [];
       _ch.port1.onmessage = () => { if (_投) { _内.push(performance.now() - _投); _投 = 0; } };
+      // 【コマの初めの仕事・時間待ちの仕事も数える・2026-12-12 ユーザー報告「おせぇ」】主スレッドは「マウスを動かしてから、それで走った作り直しが済むまで」
+      //   （上の知らせ）しか数えておらず、コマの初め（requestAnimationFrame）に走る描画の仕事は、50ms を超えたコマの記録でしか数えていなかった。
+      //   そのため 1コマ 24ms のうち 16ms を「GPU・合成の待ち」と出していたが、その中に描画の計算が入っていた。
+      //   回している間だけ requestAnimationFrame と setTimeout を包み、呼ばれた仕事の時間を足す（自己診断の自分の仕事は数えない）。
+      //   旗 window.__PROBE_COUNT_RAF === false で従来（数えない）
+      const _数える = !(window.__PROBE_COUNT_RAF === false);
+      const _rAF元 = window.requestAnimationFrame.bind(window), _待ち元 = window.setTimeout.bind(window);
+      const 計 = { 描: 0, 待: 0 };
+      const 包む = () => {
+        if (!_数える) return () => {};
+        const raf0 = window.requestAnimationFrame, st0 = window.setTimeout;
+        window.requestAnimationFrame = (cb) => _rAF元((ts) => { const t0 = performance.now(); try { cb(ts); } finally { 計.描 += performance.now() - t0; } });
+        window.setTimeout = (cb, ms, ...a) => (typeof cb !== 'function') ? _待ち元(cb, ms, ...a)
+          : _待ち元(() => { const t0 = performance.now(); try { cb(...a); } finally { 計.待 += performance.now() - t0; } }, ms);
+        return () => { window.requestAnimationFrame = raf0; window.setTimeout = st0; };
+      };
       const 回す = () => new Promise(ok => {
         cab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 1, buttons: 4, clientX: cx, clientY: cy }));
         const 間 = []; let t = performance.now(), i = 0; const 終 = t + 秒 * 1000;
-        _内.length = 0;
+        _内.length = 0; 計.描 = 0; 計.待 = 0;
+        const 戻す包み = 包む();
+        const requestAnimationFrame = _rAF元;   // 自己診断の自分の仕事（コマの刻みを数える）は包まない
         const f = (n) => {
           間.push(n - t); t = n; i++;
           // 【知らせはマウスを動かした後に投げる・2026-11-30】先に投げると、動かしたことで後から走る作り直し・描画（React が別の仕事として走らせる）が
@@ -9211,7 +9270,7 @@ window.App = function App() {
           window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, button: 1, buttons: 4, clientX: cx + 140 * Math.sin(i / 12), clientY: cy + 25 * Math.sin(i / 17) }));
           if (!_先) { _投 = _t投; _ch.port2.postMessage(0); }
           if (n < 終) requestAnimationFrame(f);
-          else { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1, clientX: cx, clientY: cy })); ok(間.slice(2)); }
+          else { window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 1, clientX: cx, clientY: cy })); 戻す包み(); ok(間.slice(2)); }
         };
         requestAnimationFrame(f);
       });
@@ -9264,16 +9323,42 @@ window.App = function App() {
         ['そのまま（最後にもう一度）', () => []],
         ['ぜんぶ隠す', () => [...cab.querySelectorAll('[data-terrain-canvas],[data-ground-paint-gl],[data-terrain-gl],[data-cab-solids-gl],[data-cab-solids-canvas],svg'), ...他の窓()]],
       ];
+      // 【短い自己診断・2026-12-12 ユーザー報告「おせぇ」（自己診断の表: そのまま 42fps と 22fps・0fps の行が2つ・表の下が切れる）】
+      //   上の表は行が36あり、「約30秒」と出しながら実際は2分以上かかった（以前の描き方に切り替える2行は建物3.5万件で画面が止まり 0fps）。
+      //   以前の描き方との比べは答えが出たので外し、今の重さを分ける行だけにする。「そのまま」は最初・途中・最後の3回測り、真ん中の値を基準にする
+      //   （1回だけだと測るたびのばらつき〔42 と 22〕で結論を誤る）。旗 window.__PERF_PROBE_SHORT === false で従来の表（全部の行）
+      const _短 = !(window.__PERF_PROBE_SHORT === false);
+      const 案短 = [
+        ['そのまま', () => []],
+        ['ほかの窓をすべて隠す', 他の窓],
+        ['平面図だけ隠す', 窓の('plan')],
+        ['地面の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-gl]')]],
+        ['道路・水面の描画面を隠す', () => [...cab.querySelectorAll('[data-terrain-canvas],[data-ground-paint-gl]')]],
+        ['そのまま（2回目）', () => []],
+        ['建物の GPU 描画面を隠す', () => [...cab.querySelectorAll('[data-cab-solids-gl],[data-cab-solids-canvas]')]],
+        ['3次元図の線・文字（SVG）を隠す', () => [...cab.querySelectorAll('svg')]],
+        ['地面と建物を半分の細かさで描く', 旗('__CAB_GL_SCALE', 0.5)],
+        ['地面を GPU で描く仕事を止める', 旗('__PROBE_SKIP_TERRAIN_GL', true)],
+        ['道路・水面を GPU で描く仕事を止める', 旗('__PROBE_SKIP_PAINT_GL', true)],
+        ['建物を GPU で描く仕事を止める', 旗('__PROBE_SKIP_SOLIDS_GL', true)],
+        // 何も描いていない2Dの描画面を重ね合わせから外した（_空の2D面を隠す）。外す前と比べる
+        ['空の2D描画面も重ねる（12/12 までの描き方）', 旗('__HIDE_EMPTY_2D_CANVAS', false)],
+        ['そのまま（3回目）', () => []],
+        ['ぜんぶ隠す', () => [...cab.querySelectorAll('[data-terrain-canvas],[data-ground-paint-gl],[data-terrain-gl],[data-cab-solids-gl],[data-cab-solids-canvas],svg'), ...他の窓()]],
+      ];
+      const 使う案 = _短 ? 案短 : 案;
+      const 約 = Math.round((使う案.length * (秒 + 0.95) + 秒 + 0.5) / 5) * 5;
+      札.textContent = '自己診断中…（約' + 約 + '秒・画面に触らず、マウスも動かさないでください）';
       const 結果 = [];
       try {
         // 【空回し・2026-12-08】最初の1回は、立ち上がりの重い仕事（並べ直しの準備など）が混ざって測り損ねる（利用者の表で「そのまま」1fps）。
         //   測らずに1回回してから測り始める。旗 window.__PERF_PROBE_WARMUP = false で従来（空回ししない）
         if (!(window.__PERF_PROBE_WARMUP === false)) {
-          札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）\n準備（測らずに1回回す）';
+          札.textContent = '自己診断中…（約' + 約 + '秒・画面に触らず、マウスも動かさないでください）\n準備（測らずに1回回す）';
           await 回す(); await 待つ(500);
         }
-        for (const [名, 選ぶ, 空回し] of 案) {
-          札.textContent = '自己診断中…（約30秒・画面に触らず、マウスも動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
+        for (const [名, 選ぶ, 空回し] of 使う案) {
+          札.textContent = '自己診断中…（約' + 約 + '秒・画面に触らず、マウスも動かさないでください）\n' + 結果.map(x => x.表).join('\n') + '\n測っている: ' + 名;
           const 選 = 選ぶ();
           const 旗戻し = 選.filter(x => x && x.__旗戻し).map(x => x.__旗戻し);
           const 戻す0 = 隠す(選.filter(x => x && !x.__旗戻し));
@@ -9287,6 +9372,7 @@ window.App = function App() {
           try { if ((PerformanceObserver.supportedEntryTypes || []).includes('long-animation-frame')) {
             _obs = new PerformanceObserver((l) => { for (const e of l.getEntries()) 長.push(e); }); _obs.observe({ type: 'long-animation-frame', buffered: false }); } } catch (e) { _obs = null; }
           const 間 = await 回す();
+          const 描ms = 間.length ? 計.描 / (間.length + 2) : 0, 待ms = 間.length ? 計.待 / (間.length + 2) : 0;
           await 待つ(50);
           if (_obs) { try { for (const e of _obs.takeRecords()) 長.push(e); } catch (e) {} _obs.disconnect(); }
           戻す();
@@ -9307,21 +9393,26 @@ window.App = function App() {
             const n = Math.max(1, 間.length); 主 = 合 / n; 脚 /= n; 配塗 /= n;
           }
           const 重上 = [...重].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => k + ' ' + (v / Math.max(1, 間.length)).toFixed(0) + 'ms');
+          // 主スレッド（1コマあたり）＝マウスの処理と作り直し＋コマの初めの描画＋時間待ちの仕事。数えないとき（旗）は従来どおり長いコマの記録と比べた大きい方
+          const 主計 = _数える ? (内中 + 描ms + 待ms) : Math.max(内中, 脚 || 0);
           結果.push({ 名, fps, 中央ms: +中.toFixed(1), ページの中ms: +内中.toFixed(1), 遅いコマ: 遅, コマ: 間.length,
+            描画ms: +描ms.toFixed(1), 時間待ちms: +待ms.toFixed(1), 主計ms: +Math.max(主計, 脚 || 0).toFixed(1),
             主スレッドms: 主 == null ? null : +主.toFixed(1), スクリプトms: +脚.toFixed(1), 配置と塗りms: +配塗.toFixed(1), 重かった仕事: 重上,
             長いコマ: 長.length,
             // 主スレッド＝マウスを動かしてから、それで走った作り直し・描画が終わるまで（1コマの中央値）。残りは GPU・合成の待ち
             // 【主スレッドは「長いコマ」の記録も見る・2026-12-09】知らせ（MessageChannel）はコマの描画（requestAnimationFrame の中の仕事）より前に届くので、
             //   描画の呼び出しの中の計算を数えていなかった（利用者の表: 主スレッド 7ms なのに FrameRequestCallback 165ms＝実際は計算が重かった）。
             //   長いコマの記録のうちスクリプトの時間（1コマあたり）と比べて大きい方を出す（記録の長さそのものは描き終わりの待ちも含むので使わない）
-            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・主スレッド ' + Math.max(内中, 脚 || 0).toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
+            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・主スレッド ' + Math.max(主計, 脚 || 0).toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
         }
       } finally {
         setCamAnglesSafe(元のカメラ[0], 元のカメラ[1]); setCamZoomSafe(元のカメラ[2]); setCamPanSafe(元のカメラ[3], 元のカメラ[4]);
       }
       // 「そのまま」は最初と最後の2回。速い方を基準にする（片方だけ測り損ねても結論を誤らない）
       const 素ら = 結果.filter(x => /^そのまま/.test(x.名));
-      const 素 = 素ら.slice().sort((a, b) => b.fps - a.fps)[0] || 結果[0];
+      // 短い表では3回の真ん中を基準にする（速い方だと、たまたま速かった1回で他の行の効き目を小さく見誤る）
+      const 素 = (_短 && 素ら.length >= 3) ? 素ら.slice().sort((a, b) => a.fps - b.fps)[Math.floor(素ら.length / 2)]
+        : (素ら.slice().sort((a, b) => b.fps - a.fps)[0] || 結果[0]);
       const 基 = 素 ? 素.fps : 0;
       const ばらつき行 = 素ら.length >= 2 ? ('\n「そのまま」は最初と最後に2回測った（' + 素ら.map(x => x.fps + ' fps').join('・') + '）'
         + (Math.min(...素ら.map(x => x.fps)) < 基 * 0.7 ? '＝測るたびにばらついている。速い方を基準にした' : '')) : '';
@@ -9334,15 +9425,37 @@ window.App = function App() {
       const 効 = 結果.slice(0, -1).filter(x => !/^そのまま/.test(x.名) && x.fps >= 基 * 1.5 && x.fps - 基 >= 5).sort((a, b) => b.fps - a.fps);
       const 結論 = 効.length ? ('→ いちばん効いたのは「' + 効[0].名 + '」') : (結果.length && 結果[結果.length - 1].fps < 基 * 1.5 ? '→ 隠しても速くならない（描画面や窓ではなく、計算か画面全体の大きさが効いている）' : '→ 1つでは決まらない（複数が少しずつ効いている）');
       札.style.pointerEvents = 'auto';
-      const 素主 = 素 ? Math.max(素.ページの中ms, 素.スクリプトms || 0) : 0;   // 描画の呼び出しの中の計算も入れる（上の表と同じ）
+      const 素主 = 素 ? (素.主計ms != null ? 素.主計ms : Math.max(素.ページの中ms, 素.スクリプトms || 0)) : 0;   // 描画の呼び出しの中の計算も入れる（上の表と同じ）
       const 外 = 素 ? Math.max(0, 素.中央ms - 素主) : 0;
-      const 内訳行 = 素 ? ('\n「そのまま」の1コマ ' + 素.中央ms.toFixed(0) + 'ms のうち、主スレッド ' + 素主.toFixed(0) + 'ms・それ以外（GPU・合成の待ち）' + 外.toFixed(0) + 'ms'
+      const 内訳行 = 素 ? ('\n「そのまま」の1コマ ' + 素.中央ms.toFixed(0) + 'ms のうち、主スレッド ' + 素主.toFixed(0) + 'ms'
+          + (_数える ? '（マウスの処理と作り直し ' + 素.ページの中ms.toFixed(0) + 'ms・描画の計算 ' + 素.描画ms.toFixed(0) + 'ms・時間待ちの仕事 ' + 素.時間待ちms.toFixed(0) + 'ms）' : '')
+          + '・それ以外（GPU・合成の待ち）' + 外.toFixed(0) + 'ms'
           + (外 > 素主 ? '＝重さは GPU・合成の側' : '＝重さは主スレッド（計算）の側')
           + (素.長いコマ ? '\n主スレッドが50ms以上かかったコマ ' + 素.長いコマ + '/' + 素.コマ + '（そのコマで重かった仕事: ' + (素.重かった仕事.join('・') || '—') + '）'
-            : (素.主スレッドms == null ? '\n（主スレッドの仕事の内訳はこのブラウザでは出せません。Chrome 123 以降）' : '\n主スレッドが50ms以上かかったコマは無し'))) : '';
+            : (素.主スレッドms == null ? '\n（主スレッドの仕事の内訳はこのブラウザでは出せません。Chrome 123 以降）'
+              // 長いコマの記録が1つも来なかったのに主スレッドが50msを超えている＝記録が取れていない（画面に描かないとき等）。「無し」と書くと上の内訳と食い違う
+              : ((素.主計ms || 0) > 50 ? '\n（長いコマの記録は取れませんでした。主スレッドの重さは上の内訳を見てください）' : '\n主スレッドが50ms以上かかったコマは無し')))) : '';
+      const 環境行 = '\nGPU ' + GPU名.slice(0, 70) + (ソフト ? '（★GPU を使っていない＝CPU でまねて描いている）' : '')
+        + '\n画面 ' + innerWidth + '×' + innerHeight + '・倍率 ' + (window.devicePixelRatio || 1) + '・3次元図 ' + Math.round(r.width) + '×' + Math.round(r.height);
+      if (_短) {
+        // 【要点を上に・2026-12-12】画面写真で表の下（GPU・画面の大きさ・止まったコマの理由）が切れていた。要点と環境を先に、行の表を後に出す
+        let 建物数 = null;
+        try { if (typeof window.__buildingsForCheck === 'function') 建物数 = window.__buildingsForCheck().length; } catch (e) { 建物数 = null; }
+        const 素ms = 素 ? 素.中央ms : 0;
+        // 各行が「そのまま」（真ん中）より1コマ何 ms 速くなったか。ばらつきより小さい差は「差なし」とみなす
+        const 幅ms = 素ら.length >= 2 ? Math.max(...素ら.map(x => x.中央ms)) - Math.min(...素ら.map(x => x.中央ms)) : 0;
+        const 縮 = 結果.filter(x => !/^そのまま|^ぜんぶ隠す/.test(x.名)).map(x => ({ 名: x.名, 減: 素ms - x.中央ms })).filter(x => x.減 > Math.max(2, 幅ms)).sort((a, b) => b.減 - a.減);
+        const 結論2 = 縮.length ? ('→ 1コマが縮んだ順: ' + 縮.slice(0, 3).map(x => '「' + x.名 + '」−' + x.減.toFixed(0) + 'ms').join('・'))
+          : '→ どの行も「そのまま」のばらつき（' + 幅ms.toFixed(0) + 'ms）より縮まなかった';
+        const ばらつき行2 = 素ら.length >= 2 ? ('\n「そのまま」を' + 素ら.length + '回測った（' + 素ら.map(x => x.fps + ' fps').join('・') + '）。真ん中の ' + (素 ? 素.fps : 0) + ' fps を基準にした') : '';
+        札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）'
+          + (建物数 != null ? '\n建物 ' + 建物数.toLocaleString() + ' 件' : '') + 環境行
+          + ばらつき行2 + 内訳行 + '\n' + 結論2
+          + '\n── 行ごと ──\n' + 結果.map(x => x.表).join('\n')
+          + '\n（この表の画面写真を送ってください。押すと閉じる）';
+      } else
       札.textContent = '自己診断の結果（3次元図を回したときのコマの速さ）\n' + 結果.map(x => x.表).join('\n') + '\n' + 結論 + ばらつき行 + 内訳行
-        + '\nGPU ' + GPU名.slice(0, 70) + (ソフト ? '（★GPU を使っていない＝CPU でまねて描いている）' : '')
-        + '\n画面 ' + innerWidth + '×' + innerHeight + '・倍率 ' + (window.devicePixelRatio || 1) + '・3次元図 ' + Math.round(r.width) + '×' + Math.round(r.height)
+        + 環境行
         + '\n（この表の画面写真を送ってください。押すと閉じる）';
       札.onclick = () => 札.remove();
       window.__perfProbeResult = 結果; window.__perfProbeGPU = GPU名;
@@ -11131,6 +11244,8 @@ window.App = function App() {
   //   8m より短い橋の部分は切り分けない（ちらつき防止）。塗りと地面を合わせる範囲が同じこれを使う。
   //   旗 window.__ROAD_EDGE_SPLIT_AT_BRIDGE === false で従来（切り分けない）
   const _縁を分けた控え = useRef(new WeakMap());
+  // 道路・水面の面ごとの「地面から浮いた量（m）」の控え（粗い地形と細かい地形で作り直すとき、網と地面が同じなら使い回す・2026-12-12）
+  const _持ち上げの控え = useRef(new WeakMap());
   const roadPaintSplitAtBridges = (items) => {
     const 網 = roadNet;
     if (!網 || !網.辺 || !網.辺.some(g => g.種 === 1) || (typeof window !== 'undefined' && window.__ROAD_EDGE_SPLIT_AT_BRIDGE === false)
@@ -12827,7 +12942,17 @@ window.App = function App() {
   // 同じ式を書き足して回避してはいけない（投影の実装は project3D 1本のまま）
   const _mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
   // 呼んだ時点のカメラで投影する（参照は不変）。カメラで結果が変わるメモは cam を依存に入れること
-  const proj = useCallback((px, py, pz) => project3D(px, py, (pz||0) * _mpp, ..._camNow()), []);
+  // 【係数はカメラが変わったときだけ作る・2026-12-12 ユーザー報告「おせぇ」】proj は回している間に1コマ数千回呼ばれる（名前の升の四隅・格子の線・面の部品）。
+  //   呼ぶたびにカメラの配列を作り、三角関数4つと関数を作り直していた（実測: 5km 四方で4倍に寄って回すと makeProjector だけで1コマ約1ms＋そのごみの片付け）。
+  //   カメラの値（camStore の中身）は変わるたびに別の物になるので、同じ物の間は作った係数（makeProjector の戻り）を使い回す。式は同じ project3D 1本。
+  //   範囲の大きさ・縮尺（TW・TH・METERS_PER_PX）は読み込みのときに決まる定数。旗 window.__PROJ_CACHE === false で従来（呼ぶたびに作る）
+  const _projCacheRef = useRef({ c: null, P: null });
+  const proj = useCallback((px, py, pz) => {
+    if (typeof window !== 'undefined' && window.__PROJ_CACHE === false) return project3D(px, py, (pz||0) * _mpp, ..._camNow());
+    const c = camStore.get(), R = _projCacheRef.current;
+    if (R.c !== c || !R.P) { R.c = c; R.P = makeProjector(c.camAz, c.camEl, c.camZoom, c.camPanX, c.camPanY); }
+    return R.P(px, py, (pz||0) * _mpp);
+  }, []);
 
   // ── 床置き機器の箱を3次元図のcanvasへ描く・2026-09-04 ──
   // 【症状】手前にあるはずの機器が、奥の盤に隠れる。
@@ -13714,6 +13839,13 @@ window.App = function App() {
     if (!b) { _terrainWhy('3次元図の大きさが取れない（窓が畳まれている等）'); return; }
     const t0 = performance.now();
     const { ctx } = b;
+    _塗絵の今Ref.current = false;
+    // 道路・水面の絵の鍵（元の面・道路と鉄道の網・図面の大きさ）。どちらの細かさの控えから焼いても真上から見た形は同じ。
+    //   色は元の面が持つ（設定では変わらない）ので、地面の色や陰影の設定を変えても焼き直さない
+    const _塗絵の鍵 = () => [_objId(groundAreasShown), _objId(roadNet), _objId(railNet), TW, TH,
+      (typeof window !== 'undefined' && window.__GROUND_CLIP_SHEET === false) ? 0 : 1].join('|');
+    const _山で隠す設定 = () => uiSettingValue(uiSettings, 'cabHillHide') === 1
+      && !(typeof window !== 'undefined' && (window.__CAB_HILL_HIDE === false || window.__GROUND_PAINT_HILL_HIDE === false || window.__GROUND_PAINT_GL === false));
     // 【地形が無くても塗る面は出す・2026-11-24 Codex監査の条件(e)】
     //   平面図には出るのに3次元図だけ消えると「片方の窓にしか出ない」になる。
     //   地形が無いときは terrainZAt が 0 を返すので、高さ0の地面に塗るのと同じ。
@@ -13736,6 +13868,7 @@ window.App = function App() {
     const _地面の投影 = _速proj ? ((x, y, z) => _P(x, y, (z || 0) * _mpp)) : proj;
     if (!_面あり && !_塗りあり) {
       ctx.restore();
+      _空の2D面を隠す(cv, false);
       // 【描く物が無くなったら GPU の絵も消す・2026-12-01 ユーザー報告「消した後道路とかの残骸が残ってる」】
       //   地面も塗りも無いときはここで戻るが、地面と道路・水面の WebGL の canvas は前の絵を持ったままだった
       //   （地面を作らずに建物を取り込んで消すと、道路の絵だけ残って、カメラを動かすとずれて見えた）。旗 window.__CLEAR_GL_WHEN_EMPTY = false で従来
@@ -14005,12 +14138,29 @@ window.App = function App() {
               return _cabBgFor(G, _M, b, 色, _zlo);
             } catch (e) { return null; } })();
             if (typeof window !== 'undefined') window.__cabBgInfo = _背景 ? { 設定: _cabBgMode(), 地図の枚数: _背景.枚数, 欠け: _背景.欠け, z: _背景.z || null, 種類: _背景.種類 || null, 覚えた: cabBgTilesRef.current.size } : { 設定: _cabBgMode(), 描いた: false };   // 観測（製品は読まない）
+            // 道路・水面の絵を重ねるか: 絵が今の形で焼けていて、山で隠す設定で、絵の1画素が画面の1画素以下に写るとき（引いているとき）。
+            //   平行投影なので画面の何画素かは倍率だけで決まる。旗 window.__PAINT_TOP_TEX === false で従来（いつも型抜きで描く）・__PAINT_TOP_TEX_PX で境の画素
+            const _塗絵 = (() => { try {
+              if (typeof window !== 'undefined' && window.__PAINT_TOP_TEX === false) return null;
+              if (!_塗りあり || !G.塗絵 || G.塗絵.版 !== _塗絵の鍵() || !_山で隠す設定()) return null;
+              const _sc = Math.min(b.cw / CAB_W, b.ch / CAB_H), 画素 = (_c5g[2] || 1) * _sc * (b.dpr || 1) * _cabGLScale();
+              const 絵の画素 = Math.max(TW, TH) / G.塗絵.size;
+              const 境 = (typeof window !== 'undefined' && Number.isFinite(window.__PAINT_TOP_TEX_PX) && window.__PAINT_TOP_TEX_PX > 0) ? window.__PAINT_TOP_TEX_PX : 1;
+              const 寄せ = (typeof window !== 'undefined' && Number.isFinite(window.__PAINT_TOP_TEX_BIAS)) ? window.__PAINT_TOP_TEX_BIAS : 0;
+              // 絵に入れた面の地面からの差（1m 以下）も画面で境の画素以下のときだけ（寄ると差が見える＝型抜きに戻す）
+              //   旗 window.__PAINT_TOP_TEX_LIFT_PX === false でこの条件を外す（切り分け用）
+              const 差の画素 = (typeof window !== 'undefined' && window.__PAINT_TOP_TEX_LIFT_PX === false) ? 0 : ((G.塗絵.持ち上げm || 0) * (terrainExag || 1) * (_terrainMToPx() || 1)) * 画素;
+              if (typeof window !== 'undefined') window.__paintTopTexWhy = { 写る: +(絵の画素 * 画素).toFixed(3), 差の画素: +差の画素.toFixed(3), 持ち上げm: G.塗絵.持ち上げm || 0 };   // 観測（製品は読まない）
+              return (絵の画素 * 画素 <= 境 && 差の画素 <= 境) ? { 幅: TW, 高さ: TH, a: 0.7, 寄せ, 絵の画素に写る画素: +(絵の画素 * 画素).toFixed(3), 差の画素: +差の画素.toFixed(3) } : null;
+            } catch (e) { return null; } })();
             _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
-            Object.assign({ 遠絵: _遠, 背景: _背景 }, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
+            Object.assign({ 遠絵: _遠, 背景: _背景, 塗絵: _塗絵 }, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
               (_細 && _細段) ? { 細段: _細段 } : null,
               (_細 && _細の面陰 && typeof LIGHT !== 'undefined') ? { 面陰: { 強, 平: LIGHT[2], 光: LIGHT,
                 幅: Math.max(1e-6, ((typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_SHADE_SLOPE)) ? Math.max(0.01, window.__TERRAIN_SHADE_SLOPE) : SHADE_REF_SLOPE) * Math.hypot(LIGHT[0], LIGHT[1])) } } : null,
               _地形を不透明に() ? { 下地: [..._地形の下地色(), 0.7] } : null));
+            _塗絵の今Ref.current = !!(_塗絵 && _gl描いた && G.塗絵を貼った);
+            if (typeof window !== 'undefined') window.__paintTopTexNow = { 使った: _塗絵の今Ref.current, 写る: _塗絵 ? _塗絵.絵の画素に写る画素 : null, 焼いた: G.塗絵 ? G.塗絵.size : 0 };   // 観測（製品は読まない）
           }
           if (typeof window !== 'undefined') window.__terrainGLLines = G.線数 || 0;   // 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
         }
@@ -14201,6 +14351,47 @@ window.App = function App() {
         const _鉄道トンネルのz = _鉄道トンネルの深さ ? (x, y) => { const r = railNet.引く(x, y, _鉄道の余白, (k) => k === 2);
           return r ? (r.z - (terrainDraw.baseElev || 0)) * (terrainExag || 1) * (_terrainMToPx() || 1) : _zAt(x, y); } : null;
         const _乗せる閉鉄道トンネル = _鉄道トンネルのz ? (R) => terrainDrapeRing(R, terrainDraw, TW, TH, _div, _鉄道トンネルのz, _許容) : _乗せる閉;
+        // 【地面から浮いた面を高さで見分ける・2026-12-12】橋の印が無くても、網の高さ（橋の取り付け・地面を合わせていない区間）で
+        //   地面より浮いた（沈んだ）面は、引いて見たとき地面に重ねる絵に入れず型抜きで描く（絵は地面の高さに貼るので、
+        //   ほぼ真上から見ても橋のそばの道路が地面の高さに落ちて二重に見えた＝実測）。
+        //   見分けは元の輪（起伏に乗せる前）を約5mごとに網で引き、網の高さを使う点で地面（細かさの段によらない一番細かい高さ）との差を見る
+        //   ＝粗い地形と細かい地形のどちらの控えでも同じ答え（絵の中身と型抜きで描く面がそろう）。
+        //   旗 window.__PAINT_LIFT_BY_HEIGHT === false で従来（橋の印だけ）・__PAINT_LIFT_TOL_M で差の許し（既定 1m）
+        const _浮きを高さで = !_旗('__PAINT_LIFT_BY_HEIGHT');
+        const _浮きの許しm = (typeof window !== 'undefined' && Number.isFinite(window.__PAINT_LIFT_TOL_M) && window.__PAINT_LIFT_TOL_M >= 0) ? window.__PAINT_LIFT_TOL_M : 1;
+        const _地面m = (x, y) => terrainZAt(terrainDraw, TW, TH, x, y, 1, 1, 8192) + (terrainDraw.baseElev || 0);
+        const _面の持ち上げ = (輪, 鉄, 種) => {
+          const 網 = 鉄 ? railNet : roadNet;
+          if (!網 || !Array.isArray(輪) || 輪.length < 3) return 0;
+          const 地面へ = 鉄 ? (_地面へ && _鉄道で地面を合わせる) : _地面へ, 余白 = 鉄 ? _鉄道の余白 : _道路の余白;
+          const 刻 = 5 / (_mpp || 0.1);
+          // 地面を合わせてあれば、浮くのは橋の辺の高さを拾う点だけ＝橋の辺の箱（引く余白込み）に重ならない面は調べない（5km で面を作る時間が約2秒増えた）
+          if (地面へ) {
+            let 箱ら = _橋の箱.get(網);
+            if (!箱ら) { const 足 = 余白 + 15 / (網.mpp || 0.1); 箱ら = [];
+              for (const g of (網.辺 || [])) if (g.種 === 1) { const r = g.hw + 足; 箱ら.push(Math.min(g.ax, g.bx) - r, Math.min(g.ay, g.by) - r, Math.max(g.ax, g.bx) + r, Math.max(g.ay, g.by) + r); }
+              _橋の箱.set(網, 箱ら); }
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            for (const p of 輪) { if (p.x < x0) x0 = p.x; if (p.x > x1) x1 = p.x; if (p.y < y0) y0 = p.y; if (p.y > y1) y1 = p.y; }
+            let 重なる = false;
+            for (let k = 0; k < 箱ら.length; k += 4) if (箱ら[k] <= x1 && 箱ら[k + 2] >= x0 && 箱ら[k + 1] <= y1 && 箱ら[k + 3] >= y0) { 重なる = true; break; }
+            if (!重なる) return 0;
+          }
+          let 最 = 0;
+          for (let i = 0; i < 輪.length; i++) {
+            const p = 輪[i], q = 輪[(i + 1) % 輪.length];
+            const m = Math.min(32, Math.max(1, Math.ceil(Math.hypot(q.x - p.x, q.y - p.y) / 刻)));
+            for (let k = 0; k < m; k++) {
+              const x = p.x + (q.x - p.x) * k / m, y = p.y + (q.y - p.y) * k / m;
+              const r = roadPaintNetPick(網, x, y, 余白, 種);
+              if (!r || (地面へ && r.種 !== 1)) continue;
+              const d = Math.abs(r.z - _地面m(x, y)); if (d > 最) 最 = d;
+            }
+          }
+          return 最;
+        };
+        let _絵の持ち上げ = 0, _高さで浮いた = 0, _持ち上げms = 0;
+        const _橋の箱 = new Map();
         const 面ら = [];
         for (const a of roadPaintSplitAtBridges(groundAreasShown)) {
           if (!a) continue;
@@ -14221,7 +14412,8 @@ window.App = function App() {
           const _乗 = _透前 ? (_鉄 ? _乗せる閉鉄道トンネル : _乗せる閉トンネル) : (_種 ? (_鉄 ? _乗せる閉鉄道ら[_種] : _乗せる閉道ら[_種]) : _乗せる閉);
           _今の面 = a;
           // 形は gsiPaintRings（地面を合わせる範囲と同じ形）
-          if (_輪あり || _後で刻む) { const _形 = gsiPaintRings(a, _px); 輪3 = _形 ? _乗(_形[0]) : null; }
+          let _元の輪 = null;
+          if (_輪あり || _後で刻む) { const _形 = gsiPaintRings(a, _px); _元の輪 = _形 ? _形[0] : null; 輪3 = _形 ? _乗(_形[0]) : null; }
           else {
             const 刻 = (typeof terrainResample === 'function') ? terrainResample(a.中心線, terrainDraw, TW, TH, _div) : a.中心線;
             輪 = gsiBandRing(刻, (a.幅m || 2) / _px);
@@ -14236,11 +14428,25 @@ window.App = function App() {
           if (_穴を抜く) for (const Q of a.穴) { if (!Array.isArray(Q) || Q.length < 3) continue; 穴++; 輪ら.push(_乗(Q)); }
           // 透かす … トンネルの破線（山の中を通る＝山で隠すにしても透けて見える）。zf … 面の高さの引き方（山で隠すときの被せに使う）
           const _透 = _透前;
-          面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く, 透かす: _透, 元: { layer: a.layer, 種別: a.種別, ft: a.ftCode, 種: _種, 含む橋: a.含む橋 === true },
+          // 浮く … 橋を含む面（谷の上を渡る）。引いて見たとき地面に重ねる道路・水面の絵には入れず、型抜きで描く（地面に貼ると谷底に落ちて見える・2026-12-12）。
+          //   取り込んだデータの印で決める（細かい地形と粗い地形のどちらの控えでも同じ＝絵の中身がそろう）
+          let _持ち上げ = 0;
+          if (_浮きを高さで && !_透 && _種) {
+            const 控 = _持ち上げの控え.current.get(a), 網 = _鉄 ? railNet : roadNet, 地 = terrainDraw.elevations;
+            if (控 && 控.網 === 網 && 控.地 === 地 && 控.種 === _種 && 控.へ === _地面へ) _持ち上げ = 控.v;
+            else { const _t = performance.now(); _持ち上げ = _面の持ち上げ(_元の輪 || 輪3, _鉄, _種); _持ち上げms += performance.now() - _t; _持ち上げの控え.current.set(a, { 網, 地, 種: _種, へ: _地面へ, v: _持ち上げ }); }
+          }
+          const _浮 = !_透 && (a.含む橋 === true || _持ち上げ > _浮きの許しm);
+          if (_浮 && a.含む橋 !== true) _高さで浮いた++;
+          if (!_浮 && !_透 && _持ち上げ > _絵の持ち上げ) _絵の持ち上げ = _持ち上げ;
+          面ら.push({ 輪ら, 穴, 色: a.color || '#9CA3AF', 偶奇: !!_穴を抜く, 透かす: _透, 浮く: _浮, 元: { layer: a.layer, 種別: a.種別, ft: a.ftCode, 種: _種, 含む橋: a.含む橋 === true, 持ち上げm: +_持ち上げ.toFixed(2) },
             zf: _透 ? (_鉄 ? _鉄道トンネルのz : _トンネルのz) : (_種 ? (_鉄 ? _鉄道のz被せら[_種] : _道路のz被せら[_種]) : _zAt) });
         }
         乗 = { t: terrainDraw, g: groundAreasShown, n: roadNet, rn: railNet, 鍵: _鍵, 切り: _形で切る ? _乗せる閉(_形で切る) : null, 面ら, 作った: ((乗 && 乗.作った) || 0) + 1,
+          絵の持ち上げm: _絵の持ち上げ, 高さで浮いた: _高さで浮いた,
           点: 面ら.reduce((a2, f) => a2 + f.輪ら.reduce((b2, R) => b2 + R.length, 0), 0), ms: +(performance.now() - _乗t0).toFixed(0) };
+        if (typeof window !== 'undefined') { window.__paintDrapeInfo = { ms: 乗.ms, 持ち上げms: +_持ち上げms.toFixed(0), 面: 面ら.length, 高さで浮いた: _高さで浮いた, 絵の持ち上げm: +_絵の持ち上げ.toFixed(2), 細かい: !!_塗りの細かさ };   // 観測（製品は読まない）
+          window.__paintDrapeLog = (window.__paintDrapeLog || []).concat([window.__paintDrapeInfo]).slice(-8); }
         _乗の箱.current = 乗;
         if (typeof window !== 'undefined') window.__roadDrapeInfo = { 道路の高さで乗せた点: _道路で乗せた, 網の外の点: _道路の外, 網: !!roadNet, トンネルの区間に当たった点: _道路の観測 ? _トンネルを避けた : null, いちばん違う点: _道路の観測 ? _道路の差 : null, 入口の先を切った点: _道路の観測 ? _入口の先 : null, 入口でいちばん違う点: _道路の観測 ? _入口の差 : null, 橋に近く通常の道路と3m超違う点: _道路の観測 ? _橋の下 : null, 橋でいちばん違う点: _道路の観測 ? _橋の差 : null, 橋の内訳: _道路の観測 ? _橋の下の内訳 : null,
           直した後も橋の高さを拾った点: _道路の観測 ? _橋の下_後 : null, 直した後でいちばん違う点: _道路の観測 ? _橋の差_後 : null, 面の種類で絞る: _橋で絞る, 種で絞った: !!_トンネル以外, 入口の先を切る: !!_入口の先を切る, 地面に乗せる: _地面へ, 地面に乗せた点: _地面に乗せた点 };   // 観測（製品は読まない）
@@ -14328,10 +14534,38 @@ window.App = function App() {
             const _padp = Math.max(1, (zF - zN) * 0.1);
             const _Mp = makeProjMatrix(_c5p[0], _c5p[1], _c5p[2], _c5p[3], _c5p[4],
               { cw: b.cw, ch: b.ch, zNear: zN - _padp, zFar: zF + _padp, zMul: _塗りの高さ倍 });
-            groundPaintGLDraw(PG, 口, _Mp, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
+            // 自己診断の切り分け用（製品は立てない）: 道路・水面を GPU で描く仕事そのものを止める
+            let _描いた束 = 0;
+            if (typeof window !== 'undefined' && window.__PROBE_SKIP_PAINT_GL === true) groundPaintGLClear(PG);
+            // 地面に道路・水面の絵を重ねたコマは、トンネルの破線（透かす束）と橋（浮く束）だけ描く（山を透かして見せる物・地面から浮いた物は絵にできない）
+            //   橋など地面から浮いた面（浮く束）も絵に入れていないので、ここで型抜きで描く（山で隠すのは今までどおり）
+            else if (_塗絵の今Ref.current) _描いた束 = groundPaintGLDraw(PG, 口, _Mp, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
+              { 縁: !_旗('__GROUND_AREA_SEAM_STROKE'), 絵の外だけ: true, 隠す: _隠す, 被せの段: _隠す && _隠す.段 ? _隠す.段 : null });
+            else
+            _描いた束 = groundPaintGLDraw(PG, 口, _Mp, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
               { 縁: !_旗('__GROUND_AREA_SEAM_STROKE'),   // 継ぎ目隠しの縁取りは canvas 2D と同じ旗
                 切りなし: typeof window !== 'undefined' && window.__GROUND_PAINT_GL_NO_CLIP === true,   // 検査の陽性対照だけが立てる
                 隠す: _隠す, 被せの段: _隠す && _隠す.段 ? _隠す.段 : null });
+            // 何も描かなかったコマ（絵を重ねてトンネルが無い・画面に入る面が無い）は、道路・水面の層も重ね合わせから外す
+            _空の2D面を隠す(groundPaintGLCanvasRef.current, _描いた束 > 0);
+            // 【真上から見た絵を焼く】形が変わったら、止まっているコマで1回だけ焼いて地面の描き方へ渡す（次のコマから使う）。
+            //   焼くのは型抜きと同じ描き方（範囲の形で切る・縁の線）。大きさは 4096 画素四方まで（両方の GPU の上限以下）。焼けなければ型抜きのまま
+            if (!(typeof window !== 'undefined' && window.__PAINT_TOP_TEX === false) && typeof groundPaintGLBakeTop === 'function' && typeof terrainGLSetPaintTex === 'function'
+                && !(typeof window !== 'undefined' && window.__cabMoving) && _山で隠す設定()) {
+              const TG = terrainGLRef.current, 鍵 = _塗絵の鍵(), 焼 = _塗絵の焼きRef.current;
+              if (TG && TG.gl && (!TG.塗絵 || TG.塗絵.版 !== 鍵) && 焼.失敗鍵 !== 鍵) {
+                const _t焼 = performance.now();
+                let 上限 = 4096;
+                try { 上限 = Math.min(上限, PG.gl.getParameter(PG.gl.MAX_TEXTURE_SIZE) || 2048, TG.gl.getParameter(TG.gl.MAX_TEXTURE_SIZE) || 2048); } catch (e) { 上限 = 2048; }
+                let size = 1; while (size * 2 <= 上限) size *= 2;
+                const px = groundPaintGLBakeTop(PG, 口, size, TW, TH, !_旗('__GROUND_AREA_SEAM_STROKE'));
+                const ok = !!px && terrainGLSetPaintTex(TG, px, size, 鍵);
+                if (ok && TG.塗絵) TG.塗絵.持ち上げm = 乗.絵の持ち上げm || 0;
+                if (!ok) 焼.失敗鍵 = 鍵;
+                焼.結果 = { ok, size, ms: Math.round(performance.now() - _t焼), 口, 縮め: (TG.塗絵 && TG.塗絵.縮め) || null, 持ち上げm: +(乗.絵の持ち上げm || 0).toFixed(2), 高さで浮いた: 乗.高さで浮いた || 0 };
+                if (typeof window !== 'undefined') window.__paintTopTexBake = Object.assign({}, 焼.結果, { 回: ((window.__paintTopTexBake || {}).回 || 0) + 1 });   // 観測（製品は読まない）
+              }
+            }
             // 観測（製品は読まない）: 塗りの面の輪の点（間引いて n 個まで）。検査が「山に隠れる点」を調べるのに使う
             if (typeof window !== 'undefined') window.__groundPaintPtsForCheck = (n) => { const out = []; const F = 乗.面ら; let 全 = 0;
               for (const f of F) 全 += f.輪ら[0] ? f.輪ら[0].length : 0;
@@ -14387,6 +14621,8 @@ window.App = function App() {
     // GPU で塗らなかった回は、前の回の塗りが残らないように消す
     if (!_塗りGL描いた && groundPaintGLRef.current && groundPaintGLRef.current.gl && typeof groundPaintGLClear === 'function') groundPaintGLClear(groundPaintGLRef.current);
     ctx.restore();
+    // 2D の描画面に描いたのは、地面か塗りを GPU で描けなかった回だけ
+    _空の2D面を隠す(cv, (_面あり && !_gl描いた) || (_塗りあり && !_塗りGL描いた));
     if (typeof window !== 'undefined') {
       window.__terrainCanvasInfo = {
         描いたカメラ: _camNow().join(','),
@@ -15181,7 +15417,7 @@ window.App = function App() {
     const _v0 = _planVisible(), _o0 = planRotateOrigin || { x: TW / 2, y: TH / 2 };
     return _描き控え('planBldNames', [_cabBldNameGeo(), planZoom, planRotate, _o0.x, _o0.y,
       _v0 ? _v0.x0 : null, _v0 ? _v0.y0 : null, _v0 ? _v0.x1 : null, _v0 ? _v0.y1 : null,
-      uiSettingValue(uiSettings, 'bldNameShow'), hovId, selectedBld, nameFadeStore.get().v], () => _planBldNamesを作る(hovId));
+      uiSettingValue(uiSettings, 'bldNameShow'), hovId, selectedBld, _名前の出入りの数('plan')], () => _planBldNamesを作る(hovId));
   };
   const _planBldNamesを作る = (hovId) => {
     const z = planZoom || 1, deg = planRotate || 0, org = planRotateOrigin || { x: TW / 2, y: TH / 2 };
@@ -15231,7 +15467,7 @@ window.App = function App() {
         const g = _bldNameGeoById(id); if (!g) return null;
         if (vis && (g.x1 < vis.x0 - 40 || g.x0 > vis.x1 + 40 || g.y1 < vis.y0 - 40 || g.y0 > vis.y1 + 40)) return null;
         const c = 回(g.cx, g.cy); return { x: c.x, y: c.y }; });
-      描く = fr.list; if (fr.残り) _名前の出入りを予約();
+      描く = fr.list; if (fr.残り) _名前の出入りを予約('plan');
     }
     if (!描く.length) return null;
     return (<g data-plan-bld-names="1" style={{ pointerEvents: 'none' }}>
@@ -21569,6 +21805,7 @@ window.App = function App() {
       if (cv._描いた) { const c0 = cv.getContext('2d'); c0.setTransform(1, 0, 0, 1, 0, 0); c0.clearRect(0, 0, cv.width, cv.height); cv._描いた = false; }
       if (gcv && gcv._描いた) { solidsGLClear(solidsGLRef.current); gcv._描いた = false; }
       cabSolidsListRef.current = null;
+      _空の2D面を隠す(cv, false);
       return;
     }
     if (_sglOn()) {
@@ -21577,6 +21814,7 @@ window.App = function App() {
       if (ok) {
         // 2D の canvas に前の絵が残っていたら消す（片方だけが描く）
         if (cv._描いた) { const c0 = cv.getContext('2d'); c0.setTransform(1, 0, 0, 1, 0, 0); c0.clearRect(0, 0, cv.width, cv.height); cv._描いた = false; }
+        _空の2D面を隠す(cv, false);
         return;
       }
     }
@@ -21599,6 +21837,7 @@ window.App = function App() {
       if (typeof window !== 'undefined') window.__cabGLDrawn = (window.__cabGLDrawn || 0) + 1;
     }
     const b = _cabCanvasBegin(cv); if (!b) return;
+    _空の2D面を隠す(cv, true);
     const ctx = b.ctx;
     const c5 = _camNow();
     const 立体ら = [solidsShown, csgSolidsShown, sketchSolids, previewSolids];
@@ -24103,7 +24342,7 @@ window.App = function App() {
                       <div style={{ padding: '2px 12px 2px', fontSize: 10, color: '#64748B' }}>重さを調べる</div>
                       <button style={itemStyle(true)} data-perf-probe-btn="1"
                         onClick={() => { setOpenMenu(null); setTimeout(() => { if (window.__perfProbe) window.__perfProbe(); }, 300); }}>
-                        自己診断（3次元図を自動で回して測る・約30秒）</button>
+                        自己診断（3次元図を自動で回して測る・約45秒）</button>
                       <button style={itemStyle(true)} data-perf-hud-btn="1"
                         onClick={() => { setOpenMenu(null); if (window.__perfHud) window.__perfHud(!perfHud); }}>
                         {perfHud ? '速度の表示を消す' : '速度の表示（右上に fps）'}</button>
@@ -27283,14 +27522,7 @@ window.App = function App() {
                 _ugEls.push(<polygon key="ug-floor" points={_ugPts.map(p=>`${p.x},${p.y}`).join(" ")} fill={_ugC(0.55)} stroke={_ugC(0.9)} strokeWidth={1} />);
                 if (camZoom >= 1) {
                   const segs = [];
-                  for (let gx = 0; gx <= _ugGX; gx++) {
-                    const xi = Math.round(TW * gx / _ugGX);
-                    for (const [y0, y1] of _clipAxisLineToPoly(_形, 'x', xi)) segs.push([proj(xi, y0, _ugZ), proj(xi, y1, _ugZ)]);
-                  }
-                  for (let gy = 0; gy <= _ugGY; gy++) {
-                    const yi = Math.round(TH * gy / _ugGY);
-                    for (const [x0, x1] of _clipAxisLineToPoly(_形, 'y', yi)) segs.push([proj(x0, yi, _ugZ), proj(x1, yi, _ugZ)]);
-                  }
+                  for (const L of _格子の線分(_形, _ugGX, _ugGY)) segs.push([proj(L[0], L[1], _ugZ), proj(L[2], L[3], _ugZ)]);
                   _pushGrid(_ugEls, 'ug-g', segs, _ugC(0.7));
                 }
                 return _ugEls;
@@ -27309,14 +27541,7 @@ window.App = function App() {
                 // 地上グリッド（ズームイン時のみ表示）
                 if (camZoom >= 1) {
                   const segs = [];
-                  for (let gx = 0; gx <= _gGX; gx++) {
-                    const xi = Math.round(TW * gx / _gGX);
-                    for (const [y0, y1] of _clipAxisLineToPoly(_形, 'x', xi)) segs.push([proj(xi, y0, 0), proj(xi, y1, 0)]);
-                  }
-                  for (let gy = 0; gy <= _gGY; gy++) {
-                    const yi = Math.round(TH * gy / _gGY);
-                    for (const [x0, x1] of _clipAxisLineToPoly(_形, 'y', yi)) segs.push([proj(x0, yi, 0), proj(x1, yi, 0)]);
-                  }
+                  for (const L of _格子の線分(_形, _gGX, _gGY)) segs.push([proj(L[0], L[1], 0), proj(L[2], L[3], 0)]);
                   _pushGrid(els, 'gnd-g', segs, 'rgba(100,110,130,0.35)');
                 }
                 return els;
@@ -29503,7 +29728,7 @@ window.App = function App() {
               const _bx = _cabBoxSize();
               return [_camNow().join(','), cabSvgScale, _bx.w, _bx.h, _cabBldNameGeo(),
                 uiSettingValue(uiSettings, 'bldNameShow'), _hovBldIdNow, selectedBld, cabOccStore.get(), _cabHillActive(),
-                !!(typeof window !== 'undefined' && window.__cabMoving), _cabOccReady(), 置いた物が入力を受けるか(), _bldNameUnifiedOn(), nameFadeStore.get().v,
+                !!(typeof window !== 'undefined' && window.__cabMoving), _cabOccReady(), 置いた物が入力を受けるか(), _bldNameUnifiedOn(), _名前の出入りの数('cab'),
                 _cabNamesHiddenByOrbit()];
             })(), () => (() => {
               if (typeof pdcLabelMetrics !== 'function') return null;
@@ -29645,7 +29870,7 @@ window.App = function App() {
                   const _fr = pdcNameFadeTrack(_名前の出入りRef.current.cab, _出, performance.now(), (id) => {
                     const g = _bldNameGeoById(id); if (!g) return null; const q = proj(g.cx, g.cy, _bldZPx(g.zTop));
                     if (!(q.x > _vx0 && q.x < _vx1 && q.y > _vy0 && q.y < _vy1)) return null; return { q, x: q.x, y: q.y }; });
-                  _描く = _fr.list; if (_fr.残り) _名前の出入りを予約();
+                  _描く = _fr.list; if (_fr.残り) _名前の出入りを予約('cab');
                 }
                 // 【描く順を名前の鍵でそろえる・2026-12-11】選び直すたびに並び（奥行きの順など）が変わると、React が名前の要素を
                 //   毎コマ並べ替え（差し込み直し）、画面の配置計算が重くなった（実測: 1万棟で回す間に 14,597 回の差し込み）。

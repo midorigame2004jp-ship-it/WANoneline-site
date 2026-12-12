@@ -62,6 +62,8 @@ const _TGL_FS_BODY = [
   'uniform vec2 uFarN;',         // 塊の数（横・縦）
   'uniform sampler2D uFarTex;',  // 上から見た屋根の絵（色に不透明度を掛けた値）
   'uniform sampler2D uFarFlag;', // 塊ごとに絵を貼るか（1×1 画素＝1塊）
+  'uniform vec3 uPaint;',        // x: 道路・水面の絵を重ねるか・y: その不透明度（道路・水面の層の CSS opacity と同じ 0.7）・z: 細かさの段の寄せ（負でくっきり）（2026-12-12）
+  'uniform sampler2D uPaintTex;', // 真上から見た道路・水面の絵（色に不透明度を掛けた値・位置は vFar と同じ）
   'void main() {',
   '  vec4 c = vCol;',
   '  #ifdef FACE_SHADE',
@@ -76,6 +78,7 @@ const _TGL_FS_BODY = [
   '  #endif',
   '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * c.a, c.rgb, uUnder.a), c.a);',
   '  else gl_FragColor = c;',
+  '  if (uPaint.x > 0.5) { vec4 pt = texture2D(uPaintTex, vFar, uPaint.z) * uPaint.y; gl_FragColor = vec4(pt.rgb + gl_FragColor.rgb * (1.0 - pt.a), gl_FragColor.a); }',
   '  #ifdef FAR_TEX',
   '  if (uFar.x > 0.5) {',
   '    vec2 fc = floor(vFar * uFar.yz);',
@@ -124,6 +127,8 @@ const TGL_TEX_FS = [
   'uniform float uMask;',
   'uniform vec4 uUnder;',
   'uniform vec4 uShade;',
+  'uniform vec3 uPaint;',
+  'uniform sampler2D uPaintTex;',
   'void main() {',
   '  vec2 cell = clamp(floor(vG), vec2(0.0), uCells - 1.0);',
   '  vec2 f = vG - cell;',
@@ -137,6 +142,7 @@ const TGL_TEX_FS = [
   '  }',
   '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * c.a, c.rgb, uUnder.a), c.a);',
   '  else gl_FragColor = c;',
+  '  if (uPaint.x > 0.5) { vec4 pt = texture2D(uPaintTex, vFar, uPaint.z) * uPaint.y; gl_FragColor = vec4(pt.rgb + gl_FragColor.rgb * (1.0 - pt.a), gl_FragColor.a); }',
   '  if (uFar.x > 0.5) {',
   '    vec2 fc = floor(vFar * uFar.yz);',
   '    float fl = texture2D(uFarFlag, (fc + 0.5) / uFarN).r;',
@@ -345,6 +351,84 @@ function terrainGLSetFarFlags(G, flags, NX, NY, 鍵) {
   G.遠印 = { tex: t, 鍵, NX, NY };
   return true;
 }
+// ══ 引いて見たときは道路・水面を真上から見た絵にして地面に重ねる・2026-12-12 ユーザー報告「おせぇ」══
+//   ユーザーの言葉「範囲がいくら広くても読み込む範囲を限定したり遠くは画質を落としたりしていつでも速くなるようにしてほしい」。
+//   自己診断（利用者の GPU）で1コマ 24ms のうち GPU 側が 16ms。手元（5km 四方）で GPU の仕事を1つずつ止めると、道路・水面の層が一番重かった
+//   （型を数える扇・地面の奥行き・被せ・縁の線で1コマ約250万点と、扇の重ね塗り）。3次元図は平行投影なので、画面の1画素が何 m かは画面のどこでも同じ。
+//   道路・水面の層（groundPaintGLBakeTop）で範囲全体を真上から見た絵を1回だけ焼き、地面の描き方に渡す。絵の1画素が画面の1画素より細かいとき
+//   （引いているとき）は、地面の色の上にこの絵を重ね（不透明度は層と同じ 0.7）、道路・水面の層はトンネルの破線（透かす束）だけ描く。
+//   山の向こうは地面ごと奥行きで隠れる（山で隠すのときだけ使う）。寄ったら今までどおり型抜きで描く。崖の壁には重ねない
+function terrainGLSetPaintTex(G, px, size, 版) {
+  if (!G || !G.gl) return false;
+  const gl = G.gl;
+  if (G.塗絵 && G.塗絵.版 === 版) return true;
+  const t = (G.塗絵 && G.塗絵.tex) || gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  // 斜めから見ると、絵の細かさの段を粗い方へ選んでぼやける（道路が薄く太く見えた・実測）。使えれば異方性で引く
+  const 異 = gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+  if (異) gl.texParameterf(gl.TEXTURE_2D, 異.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(16, gl.getParameter(異.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1));
+  // 縮めた段（遠くで使う）は、4つの画素の不透明度の一番大きい値を残す（色は不透明度で重みを付けた平均）。
+  //   ふつうの縮め方（平均）だと、画面で1画素より細い道路は背景と混ざって淡く・薄く見える（型抜きは細い道路も1画素で塗る＝実測で道路が淡かった）。
+  //   旗 __PAINT_TOP_TEX_MAXMIP = false で従来（GL の平均で縮める）
+  let 縮め = 'gl';
+  if (!(typeof window !== 'undefined' && window.__PAINT_TOP_TEX_MAXMIP === false) && px && size > 1) {
+    try {
+      let 元 = px, s = size, 段 = 0;
+      while (s > 1) {
+        const n = s >> 1, d = new Uint8Array(n * n * 4), 行 = s * 4;
+        for (let y = 0; y < n; y++) {
+          let i = (2 * y) * 行, o = y * n * 4;
+          for (let x = 0; x < n; x++, i += 8, o += 4) {
+            const a0 = 元[i + 3], a1 = 元[i + 7], a2 = 元[i + 行 + 3], a3 = 元[i + 行 + 7];
+            let m = a0; if (a1 > m) m = a1; if (a2 > m) m = a2; if (a3 > m) m = a3;
+            if (m === 0) continue;
+            const k = m / (a0 + a1 + a2 + a3);
+            let v = (元[i] + 元[i + 4] + 元[i + 行] + 元[i + 行 + 4]) * k; d[o] = v > 255 ? 255 : v + 0.5;
+            v = (元[i + 1] + 元[i + 5] + 元[i + 行 + 1] + 元[i + 行 + 5]) * k; d[o + 1] = v > 255 ? 255 : v + 0.5;
+            v = (元[i + 2] + 元[i + 6] + 元[i + 行 + 2] + 元[i + 行 + 6]) * k; d[o + 2] = v > 255 ? 255 : v + 0.5;
+            d[o + 3] = m;
+          }
+        }
+        段++;
+        gl.texImage2D(gl.TEXTURE_2D, 段, gl.RGBA, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
+        元 = d; s = n;
+      }
+      縮め = 'max';
+    } catch (e) { 縮め = 'gl'; }
+  }
+  if (縮め === 'gl') gl.generateMipmap(gl.TEXTURE_2D);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  G.塗絵 = { tex: t, 版, size, 異方性: !!異, 縮め };
+  return true;
+}
+function terrainGLDropPaintTex(G) {
+  if (!G || !G.gl || !G.塗絵) return;
+  G.gl.deleteTexture(G.塗絵.tex); G.塗絵 = null;
+}
+// その描き方（prog）に道路・水面の絵の値を渡す。paint … { 幅, 高さ, a } か null（重ねない）。絵は画像の口 4。
+//   位置は遠くの屋根の絵と同じ vFar（x/範囲の幅, y/範囲の高さ）なので、重ねるときは uFarMul も入れる（屋根の絵を貼らないときも）
+function _tglPaintUniforms(gl, G, prog, paint) {
+  const 控 = G.塗の口 || (G.塗の口 = new Map());
+  let u = 控.get(prog);
+  if (!u) { const g = (n) => gl.getUniformLocation(prog, n); u = { mul: g('uFarMul'), paint: g('uPaint'), tex: g('uPaintTex') }; 控.set(prog, u); }
+  const 使う = !!(paint && G.塗絵 && u.paint);
+  if (u.paint) gl.uniform3f(u.paint, 使う ? 1 : 0, 使う ? (Number.isFinite(paint.a) ? paint.a : 0.7) : 0, 使う && Number.isFinite(paint.寄せ) ? paint.寄せ : 0);
+  if (u.tex) gl.uniform1i(u.tex, 4);
+  if (使う) {
+    if (u.mul) gl.uniform2f(u.mul, 1 / paint.幅, 1 / paint.高さ);
+    gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, G.塗絵.tex);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+  return 使う;
+}
 // その描き方（prog）に遠くの塊の絵の値を渡す。far … { 幅, 高さ, S, NX, NY } か null（貼らない）。絵は画像の口 2・印は口 3
 function _tglFarUniforms(gl, G, prog, far) {
   const 控 = G.遠の口 || (G.遠の口 = new Map());
@@ -549,6 +633,7 @@ function _tglDrawFineTexChunks(gl, G, L, mat) {
   { const u = I.下地 || [0, 0, 0, 0]; gl.uniform4f(T.uUnder, u[0], u[1], u[2], u[3]); }
   gl.uniform4f(T.uShade, I.強 > 0 ? 1 : 0, I.強 || 0, 0, 1);
   _tglFarUniforms(gl, G, T.prog, L.遠絵);
+  _tglPaintUniforms(gl, G, T.prog, G.今の塗絵 || null);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.colTex); gl.uniform1i(T.uColTex, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, T.shTex); gl.uniform1i(T.uShTex, 1);
   // 頂点の並びは位置だけ（色は画像から）。使わない並びは切る（描いた後に元へ戻す）
@@ -610,6 +695,8 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
   { const u = (opts && opts.下地) || [0, 0, 0, 0]; if (G.uUnder) gl.uniform4f(G.uUnder, u[0], u[1], u[2], u[3]); }
   if (G.uShade) gl.uniform4f(G.uShade, 0, 0, 0, 1);
   G.遠を貼った = _tglFarUniforms(gl, G, G.prog, opts && opts.遠絵);
+  G.今の塗絵 = (opts && opts.塗絵) || null;
+  G.塗絵を貼った = _tglPaintUniforms(gl, G, G.prog, G.今の塗絵);
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos);
   gl.enableVertexAttribArray(G.aPos);
   gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
@@ -635,6 +722,7 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
     if (_面陰) gl.uniform4f(G.uShade, 0, 0, 0, 1);
     if (opts.壁数 > 0) {
       if (G.遠を貼った) _tglFarUniforms(gl, G, G.prog, null);   // 崖の壁には屋根の絵を貼らない
+      if (G.塗絵を貼った) _tglPaintUniforms(gl, G, G.prog, null);   // 道路・水面の絵も重ねない
       gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
       // 崖の壁は塊で並べてあれば画面に入る塊だけ（段 1＝壁）
@@ -643,10 +731,11 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
     }
   } else if (G.塊ら && !(opts && opts.塊なし)) {
     // 粗い地面（2.5km以下では止まっているときもこれ）: 画面に入る塊だけ。屋根の絵を貼るときは崖の壁（段 1）には貼らない
-    if (G.遠を貼った) {
+    if (G.遠を貼った || G.塗絵を貼った) {
       const 範0 = terrainVisibleRanges(mat, G.塊ら, w, h, 0, 0), 範1 = terrainVisibleRanges(mat, G.塊ら, w, h, 0, 1);
       _tglDrawRanges(gl, gl.TRIANGLES, 範0);
       _tglFarUniforms(gl, G, G.prog, null);
+      _tglPaintUniforms(gl, G, G.prog, null);
       _tglDrawRanges(gl, gl.TRIANGLES, 範1);
       G.塊の観測 = { 見えた: 範0.見えた + 範1.見えた, 全塊: 範0.全塊 + 範1.全塊 };
     } else {
@@ -654,7 +743,11 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
       _tglDrawRanges(gl, gl.TRIANGLES, 範);
       G.塊の観測 = { 見えた: 範.見えた, 全塊: 範.全塊 };
     }
-  } else gl.drawArrays(gl.TRIANGLES, 0, G.数);
+  } else {
+    // 塊に分けていない地面は崖の壁も一緒に描くので、道路・水面の絵は重ねない（壁に絵がにじむ）。呼ぶ側は G.塗絵を貼った を見て型抜きで描く
+    if (G.塗絵を貼った) { _tglPaintUniforms(gl, G, G.prog, null); G.塗絵を貼った = false; }
+    gl.drawArrays(gl.TRIANGLES, 0, G.数);
+  }
   if (_線) {
     gl.disable(gl.POLYGON_OFFSET_FILL);
     // 【等高線は奥行きの判定つき・2026-11-29 ユーザー報告「スクロール中に建屋を後ろにある等高線が透過するのは違うだろ」】
@@ -689,6 +782,7 @@ function terrainGLUploadLines(G, pos, col, 版) {
 function terrainGLClear(G) {
   if (!G || !G.gl) return;
   G.遠を貼った = false;   // 屋根の絵も消えた（建物の層はその塊をまた描く）
+  G.塗絵を貼った = false;   // 道路・水面の絵も消えた（道路・水面の層が型抜きで描く）
   const gl = G.gl;
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -744,7 +838,8 @@ function terrainGatherTris(arr, order, per) {
 }
 // 画面に入る塊の範囲（続いている塊はまとめる）。m … 行列（列優先）・w, h … 描く画素・下 … 箱の下を広げる量・段 … その段の塊だけ（null＝全部）
 //   戻り: [始め, 数, 始め, 数, …]（頂点の番号）。観測用に 見えた・全塊 も付ける
-function terrainVisibleRanges(m, 塊ら, w, h, 下, 段) {
+// 枠ら … [[x0, y0, x1, y1], …]（-1〜1 の画面の座標）を渡すと、どれかの四角にかかる塊だけ（省略で画面全体）
+function terrainVisibleRanges(m, 塊ら, w, h, 下, 段, 枠ら) {
   const mx = 1 + 4 / Math.max(1, w), my = 1 + 4 / Math.max(1, h), 範 = [];
   let a0 = -1, n0 = 0, 見えた = 0, 全 = 0;
   for (const c of 塊ら) {
@@ -758,6 +853,7 @@ function terrainVisibleRanges(m, 塊ら, w, h, 下, 段) {
       if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y;
     }
     if (x1 < -mx || x0 > mx || y1 < -my || y0 > my) continue;
+    if (枠ら && !枠ら.some(f => !(x1 < f[0] || x0 > f[2] || y1 < f[1] || y0 > f[3]))) continue;
     見えた++;
     if (a0 >= 0 && a0 + n0 === c.a) n0 += c.n; else { if (a0 >= 0) 範.push(a0, n0); a0 = c.a; n0 = c.n; }
   }
@@ -955,10 +1051,11 @@ function groundPaintGLBuild(面ら, 切り, 塊) {
   let 読めない色 = 0, 三角形 = 0;
   let i = 0;
   while (i < 面ら.length) {
-    const 色文字 = 面ら[i].色, 透 = !!面ら[i].透かす;
+    const 色文字 = 面ら[i].色, 透 = !!面ら[i].透かす, 浮 = !!面ら[i].浮く;
     let j = i;
-    // 同じ色でも、透かす面（トンネルの破線）とそうでない面は別の束（山で隠すとき塗り方が違う）
-    while (j < 面ら.length && 面ら[j].色 === 色文字 && !!面ら[j].透かす === 透) j++;
+    // 同じ色でも、透かす面（トンネルの破線）とそうでない面は別の束（山で隠すとき塗り方が違う）。
+    //   地面から浮いた面（橋など・呼ぶ側が 浮く を付ける）も別の束（引いて見たとき地面に重ねる絵に入れず型抜きで描く・2026-12-12）
+    while (j < 面ら.length && 面ら[j].色 === 色文字 && !!面ら[j].透かす === 透 && !!面ら[j].浮く === 浮) j++;
     const 色 = _gpglColor(色文字);
     if (!色) { 読めない色 += j - i; i = j; continue; }
     const s0 = w / 3;
@@ -1009,7 +1106,7 @@ function groundPaintGLBuild(面ら, 切り, 塊) {
         g.lN = w / 3 - g.l0;
       }
       const lN = w / 3 - l0;
-      束.push({ 色, s0, sN, c0, cN, l0, lN, 面: j - i, 面0: i, 面N: j, 透かす: 透,
+      束.push({ 色, s0, sN, c0, cN, l0, lN, 面: j - i, 面0: i, 面N: j, 透かす: 透, 浮く: 浮,
         塊: 塊 ? 組.map(g => ({ c: g.c, s0: g.s0, sN: g.sN, c0: g.c0, cN: g.cN, l0: g.l0, lN: g.lN, 面: g.面 })) : null });
       for (let q = 0; q < 3; q++) { if (B[q] < 全箱[q]) 全箱[q] = B[q]; if (B[q + 3] > 全箱[q + 3]) 全箱[q + 3] = B[q + 3]; }
     }
@@ -1081,14 +1178,19 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   const S = G.口[口];
   if (!S || !S.束) return 0;
   const gl = G.gl, cv = gl.canvas;
-  const w = Math.max(1, Math.round(cw * (dpr || 1)));
-  const h = Math.max(1, Math.round(ch * (dpr || 1)));
-  if (cv.width !== w) cv.width = w;
-  if (cv.height !== h) cv.height = h;
+  // opts.書き先 = { w, h } … 画面でなく、呼ぶ側が結んだ絵の入れ物（groundPaintGLBakeTop）へ描く。canvas の大きさは変えない
+  const 書き先 = opts && opts.書き先;
+  const w = 書き先 ? 書き先.w : Math.max(1, Math.round(cw * (dpr || 1)));
+  const h = 書き先 ? 書き先.h : Math.max(1, Math.round(ch * (dpr || 1)));
+  if (!書き先) { if (cv.width !== w) cv.width = w; if (cv.height !== h) cv.height = h; }
   gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 0);
   gl.clearStencil(0);
   gl.stencilMask(0xFF);
+  // opts.絵の外だけ … 地面に重ねる絵に入れない束（トンネルの破線＝透かす・橋など地面から浮いた面＝浮く）だけ描く（ほかは地面に重ねた絵が受け持つ）。
+  //   opts.絵の外を除く … その束を描かない（絵を焼くとき）
+  const 絵の外 = (k) => !!(k.透かす || k.浮く);
+  const 絵の外だけ = !!(opts && opts.絵の外だけ), 絵の外を除く = !!(opts && opts.絵の外を除く);
   // 山で隠す（opts.隠す＝{ 下げ: 地面を下げる量（グリッドpx） }）。被せと地面を送ってあり、奥行きの入れ物があるときだけ
   const 隠す = !!(opts && opts.隠す && G.奥行きあり && S.被せbuf && S.地面buf && S.地面頂点 > 0 && Array.isArray(S.被せ範囲) && S.被せ範囲.length === S.束.length);
   G.隠した = 隠す;
@@ -1156,7 +1258,27 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
     }
     G.被せの段の観測 = { 内訳, 余計に下げた: +余計に下げる.toFixed(3), 許: +許.toFixed(3) };
   } else G.被せの段の観測 = null;
-  if (隠す) {
+  // 絵の外の束だけ描くとき、山で隠して塗る束（浮く束）が画面に1つも無ければ、地面の奥行きは書かない（範囲全部の地面を描く手間を省く）
+  const 奥行き要る = 隠す && (!絵の外だけ || S.束.some(k => k.浮く && !k.透かす && (!見え || !k.塊 || k.塊.some(g => 見え[g.c]))));
+  // そのとき、浮く束（橋）を隠しうる地面は、橋と画面で重なる所だけ。橋がある塊ごとに箱を写した四角（少し広げる）を作り、
+  //   どれかの四角にかかる地面の塊だけ奥行きを書く（橋が範囲のあちこちに散っても、四角を1つにまとめないので画面全体にならない）
+  let 奥行きの枠 = null;
+  if (奥行き要る && 絵の外だけ && S.塊箱) {
+    const m = mat, B = S.塊箱, ex = 8 / w, ey = 8 / h, 済 = new Set(); let 全部 = false; const 枠ら = [];
+    for (const k of S.束) { if (!k.浮く || k.透かす) continue;
+      if (!k.塊) { 全部 = true; break; }
+      for (const g of k.塊) { if ((見え && !見え[g.c]) || 済.has(g.c)) continue; 済.add(g.c); const o = g.c * 6; if (Number.isNaN(B[o])) continue;
+        let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
+        for (let q = 0; q < 8; q++) {
+          const x = (q & 1) ? B[o + 3] : B[o], y = (q & 2) ? B[o + 4] : B[o + 1], z = (q & 4) ? B[o + 5] : B[o + 2];
+          const W = m[3] * x + m[7] * y + m[11] * z + m[15] || 1;
+          const X = (m[0] * x + m[4] * y + m[8] * z + m[12]) / W, Y = (m[1] * x + m[5] * y + m[9] * z + m[13]) / W;
+          if (X < a0) a0 = X; if (X > a1) a1 = X; if (Y < b0) b0 = Y; if (Y > b1) b1 = Y; }
+        枠ら.push([a0 - ex, b0 - ey, a1 + ex, b1 + ey]); } }
+    if (!全部 && 枠ら.length) 奥行きの枠 = 枠ら;
+    G.橋の奥行き = 全部 ? '全部' : 枠ら.length;   // 観測（何個の塊の四角で絞ったか）
+  }
+  if (奥行き要る) {
     // ① 地面の奥行きだけ書く（色・型は書かない）。少し下げる（奥行きの精度の分）
     gl.colorMask(false, false, false, false);
     gl.disable(gl.STENCIL_TEST);
@@ -1165,7 +1287,7 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
     gl.depthMask(true);
     if (G.uDown) gl.uniform1f(G.uDown, (+(opts.隠す.下げ) || 0) + 余計に下げる);
     入れ物(S.地面buf);
-    if (S.地面塊ら && !(opts && opts.塊なし)) _tglDrawRanges(gl, gl.TRIANGLES, terrainVisibleRanges(mat, S.地面塊ら, w, h, 0, null));
+    if (S.地面塊ら && !(opts && opts.塊なし)) _tglDrawRanges(gl, gl.TRIANGLES, terrainVisibleRanges(mat, S.地面塊ら, w, h, 0, null, 奥行きの枠));
     else gl.drawArrays(gl.TRIANGLES, 0, S.地面頂点);
     if (G.uDown) gl.uniform1f(G.uDown, 0);
     gl.depthMask(false);
@@ -1199,6 +1321,7 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   }
   for (let bi = 0; bi < S.束.length; bi++) {
     const k = S.束[bi];
+    if ((絵の外だけ && !絵の外(k)) || (絵の外を除く && 絵の外(k))) continue;
     // 画面に入る塊だけ（全部入るなら束ごと1回で描く）
     let gs = null;
     if (見え && k.塊) {
@@ -1257,6 +1380,42 @@ function groundPaintGLDraw(G, 口, mat, cw, ch, dpr, opts) {
   gl.disable(gl.DEPTH_TEST);
   gl.stencilMask(0xFF);
   return 描いた束;
+}
+
+// 範囲全体を真上から見た道路・水面の絵を焼いて画素を返す（size × size・色に不透明度を掛けた値・下の行が y=0）。
+//   トンネルの破線（透かす束）と地面から浮いた面（浮く束・橋など）は焼かない（層が型抜きで描き続ける）。範囲の形で切るのは画面と同じ。
+//   失敗したら null（呼ぶ側は型抜きで描き続ける）
+function groundPaintGLBakeTop(G, 口, size, 幅, 高さ, 縁) {
+  if (!G || !G.gl || !G.口 || !G.口[口]) return null;
+  const gl = G.gl;
+  let fb = null, tex = null, rb = null;
+  try {
+    tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    rb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_STENCIL, size, size);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+    fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.RENDERBUFFER, rb);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+    // 真上から: x → (2x/幅 − 1)、y → (2y/高さ − 1)、高さは使わない（列優先）
+    const mat = new Float32Array([2 / 幅, 0, 0, 0, 0, 2 / 高さ, 0, 0, 0, 0, 0, 0, -1, -1, 0, 1]);
+    groundPaintGLDraw(G, 口, mat, size, size, 1, { 書き先: { w: size, h: size }, 塊なし: true, 絵の外を除く: true, 縁: 縁 !== false });
+    const px = new Uint8Array(size * size * 4);
+    gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    return px;
+  } catch (e) { return null; }
+  finally {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (fb) gl.deleteFramebuffer(fb); if (rb) gl.deleteRenderbuffer(rb); if (tex) gl.deleteTexture(tex);
+  }
 }
 
 function groundPaintGLClear(G) {
