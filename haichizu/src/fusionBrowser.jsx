@@ -12,6 +12,9 @@
 //   【消し方は3つ・2026-12-09 ユーザー報告「一回作ったら消す方法ないし」】行の右の × が小さく薄くて見つからなかった。
 //     ① 行の右の 🗑（カーソルを当てると赤）② 行を押して選び Delete キー ③ 行を右クリック →〔消す〕。どれも同じ 消す() を呼ぶ（Ctrl+Z で戻せる）
 //     印：data-browser-selected（選んだ行）・data-browser-menu（右クリックの小窓）・data-browser-menu-del
+//   【スケッチへ戻る入口は Fusion と同じ・2026-12-12 ユーザー指摘「その操作方法はfusion360と同じかって。違うだろ」】
+//     スケッチの行は目（電球）と名前（スケッチ1…）だけ。〔スケッチを編集〕は右クリックの小窓か名前のダブルクリック。
+//     行の ✎ は Fusion に無いので出さない（項目の 編集ボタン が true のときだけ出す＝旗 __SKETCH_EDIT_LIKE_FUSION=false の比べる用）
 //
 // 【検査】checks/fusion_browser_live.cjs
 // ══════════════════════════════════════════════════════════════════════════
@@ -111,7 +114,8 @@ function FusionBrowser({ c }) {
                 onDoubleClick={it.編集 ? ((e) => { e.stopPropagation(); it.編集(); }) : undefined}
                 style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
                   cursor: it.押す ? 'pointer' : 'default', color: it.見える ? '#1E293B' : '#94A3B8' }}>{it.名}</span>
-              {it.編集 && (<button data-browser-edit={it.鍵} title="スケッチを編集（線を直して〔スケッチを終了〕で建屋に反映）" aria-label="スケッチを編集"
+              {/* 行の鉛筆（✎）は Fusion に無いので出さない（編集は右クリック・ダブルクリック・2026-12-12）。App が 編集ボタン で決める */}
+              {it.編集 && it.編集ボタン && (<button data-browser-edit={it.鍵} title="スケッチを編集（線を直して〔スケッチを終了〕で建屋に反映）" aria-label="スケッチを編集"
                 onClick={(e) => { e.stopPropagation(); it.編集(); }}
                 onMouseEnter={(e) => { e.currentTarget.style.background = '#DBEAFE'; e.currentTarget.style.borderColor = '#2563EB'; }}
                 onMouseLeave={(e) => { e.currentTarget.style.background = '#FFFFFF'; e.currentTarget.style.borderColor = '#CBD5E1'; }}

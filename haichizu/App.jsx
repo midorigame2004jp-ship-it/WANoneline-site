@@ -4260,6 +4260,16 @@ window.App = function App() {
   //   スケッチを終え、ソリッドのタブへ戻す（押し出しなどを押して面をクリックすれば立体になる）。これはその印。
   //   描き直す・新しいスケッチ・作図をやめる・描く道具を選ぶ で外す。旗 window.__SKETCH_FINISH_KEEPS = false で従来
   const [sketchFinished, setSketchFinished] = useState(false);
+  // 【スケッチへ戻る入口を Fusion 360 と同じにする・2026-12-12 ユーザー指摘「だからその操作方法はfusion360と同じかって。違うだろ」】
+  //   Fusion は ①ブラウザのスケッチは「スケッチ1」の名前と目（電球）だけで、行に鉛筆のボタンは無い
+  //   ②戻るのはブラウザか図のスケッチを右クリック →〔スケッチを編集〕（ブラウザはダブルクリックでも）。
+  //   旗 window.__SKETCH_EDIT_LIKE_FUSION = false で 2026-12-12 朝の作り（✎・「スケッチ（終了）」・目なし・図の右クリックなし）＝陽性対照
+  //   終えたスケッチを隠す印（ブラウザの目）。隠している間は図に出さず、面も選べない（Fusion と同じ）。編集に戻る・描き直すと出す
+  const [いまのスケッチを隠す, setいまのスケッチを隠す] = useState(false);
+  const _Fusionの入口か = () => !(typeof window !== 'undefined' && window.__SKETCH_EDIT_LIKE_FUSION === false);
+  const 終えたスケッチを隠しているか = () => !!(いまのスケッチを隠す && sketchFinished && _Fusionの入口か());
+  //   編集に戻る（〔スケッチを編集〕）・描き直す・作図をやめると sketchFinished が外れる＝隠す印も外す（Fusion も編集すると出る）
+  useEffect(() => { if (!sketchFinished && いまのスケッチを隠す) setいまのスケッチを隠す(false); }, [sketchFinished]);
   // 【スケッチのタブの〔多角形〕はスケッチの中で描く・2026-12-11 ユーザー報告「多角形を作った後スケッチを終了するボタンを押した時、
   //   まだ多角形を作るモードが継続される。右クリックすると終了するが作った多角形も消えてしまい使いづらい」】
   //   〔多角形〕は古い作り方（描き方 'poly'＝閉じるとすぐ建屋になり、閉じる前に〔スケッチを終了〕を押すと打った点を捨てる。
@@ -4363,6 +4373,7 @@ window.App = function App() {
     //   （実測: 1万棟で3点目以降 約0.45秒）。Fusion もプロファイルに色が付くのは閉じた輪郭だけ。描いている間は点線（作図の下書き）だけ。
     //   旗 window.__SKETCH_FACE_ON_CLOSE = false で従来（3点目から面を出す）
     if (!sketchDone && !(typeof window !== 'undefined' && window.__SKETCH_FACE_ON_CLOSE === false)) return [];
+    if (終えたスケッチを隠しているか()) return [];   // ブラウザの目で隠している（2026-12-12）
     const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
     // 【面1枚にする・2026-10-06 ユーザー報告】
     //   薄い板（上面・下面・側面）にしたら、半透明の面が重なって**回すたびに残像**に見えた。
@@ -4384,7 +4395,7 @@ window.App = function App() {
     const faces = [{ vertices: 面A, type: 'sketch' }];
     return [{ id: '__sketch', buildingId: '__sketch', label: 'スケッチ',
               color: '#2563EB', _sketch: true, faces }];
-  }, [bldEditMode, bldDrawMode, bldDrawView, 作業平面, polyPoints, sweepBaseM, sketchDone]));
+  }, [bldEditMode, bldDrawMode, bldDrawView, 作業平面, polyPoints, sweepBaseM, sketchDone, いまのスケッチを隠す, sketchFinished]));
 
   // 【3次元図で輪郭を描いている最中か・1か所で決める・2026-10-11】
   //   読む所が3つある（カメラの入口＝ref／図の上の面が入力を取るか＝描画）。
@@ -4650,7 +4661,7 @@ window.App = function App() {
     //   旗 window.__SKETCH_FINISHED_NO_DRAW = false で従来
     if (sketchFinished && _スケッチの終了で残すか() && _複数の線か() && sweepProfile === 'draw'
         && !(typeof window !== 'undefined' && window.__SKETCH_FINISHED_NO_DRAW === false)) {
-      if (!sweepMode) return '面を選ぶ';
+      if (!sweepMode) return 終えたスケッチを隠しているか() ? null : '面を選ぶ';   // 隠したスケッチの面は選べない（Fusion と同じ）
       if (!(sweepMode === 'revolve' && sketchDone)) return null;
     }
     // 【段1-d】描く道具を離れた状態（Esc の後）は、クリックで面を選ぶ（回すの軸は面を選んだ後のクリック）
@@ -4669,7 +4680,7 @@ window.App = function App() {
   // マウスの点を丸めずに使うか（トリムは線の上を指すので、グリッドへ丸めると斜めの線から外れる）
   const 作図のマウスは生か = () => { const 先 = 次のクリックの行き先(); return 先 === 'トリム' || 先 === '延長'; };
   // 打った点の下書きを出すか
-  const 下書きを出すか = () => !!((polyPoints && polyPoints.length > 0)
+  const 下書きを出すか = () => !終えたスケッチを隠しているか() && !!((polyPoints && polyPoints.length > 0)
     || (_複数の線か() && sketchCurves.length > 0)   // 段1-d: スケッチの線があれば出す
     || (sweepMode === 'path' && sweepWay && sweepWay.length > 0)
     || 有効な形の控え());   // 長方形・円の1点目を控えた後（下見を出す）
@@ -22333,6 +22344,8 @@ window.App = function App() {
     if (k === 'revolve' && 回せない面か()) return { 可: false,
       理由: '上から（X-Y）に描いた輪郭は回せません。回転は軸を含む断面なので、'
         + '①作業平面を「正面（X-Z）」か「横（Y-Z）」に変えて描いてください' };
+    // 隠したスケッチの面は選べない（Fusion と同じ）。押せなくして出し方を言う（2026-12-12）
+    if (終えたスケッチを隠しているか()) return { 可: false, 理由: 'スケッチを隠しています。ブラウザのスケッチの目を押して出してください' };
     // 【段0-c】選んだ面の上で作れない操作（枠を読まない操作）は押せなくして理由を出す
     return この操作を選べるか(k);
   };
@@ -22475,7 +22488,7 @@ window.App = function App() {
     const b = id ? (buildings || []).find(x => x.id === id) : null;
     const bi = b ? (b.blocks || []).findIndex(blk => blk && blk._sketchSrc && Array.isArray(blk._sketchSrc.pts) && blk._sketchSrc.pts.length >= 2) : -1;
     if (b && bi >= 0) return { 可: true, 理由: '', bid: b.id, 棟: bi };
-    return { 可: false, 理由: 'スケッチから作った建屋を選ぶか、〔スケッチを終了〕した後に使えます（ブラウザのスケッチの ✎ からも開けます）' };
+    return { 可: false, 理由: 'スケッチから作った建屋を選ぶか、〔スケッチを終了〕した後に使えます（' + (_Fusionの入口か() ? 'ブラウザか図のスケッチを右クリックしても開けます' : 'ブラウザのスケッチの ✎ からも開けます') + '）' };
   };
   const スケッチを編集 = (bid, 棟) => {
     const r = (bid != null && 棟 != null) ? { 可: _スケッチ編集が有効か(), bid, 棟 } : スケッチを編集できるか(bid);
@@ -22566,7 +22579,10 @@ window.App = function App() {
       out.push({ 鍵, 名: (b.label || b.id) + ' のスケッチ' + ((b.blocks || []).length > 1 ? (i + 1) : ''),
         見える: 見せるか(鍵), 目: () => 見せる切替(鍵), 押す: null,
         編集: _スケッチ編集が有効か() && _複数の線か() ? () => スケッチを編集(b.id, i) : null,
-        説明: 'この形を作ったときに描いた輪郭。目を開けると3次元図に出ます', 建屋: b, 棟: blk });
+        // Fusion と同じく行に鉛筆のボタンは置かない（編集は右クリック・ダブルクリック・2026-12-12）
+        編集ボタン: !_Fusionの入口か(),
+        説明: 'この形を作ったときに描いた輪郭。目を開けると3次元図に出ます'
+          + (_Fusionの入口か() ? '。直すには右クリック →〔スケッチを編集〕（ダブルクリックでも）' : ''), 建屋: b, 棟: blk });
     }));
     return out;
   };
@@ -22578,6 +22594,63 @@ window.App = function App() {
   //   目は付けない（いまのスケッチを隠す仕組みは無い。見せかけの目を置かない）。
   //   旗 window.__SKETCH_FINISHED_REACH = false で従来（出さない・終えた後の案内と鉛筆の光り方も従来）＝陽性対照
   const _終えたスケッチへ戻れるか = () => !(typeof window !== 'undefined' && window.__SKETCH_FINISHED_REACH === false);
+  // 【図のスケッチを右クリック →〔スケッチを編集〕・2026-12-12 Fusion と同じ（ブラウザでも図でも、スケッチを右クリックして〔スケッチを編集〕）】
+  //   当たり：①終えたスケッチ（立体にする前）は線（トリムと同じ sketchCurveAt・同じ拾う幅）か線で囲まれた面（クリックと同じ sketchProfileAt）
+  //   ②目を開けた建屋のスケッチは、画面に写した輪郭から約10画素。手前に建物があっても見ない（奥行きは見ない）。
+  //   返す物 { x, y（3次元図の枠の中の位置）, 種, 名, 編集() } か null。旗は _Fusionの入口か
+  const [図のスケッチの小窓, set図のスケッチの小窓] = useState(null);
+  const 図のスケッチの当たり = (clientX, clientY) => {
+    if (!_Fusionの入口か() || !cabRef.current || !_複数の線か()) return null;
+    const rect = cabRef.current.getBoundingClientRect();
+    const sc = Math.min(rect.width / CAB_W, rect.height / CAB_H);
+    const offX = (rect.width - CAB_W * sc) / 2, offY = (rect.height - CAB_H * sc) / 2;
+    const sx = (clientX - rect.left - offX) / sc, sy = (clientY - rect.top - offY) / sc;
+    const 位置 = { x: clientX - rect.left, y: clientY - rect.top };
+    if (bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw' && sketchFinished && !sweepMode && !終えたスケッチを隠しているか()) {
+      const r = スケッチを編集できるか();
+      const p0 = (r.可 && r.いま) ? 画面から作業平面へ(sx, sy, 作業平面, camAzRef.current, camElRef.current,
+        camZoomRef.current, camPanXRef.current, camPanYRef.current) : null;
+      if (p0) {
+        const 線 = (typeof sketchCurveAt === 'function') ? sketchCurveAt(sketchCurves || [], p0, _拾う幅('cab', p0)) : null;
+        const 面 = (!線 && typeof sketchProfileAt === 'function') ? sketchProfileAt(スケッチの面ら, p0) : null;
+        if (線 || 面) { const 行 = いまのスケッチの行();
+          return Object.assign(位置, { 種: 'いま', 名: 行 ? 行.名 : 'スケッチ', 編集: () => スケッチを編集() }); }
+      }
+    }
+    if (!_スケッチ編集が有効か()) return null;
+    const 幅 = 10 / (sc || 1);
+    const 距離 = (a, b) => { const rx = b.x - a.x, ry = b.y - a.y, L2 = rx * rx + ry * ry;
+      const t = L2 > 0 ? Math.min(1, Math.max(0, ((sx - a.x) * rx + (sy - a.y) * ry) / L2)) : 0;
+      return Math.hypot(sx - (a.x + rx * t), sy - (a.y + ry * t)); };
+    for (const x of スケッチの一覧()) {
+      if (!x.見える || !x.編集) continue;
+      const 頂点 = スケッチの輪郭の点(x); if (!頂点 || 頂点.length < 2) continue;
+      const q = 頂点.map(v => proj(v.x, v.y, _bldZPx(v.z)));
+      if (q.some(v => !v || !Number.isFinite(v.x) || !Number.isFinite(v.y))) continue;
+      for (let i = 0; i < q.length; i++) if (距離(q[i], q[(i + 1) % q.length]) <= 幅)
+        return Object.assign(位置, { 種: '建屋', 鍵: x.鍵, 名: x.名, 編集: x.編集 });
+    }
+    return null;
+  };
+  //   3次元図の右クリックの入口から呼ぶ。小窓を出したら true（ほかの右クリックの処理へ回さない）。
+  //   押したまま動かした右ボタン（カメラを動かした）では出さない
+  const 図のスケッチを右クリック = (e) => {
+    const d = cabRef._clickDown;
+    if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5) return false;
+    const h = 図のスケッチの当たり(e.clientX, e.clientY);
+    if (!h) { if (図のスケッチの小窓) set図のスケッチの小窓(null); return false; }
+    e.preventDefault(); set図のスケッチの小窓(h); return true;
+  };
+  // 検査用（製品は読まない）：ブラウザのスケッチの行（鍵）の輪郭を、画面の座標の点列で返す
+  if (typeof window !== 'undefined') window.__sketchOutlineToClientForCheck = (鍵) => {
+    const x = スケッチの一覧().find(v => v.鍵 === 鍵); const pts = x && スケッチの輪郭の点(x);
+    return pts ? pts.map(v => { const t = proj(v.x, v.y, _bldZPx(v.z)); return t ? _cabViewToClient(t.x, t.y) : null; }) : null; };
+  useEffect(() => {
+    if (!図のスケッチの小窓) return;
+    const 閉じる = (ev) => { if (ev.key === 'Escape') set図のスケッチの小窓(null); };
+    window.addEventListener('keydown', 閉じる, true);
+    return () => window.removeEventListener('keydown', 閉じる, true);
+  }, [図のスケッチの小窓]);
   const いまのスケッチの行 = () => {
     if (!_終えたスケッチへ戻れるか() || !_複数の線か() || !bldEditMode || bldDrawMode !== 'sweep' || sweepProfile !== 'draw') return null;
     if (_スケッチ編集Ref.current) return null;   // 建屋のスケッチを直している間は、その建屋のスケッチの行が担う
@@ -22585,9 +22658,20 @@ window.App = function App() {
     if (!線) return null;
     const 終えた = !!(sketchFinished && _スケッチの終了で残すか());
     const r = 終えた ? スケッチを編集できるか() : { 可: false };
+    if (_Fusionの入口か()) {
+      // Fusion と同じ：名前は「スケッチN」（描いている間も終えた後も同じ名前。描いている間は行を青くする）、
+      //   行は目（電球）と名前だけ。戻るのは右クリック →〔スケッチを編集〕かダブルクリック。
+      //   N は建屋に記録したスケッチの数＋1（スケッチを何枚も持てる作りになったら作った順の番号にする）
+      const 隠 = 終えたスケッチを隠しているか();
+      return { 鍵: 'sketchnow', 名: 'スケッチ' + (スケッチの一覧().length + 1),
+        見える: !隠, 目: (終えた && !sweepMode) ? () => setいまのスケッチを隠す(v => !v) : null, 押す: null, 選: !終えた,
+        編集: (終えた && r.可 && r.いま) ? () => スケッチを編集() : null, 編集ボタン: false,
+        説明: 終えた ? '〔スケッチを終了〕したスケッチ（立体にする前）。線を直す・トリム・延長するには右クリック →〔スケッチを編集〕（ダブルクリック・図の線の右クリックでも）'
+          : 'いま描いているスケッチ。終えるには〔スケッチを終了〕' };
+    }
     return { 鍵: 'sketchnow', 名: 終えた ? 'スケッチ（終了）' : 'スケッチ（編集中）',
       見える: true, 目: null, 押す: null, 選: !終えた,
-      編集: (終えた && r.可 && r.いま) ? () => スケッチを編集() : null,
+      編集: (終えた && r.可 && r.いま) ? () => スケッチを編集() : null, 編集ボタン: true,
       説明: 終えた ? '〔スケッチを終了〕したスケッチ（立体にする前）。線を直す・トリム・延長するには ✎（名前のダブルクリック・右クリックでも）'
         : 'いま描いているスケッチ。終えるには〔スケッチを終了〕' };
   };
@@ -22771,8 +22855,10 @@ window.App = function App() {
     }
     // 【終えた後の案内・2026-12-12】〔スケッチを終了〕の後はスケッチのタブ（線・トリムなど）が閉じているので、「〔線〕などの道具を押します」と
     //   言わない。戻る入口（ツールバーの〔スケッチを編集〕・ブラウザのスケッチ）を言う
-    const 終えた後の案内 = () => (スケッチの面ら.length ? 'スケッチを終えました。面をクリックして〔押し出し〕(E)など。' : 'スケッチを終えました（線で囲まれた所がありません）。')
-      + 'トリムなどで直すには〔スケッチを編集〕（ツールバー・ブラウザの ✎）';
+    const 終えた後の案内 = () => 終えたスケッチを隠しているか() ? 'スケッチを隠しています。出すにはブラウザのスケッチの目を押します'
+      : (スケッチの面ら.length ? 'スケッチを終えました。面をクリックして〔押し出し〕(E)など。' : 'スケッチを終えました（線で囲まれた所がありません）。')
+      + (_Fusionの入口か() ? 'トリムなどで直すには、スケッチの線かブラウザのスケッチを右クリック →〔スケッチを編集〕'
+        : 'トリムなどで直すには〔スケッチを編集〕（ツールバー・ブラウザの ✎）');
     // 【段1-d 段階2】トリム
     if (修正の道具中() === 'trim')
       return { 文: '消したい線の上をクリックします（消える所が赤く光ります）。交点と交点の間が消え、交点の無い線は線ごと消えます。Esc で抜けます', 印: 'trim' };
@@ -26453,7 +26539,7 @@ window.App = function App() {
             窓の大きさから決め打ちした点が図の外に落ちないようにする） */}
         <div ref={cabRef} data-cab-canvas
           onDragOver={e => e.preventDefault()} onDrop={handleDrop("cab")}
-          onMouseDown={e => { cabRef._clickDown = { x: e.clientX, y: e.clientY }; }}
+          onMouseDown={e => { cabRef._clickDown = { x: e.clientX, y: e.clientY }; if (図のスケッチの小窓) set図のスケッチの小窓(null); }}
           onDoubleClick={e => {
             // 【通りを引いている間・設定窓が開いていれば OK・2026-12-07】平面図のダブルクリックと同じ
             if (bldEditMode && bldDrawMode === 'sweep' && sweepMode === 'path' && 設定窓を出すか()
@@ -26606,6 +26692,8 @@ window.App = function App() {
             _clearMapSelection();
           }}
           onContextMenu={e => {
+            // 【図のスケッチを右クリック →〔スケッチを編集〕・2026-12-12 Fusion と同じ】終えたスケッチ・目を開けた建屋のスケッチの上なら小窓を出す
+            if (図のスケッチを右クリック(e)) return;
             // 【右クリックは1か所で振り分ける・2026-10-13】作図中の「描き直す」が最優先。
             //   別の onContextMenu を足すと後ろが勝って静かに死ぬ（実測）
             // 【決まった断面でも中断できる・2026-10-24】旧は『図に描く』に縛っていた。
@@ -26631,6 +26719,18 @@ window.App = function App() {
                 同じ比率を押しているつもりで1グリッド動いた（実測）。
                 飾りは素通しにして、押せる部品だけが入力を受ける。
               【陽性対照】window.__BLD_SIZE_BADGE = false で出さない */}
+          {/* 図のスケッチを右クリックしたときの小窓（Fusion と同じ〔スケッチを編集〕・2026-12-12） */}
+          {図のスケッチの小窓 && (<div data-cab-sketch-menu={図のスケッチの小窓.種} title={図のスケッチの小窓.名}
+            onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+            style={{ position: 'absolute', left: 図のスケッチの小窓.x, top: 図のスケッチの小窓.y, zIndex: 60, minWidth: 140,
+              background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 4, boxShadow: '0 4px 12px rgba(15,23,42,0.18)',
+              padding: '3px 0', fontSize: 12 }}>
+            <div style={{ padding: '2px 10px 3px', color: '#64748B', fontSize: 10 }}>{図のスケッチの小窓.名}</div>
+            <div data-cab-sketch-menu-edit onClick={(e) => { e.stopPropagation(); const f = 図のスケッチの小窓.編集; set図のスケッチの小窓(null); if (f) f(); }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = '#DBEAFE'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent'; }}
+              style={{ padding: '4px 10px', cursor: 'pointer', color: '#1D4ED8', fontWeight: 700 }}>スケッチを編集</div>
+          </div>)}
           {selectedBld && 棟の大きさ[selectedBld]
             && !(typeof window !== 'undefined'
                  && window.__BLD_SIZE_BADGE === false) && (() => {
