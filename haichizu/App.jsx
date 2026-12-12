@@ -4270,6 +4270,18 @@ window.App = function App() {
   const 終えたスケッチを隠しているか = () => !!(いまのスケッチを隠す && sketchFinished && _Fusionの入口か());
   //   編集に戻る（〔スケッチを編集〕）・描き直す・作図をやめると sketchFinished が外れる＝隠す印も外す（Fusion も編集すると出る）
   useEffect(() => { if (!sketchFinished && いまのスケッチを隠す) setいまのスケッチを隠す(false); }, [sketchFinished]);
+  // 【終えたスケッチは押し出しなどを押すまで触れない・2026-12-12 ユーザー指摘「スケッチを終了した後も書いた線などにカーソルを当てたら
+  //   先端が丸い記号が出るのと青く光るようになりつまんで動かせるようだけどな」】
+  //   〔スケッチを終了〕の後も、閉じた輪郭は選んだまま（濃い青）・頂点の番号つきの丸・押し出しの矢印（真上からは白い丸）が出ていて、
+  //   面に当てるとカーソルが「移動」になり、つまむと引き抜き（押し出し）が始まった。Fusion 360 は終了するとスケッチは薄い色で残るだけで、
+  //   矢印は〔押し出し〕(E) を押してから出る（設計書 UI_FUSION_SPEC 1-3 の 4・5 もそう決めてある）。
+  //   終了したら面の選択を外して薄い青に戻し、押し出しなどを押すまで（sweepMode が空の間）は矢印・頂点の丸・面のつまみを出さない。
+  //   カーソルに当てた面が光る・クリックで面を選ぶ（押し出しの前に選んでおける）のは Fusion と同じなので残す。
+  //   旗 window.__SKETCH_FINISHED_INERT = false で従来（終了後も選んだまま・矢印が出てつまめる）＝陽性対照
+  const _終えたら触れないか = () => _Fusionの入口か() && !(typeof window !== 'undefined' && window.__SKETCH_FINISHED_INERT === false);
+  const 終えて操作の前か = () => !!(sketchFinished && !sweepMode && _終えたら触れないか()
+    && _複数の線か() && _スケッチの終了で残すか());   // 2つの述語は少し下で定義（呼ぶのは描画の後半・ハンドラなので順は問題ない）
+  const _終えて操作の前Ref = useRef(false);
   // 【スケッチのタブの〔多角形〕はスケッチの中で描く・2026-12-11 ユーザー報告「多角形を作った後スケッチを終了するボタンを押した時、
   //   まだ多角形を作るモードが継続される。右クリックすると終了するが作った多角形も消えてしまい使いづらい」】
   //   〔多角形〕は古い作り方（描き方 'poly'＝閉じるとすぐ建屋になり、閉じる前に〔スケッチを終了〕を押すと打った点を捨てる。
@@ -4503,6 +4515,10 @@ window.App = function App() {
   }, [作業平面]);
   useEffect(() => { _3d作図中Ref.current = _3d作図中;
     if (_applyCabCursorRef.current) _applyCabCursorRef.current(); }, [_3d作図中]);
+  // 終えて操作の前か をカーソルの書き手（_applyCabCursor）へ渡す（作図中の十字ではなく矢印にする・2026-12-12）
+  { const _終 = 終えて操作の前か();
+    useEffect(() => { _終えて操作の前Ref.current = _終;
+      if (_applyCabCursorRef.current) _applyCabCursorRef.current(); }, [_終]); }
   // 【検査の観測口・2026-10-13】カメラを回しても打った点が動かないことを見る。
   //   点は作業平面の上の2D座標なので、向きを変えても値は変わらないのが正。
   //   【refではなく依存配列で配る】毎回の値を読みたいので、この3つが変わるたび張り替える
@@ -4721,7 +4737,8 @@ window.App = function App() {
       const 字 = 写像({ x: 前.x + r * 1.25 * Math.cos(中), y: 前.y + r * 1.25 * Math.sin(中) });
       return { 基準, 弧, 字, 角: 寸.角 };
     })();
-    const 点ら = (polyPoints || []).map(写像);
+    // 終えて押し出しなどを押す前は、選んだ面の頂点の丸と番号を出さない（スケッチの点は描いている間だけ・Fusion と同じ・2026-12-12）
+    const 点ら = 終えて操作の前か() ? [] : (polyPoints || []).map(写像);
     const 通ら = (sweepMode === 'path' && sweepWay) ? sweepWay.map(写像) : [];
     // ゴム紐は「次のクリックの行き先」にだけ伸ばす（輪郭と通りの両方へ出さない）
     // 【段1-b・円弧】輪郭は円弧ごと展開して描く。ゴム紐は道具ごとの下見で、クリックと同じ 区間の膨らみ を読む
@@ -6436,6 +6453,9 @@ window.App = function App() {
     //   呼び口（面・円弧・つまみ・矢印）に書き分けると必ずどれかが漏れるので門は中に置く。
     //   譲った先：カメラ側はネイティブ listener で既に回り始めている（排他は述語の共有で取る）。
     if (!_掴める押しか(e)) return false;
+    // 【終えた後は押し出しなどを押すまでつまめない・2026-12-12】門はここ1か所（面・矢印・円のどれから来ても同じ）。
+    //   止めるときはイベントを止めない（図の左ドラッグ＝画面を動かすへ通す）
+    if (終えて操作の前か()) return false;
     if (e.stopPropagation) e.stopPropagation();
     if (e.preventDefault) e.preventDefault();
     const sk = (sketchSolids && sketchSolids[0]);
@@ -12383,8 +12403,10 @@ window.App = function App() {
     const _applyCabCursor = () => {
       const { orbiting: _o, panning: _p } = cabDragStore.get();
       // 【作図中は十字・2026-10-13】回している間は grabbing を優先（作図中も回せる）
+      // 【終えたスケッチ（押し出しなどの前）は矢印・2026-12-12】描かない（面を選ぶだけ）ので十字にしない（Fusion と同じ）
       cabEl.style.cursor = _o ? "grabbing"
         : (_p && _3d作図中Ref.current) ? "move"
+        : (!drawMode && _3d作図中Ref.current && _終えて操作の前Ref.current) ? "default"
         : (drawMode || _3d作図中Ref.current) ? "crosshair"
         : _p ? "move" : axisDrag ? "grabbing" : "grab";
     };
@@ -22624,10 +22646,19 @@ window.App = function App() {
       const 点 = polyPoints || [];
       const 何か = (sketchCurves || []).length > 0 || 点.length >= 2 || sketchDone;
       if (何か) {
-        if (!sketchDone && 輪郭は面か) 輪郭を完成させる();
+        const 今閉じる = !sketchDone && 輪郭は面か;
+        if (今閉じる) 輪郭を完成させる();
         else if (!sketchDone) {
           if (点.length >= 2) setSketchCurves(prev => [...prev, { 点: 点.map(_点を写す), 閉: false }]);
           setPolyPoints([]); setSketchSelecting(true);
+        }
+        // 【終えたら面の選択を外す・2026-12-12】Fusion と同じく、終了したスケッチは薄い青で残り、何も選んでいない（終えて操作の前か の説明）。
+        //   外してよいのは、選んでいる面が線の一覧から出る面のとき（今閉じた輪郭は 輪郭を完成させる が線の一覧に足している）。
+        //   線の一覧に無い形を選んでいたら外さない（外すと形が消える）。建屋のスケッチを直している間は、終了で建屋へ反映するので外さない
+        if (_終えたら触れないか() && !_スケッチ編集Ref.current
+            && (今閉じる || (sketchDone && typeof sketchProfileKey === 'function'
+              && (スケッチの面ら || []).some(f => f.鍵 === sketchProfileKey(polyPoints || []))))) {
+          setPolyPoints([]); setSketchDone(false); setSketchSelecting(true);
         }
         setPolyMousePos(null); setArc3Pending(null); set形の控え(null); setSketchNum(null);
         if (修正の道具[sketchSegTool]) setSketchSegTool('line');
@@ -22662,9 +22693,18 @@ window.App = function App() {
     _スケッチの棟Ref.current = { src: buildings, 列 };
     return 列;
   };
+  // 【作りかけの建屋のスケッチは数えない・2026-12-12 録画で発見】〔押し出し〕などを押すと、OK の前に建屋がいったん作られる（キャンセルで消える）。
+  //   その建屋のスケッチまで一覧に入れていたので、設定窓を開いている間、ブラウザのいまのスケッチの名前が「スケッチ1」→「スケッチ2」に変わり、
+  //   まだ作っていない「引き抜きN のスケッチ」の行が並んだ（同じスケッチが2行）。操作中は、いまのスケッチの行がそれを表すので数えない。
+  //   建屋のスケッチを直している間（その建屋の行が担う）は従来どおり。控え（_スケッチの棟）は建屋の並びだけで決まるので、ここで飛ばす。
+  //   旗 window.__SKETCH_LIST_SKIPS_MAKING = false で従来
+  const _作りかけのスケッチの建屋 = () => (sweepMode && _作った物Ref.current && !_スケッチ編集Ref.current
+    && !(typeof window !== 'undefined' && window.__SKETCH_LIST_SKIPS_MAKING === false)) ? _作った物Ref.current : null;
   const スケッチの一覧 = () => {
     const out = [];
+    const 作りかけ = _作りかけのスケッチの建屋();
     _スケッチの棟().forEach(([b, blk, i]) => {
+      if (作りかけ && b.id === 作りかけ) return;
       const 鍵 = 'sketch:' + b.id + '_' + i;
       out.push({ 鍵, 名: (b.label || b.id) + ' のスケッチ' + ((b.blocks || []).length > 1 ? (i + 1) : ''),
         見える: 見せるか(鍵), 目: () => 見せる切替(鍵), 押す: null,
@@ -27910,6 +27950,8 @@ window.App = function App() {
                 const _候補鍵 = solid.id + '|' + (_isCsg ? ('g' + ((solid.triGroup || [])[parseInt(String(face.id).split('|t')[1], 10)])) : face.id);
                 const _光る = _役 === 'pick' && 面候補 && 面候補.可 && 面候補.key === _候補鍵;
                 const _見2 = _光る ? _cabFaceLook(solid, brightness, true) : _見;
+                // 終えて押し出しなどを押す前のスケッチの面は、つかめる面の印（data-bld-sketch-face）を付けない
+                //   ＝図の左ドラッグは何も無い所と同じ（画面を動かす）。代わりに data-bld-sketch-face-inert（2026-12-12）
                 if (_観) _観.push({ solidId: solid.id, faceId: String(face.id), 建屋: solid.buildingId || null,
                   pts, depth, area2, 役: _役, 光る: _光る,
                   fill: _見2.fill, fillOpacity: _見2.fillOpacity, stroke: _見2.stroke, 滑: _見2.滑, csg: _見2.csg });
@@ -27935,14 +27977,15 @@ window.App = function App() {
                     data-bld-face="1"
                     data-face-id={face.id}
                     {...(_光る ? { 'data-bld-face-hot': '1' } : {})}
-                    {...(solid && solid._sketch ? { 'data-bld-sketch-face': '1' } : {})}
+                    {...(solid && solid._sketch ? (終えて操作の前か() ? { 'data-bld-sketch-face-inert': '1' } : { 'data-bld-sketch-face': '1' }) : {})}
                     onMouseEnter={_役 === 'pick' ? (() => set面候補({ key: _候補鍵,
                       可: 面を作業平面にする(solid, face).可 }))
                       : (_bldNameUnifiedOn() && solid && !solid._csg && !solid._sketch && solid.buildingId ? (() => _cabHoverBld(solid.buildingId)) : undefined)}
                     onMouseLeave={_役 === 'pick' ? (() => set面候補(p => (p && p.key === _候補鍵) ? null : p))
                       : (_bldNameUnifiedOn() && !_cabAlwaysGPU() ? (() => _cabHoverBld(null)) : undefined)}
                     style={{ pointerEvents: _面が入力を受けるか(solid),
-                      cursor: (solid && solid._sketch && sketchDone) ? (_面の押しは描くか() ? 'crosshair' : 'move')
+                      cursor: (solid && solid._sketch && sketchDone && 終えて操作の前か()) ? 'default'
+                        : (solid && solid._sketch && sketchDone) ? (_面の押しは描くか() ? 'crosshair' : 'move')
                         : _役 === 'pick' ? 'cell'
                         : (_3d作図中 ? 'crosshair' : 'pointer') }}
                     onMouseDown={(e) => {
@@ -29186,7 +29229,7 @@ window.App = function App() {
           {/* 【面ができてから出す・2026-10-14】描いている最中に引き抜きの矢印が出ると
               「まず平面を作ることに集中」できない */}
           {bldEditMode && bldDrawMode === 'sweep' && 輪郭は面か && sketchDone
-            && sweepMode !== 'path' && (() => {
+            && sweepMode !== 'path' && !終えて操作の前か() && (() => {   // 終えた後は押し出しなどを押してから出す（2026-12-12）
             const sk = (sketchSolids && sketchSolids[0]);
             if (!sk || !sk.faces || !sk.faces[0]) return null;
             const vs = sk.faces[0].vertices;
