@@ -94,6 +94,21 @@ function csgMakePrimitive(Manifold, op, keep) {
     keep.push(t2);
     return t2;
   }
+  // 【立体を1段にまとめた段・2026-12-13 差12（結合）】〔結合〕で道具にした立体の段の列を、まとめて1つの形にする。
+  //   段は「それまでの結果に順に効く」（acc）ので、道具の段を相手の列にそのまま足すと、道具の中の切り取りが相手まで切る。
+  //   道具の段は道具の中だけで組み立ててから、相手に足す・くり抜く・重なりだけ残す
+  if (op.kind === 'body') {
+    let acc = null;
+    for (const o2 of (op.ops || [])) {
+      const s2 = csgMakePrimitive(Manifold, o2, keep);
+      if (!s2) continue;
+      if (!acc) { acc = s2; continue; }
+      const m2 = o2.mode || 'union';
+      acc = m2 === 'subtract' ? acc.subtract(s2) : m2 === 'intersect' ? acc.intersect(s2) : acc.add(s2);
+      keep.push(acc);
+    }
+    return acc;
+  }
   const at = op.at || { x: 0, y: 0, z: 0 };
   let s = null;
   if (op.kind === 'box') {

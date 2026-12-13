@@ -104,6 +104,10 @@ const BC_WORDS = {
     profW: '幅', profH: '高さ', profCap: '鏡板', profT: '板厚', pathZ: '打った点の高さ',
     // 輪郭のオフセット（段1-c）
     outline: '輪郭', offsetDist: '距離', baseZ: '下端の高さ',
+    // 箱・円柱・球・結合（差12・2026-12-13）
+    primPlane: '平面', primShape: '形', primLength: '長さ', primWidth: '幅', primHeight: '高さ', primDiameter: '直径',
+    primOp: '操作', primTarget: '相手の立体',
+    combTarget: 'ターゲット', combTools: 'ツール', combOp: '操作', combKeep: 'ツールを保持',
     ok: 'OK', cancel: 'キャンセル',
   },
   // 設定窓の選択肢の名前（〔操作〕〔方向〕〔範囲〕〔種類〕〔向き〕〔回る向き〕）
@@ -116,6 +120,7 @@ const BC_WORDS = {
     'type.angle': '角度', 'type.full': '全周',
     'orient.upright': '経路に垂直', 'orient.flat': '経路に平行',
     'turnDir.ccw': '正回り', 'turnDir.cw': '逆回り',
+    'keep.no': 'しない（ツールを消す）', 'keep.yes': 'する（ツールを残す）',
   },
 };
 // ── 3次元図の面の見た目（2026-10-18）──

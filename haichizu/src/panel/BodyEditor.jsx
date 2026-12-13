@@ -41,7 +41,11 @@ function beKindName(op) {
   if (op.kind === 'box') return '箱';
   if (op.kind === 'sphere') return '球';
   if (op.kind === 'cylinder') return (op.r2 != null && op.r2 !== op.r) ? '円錐台' : '円柱';
-  if (op.kind === 'extrude') return op.tool === 'wallify' ? '壁にする' : '面の押し引き';
+  if (op.kind === 'extrude') return op.tool === 'wallify' ? '壁にする'
+    // 【2026-12-13 差12】3次元図の〔箱〕〔円柱〕で作った段（作業平面の向きのまま押し出した形）
+    : op.tool === 'box' ? '箱' : op.tool === 'cylinder' ? '円柱' : '面の押し引き';
+  // 【2026-12-13 差12】〔結合〕で道具にした立体（その立体の段をまとめて1段にした物）
+  if (op.kind === 'body') return '立体（結合）' + (op.label ? '：' + op.label : '');
   return op.kind;
 }
 // その段で出す寸法の欄（種類ごとの違いはこの表だけ。入力欄そのものは1つの部品）
@@ -181,14 +185,14 @@ function BodyEditor(props) {
                   <span style={{ color: BE_UI.sub }}>m</span>
                 </label>
               ))}
-              {op.kind !== 'extrude' && <label style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+              {op.kind !== 'extrude' && op.kind !== 'body' && <label style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                 <span style={{ color: BE_UI.sub }}>{op.kind === 'cylinder' ? '底の高さ' : '中心の高さ'}</span>
                 {数値欄((op.at && op.at.z) || 0,
                         (v) => onUpdateOp && onUpdateOp(body.id, i, { at: { ...(op.at || {}), z: v } }))}
                 <span style={{ color: BE_UI.sub }}>m</span>
               </label>}
             </div>
-            {細かく && op.kind !== 'extrude' && (
+            {細かく && op.kind !== 'extrude' && op.kind !== 'body' && (
               <div style={{ display: 'flex', gap: 8, marginTop: 5, alignItems: 'center' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
                   <span style={{ color: BE_UI.sub }}>東西X</span>

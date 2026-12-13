@@ -497,7 +497,7 @@ function bcFloorsOutOfRange(building) {
 //   建屋に属さない独立した立体（タンク・サイロ）も置けるため（Codex監査）。
 //   v1 のデータを読むと bodies は空になる（後方互換）。
 const BC_SCHEMA_VERSION = 2;
-function bcExportBuildings(buildings, bodies, planes, hidden, extra) {
+function bcExportBuildings(buildings, bodies, planes, hidden, sketches, extra) {
   const out = {
     version: BC_SCHEMA_VERSION,
     kind: 'wanol_buildings',
@@ -508,6 +508,8 @@ function bcExportBuildings(buildings, bodies, planes, hidden, extra) {
   // 【作業平面（段U-4・2026-12-03）】〔構築 ▾ オフセット平面〕で作った平面。無ければ項目を書かない
   //   （古い版の読み手は知らない項目を無視するので、版の番号は上げない）
   if (Array.isArray(planes) && planes.length) out.planes = planes;
+  // 【しまったスケッチ（2026-12-13 差7・差8）】終えて残したスケッチ・立体にしたスケッチ（描いた線を全部持つ）。無ければ項目を書かない
+  if (Array.isArray(sketches) && sketches.length) out.sketches = sketches;
   // 【ブラウザの目の状態・2026-12-04 ユーザー裁定「保存しろ。最終的に json として保存する際に状態を保存する」】
   //   3次元図に出す／出さない（Fusion 360 も図と一緒に保存する）。鍵 → true の表（'bld:<id>' 等）。空なら項目を書かない
   const 表示 = bcNormalizeHidden(hidden);
@@ -515,6 +517,20 @@ function bcExportBuildings(buildings, bodies, planes, hidden, extra) {
   // 【広い範囲・2026-12-13】見ている所から読み直す図の印と、手で消した取り込み建物の元の印（docs/WIDE_RANGE_SPEC.md 2-4）。無ければ書かない
   if (extra && extra.wideRange) out.wideRange = extra.wideRange;
   return JSON.stringify(out, null, 2);
+}
+// しまったスケッチを安全な形に整える（id・線の点が数として読める物だけ。読み込み全体は失敗させない）
+function bcNormalizeSketches(raw) {
+  if (!Array.isArray(raw)) return [];
+  const 数か = (v) => typeof v === 'number' && isFinite(v);
+  const out = [];
+  raw.forEach(s => {
+    if (!s || typeof s.id !== 'string' || !/^sk\d+$/.test(s.id) || !s.面 || typeof s.面 !== 'object') return;
+    const 線 = (Array.isArray(s.線) ? s.線 : []).map(c => ({ 点: (Array.isArray(c && c.点) ? c.点 : []).filter(q => q && 数か(q.x) && 数か(q.y))
+      .map(q => Object.assign({ x: q.x, y: q.y }, 数か(q.b) && q.b ? { b: q.b } : {})), 閉: !!(c && c.閉) })).filter(c => c.点.length >= 2);
+    out.push({ id: s.id, 名: typeof s.名 === 'string' ? s.名 : ('スケッチ' + s.id.slice(2)), 面: s.面,
+      下端m: 数か(s.下端m) ? s.下端m : 0, 地面m: 数か(s.地面m) ? s.地面m : 0, 線, 見える: !!s.見える });
+  });
+  return out;
 }
 // 目の状態を安全な形に整える（鍵は文字列・値は true だけ。知らない形は落とす）
 function bcNormalizeHidden(raw) {
@@ -2985,8 +3001,9 @@ function bcImportBuildings(jsonText) {
     // 【段U-4】作業平面。無いデータなら空
     const planes = bcNormalizePlanes(data.planes);
     const hidden = bcNormalizeHidden(data.hidden);   // ブラウザの目の状態（無い古いデータは空＝全部出す）
+    const sketches = bcNormalizeSketches(data.sketches);   // しまったスケッチ（無い古いデータは空）
     const wideRange = (data.wideRange && typeof data.wideRange === 'object') ? { on: !!data.wideRange.on, 消した: Array.isArray(data.wideRange.消した) ? data.wideRange.消した.map(String) : [] } : null;
-    return { ok: true, buildings, bodies, planes, hidden, wideRange };
+    return { ok: true, buildings, bodies, planes, hidden, sketches, wideRange };
   } catch (e) {
     return { ok: false, error: 'jsonの読み込みに失敗: ' + e.message };
   }

@@ -35,6 +35,15 @@ const FUSION_DIALOGS = {
   // 輪郭のオフセット（スケッチのタブ〔修正 ▾ オフセット〕・段1-c・2026-12-07）。閉じた輪郭を外か内へ同じ距離だけずらす
   sketchOffset: { cmd: 'sk.offset', 絵: 'offset',
              欄: ['outline', 'offsetDist'] },
+  // 箱・円柱・球・結合（〔ソリッド ▾ 作成／修正〕・差12・2026-12-13）。平面か面を図でクリック → 図で角・中心・半径・高さを決める
+  primBox: { cmd: 'solid.box', 絵: 'box',
+             欄: ['primPlane', 'primShape', 'primLength', 'primWidth', 'primHeight', 'primOp', 'primTarget'] },
+  primCyl: { cmd: 'solid.cylinder', 絵: 'cyl',
+             欄: ['primPlane', 'primShape', 'primDiameter', 'primHeight', 'primOp', 'primTarget'] },
+  primSph: { cmd: 'solid.sphere', 絵: 'sph',
+             欄: ['primPlane', 'primShape', 'primDiameter', 'primOp', 'primTarget'] },
+  combine: { cmd: 'mod.combine', 絵: 'combine',
+             欄: ['combTarget', 'combTools', 'combOp', 'combKeep'] },
 };
 if (typeof window !== 'undefined') window.__FUSION_DIALOGS = FUSION_DIALOGS;   // 検査用（製品は読まない）
 
