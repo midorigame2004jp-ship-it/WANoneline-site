@@ -32,6 +32,7 @@ const TILE_PATTERNS = [
 //   Google の地図の中身（3D タイル・衛星写真）は、規約で許された範囲を超えてブラウザに貯めてはいけない。
 //   以前は tile.googleapis.com を最大2000件、再読み込みしても消えない貯め（Cache Storage）に入れていた。
 //   Google の通信先は貯めない（.glb の決まりより先に見る）。前の版が貯めた分は、この版が動き始めたとき（activate）に消す。
+//   【方針・2026-12-13 ユーザー裁定】将来は貯める（正規の API・Map Tiles API で、規約で許された範囲の貯め方を決めてから）。現状は消す。
 const NEVER_STORE = /^https?:\/\/([^/]+\.)?(googleapis\.com|google\.com|gstatic\.com|ggpht\.com)(\/|:|$)/;
 function isNeverStore(url) {
   return NEVER_STORE.test(url);

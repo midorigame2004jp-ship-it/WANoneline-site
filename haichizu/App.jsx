@@ -9393,6 +9393,10 @@ window.App = function App() {
           // 【平均で出す・2026-11-29】中央値だと、速いコマ（50ms）と遅いコマ（270ms）が半々の行で速く見えた（利用者の表で「毎コマ」が 20fps と出たが実際は2秒で14コマ）
           const 中 = 間.length ? 間.reduce((a, b) => a + b, 0) / 間.length : 0;
           const fps = 中 > 0 ? Math.round(1000 / 中) : 0, 遅 = 間.filter(x => x > 50).length;
+          // 【1コマも数えられなかった行・2026-12-13】回している間に数秒止まると、コマの間隔が1つも取れない（fps 0・1コマ 0ms）。
+          //   従来はこの行を「1コマが −169ms 縮んだ」と結論に出していた（検査環境で実測）。「測れなかった」と書き、結論から外す。
+          //   旗 window.__PERF_PROBE_SKIP_EMPTY = false で従来
+          const 測れず = !間.length && !(window.__PERF_PROBE_SKIP_EMPTY === false);
           const 内並 = _内.slice(2).sort((a, b) => a - b), 内中 = 内並.length ? 内並[Math.floor(内並.length / 2)] : 0;
           // 長いコマの記録から: 主スレッド（1コマあたり）・スクリプト・配置と塗り・重かった仕事
           let 主 = null, 脚 = 0, 配塗 = 0; const 重 = new Map();
@@ -9408,7 +9412,7 @@ window.App = function App() {
           const 重上 = [...重].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([k, v]) => k + ' ' + (v / Math.max(1, 間.length)).toFixed(0) + 'ms');
           // 主スレッド（1コマあたり）＝マウスの処理と作り直し＋コマの初めの描画＋時間待ちの仕事。数えないとき（旗）は従来どおり長いコマの記録と比べた大きい方
           const 主計 = _数える ? (内中 + 描ms + 待ms) : Math.max(内中, 脚 || 0);
-          結果.push({ 名, fps, 中央ms: +中.toFixed(1), ページの中ms: +内中.toFixed(1), 遅いコマ: 遅, コマ: 間.length,
+          結果.push({ 名, fps, 測れず, 中央ms: +中.toFixed(1), ページの中ms: +内中.toFixed(1), 遅いコマ: 遅, コマ: 間.length,
             描画ms: +描ms.toFixed(1), 時間待ちms: +待ms.toFixed(1), 主計ms: +Math.max(主計, 脚 || 0).toFixed(1),
             主スレッドms: 主 == null ? null : +主.toFixed(1), スクリプトms: +脚.toFixed(1), 配置と塗りms: +配塗.toFixed(1), 重かった仕事: 重上,
             長いコマ: 長.length,
@@ -9416,13 +9420,14 @@ window.App = function App() {
             // 【主スレッドは「長いコマ」の記録も見る・2026-12-09】知らせ（MessageChannel）はコマの描画（requestAnimationFrame の中の仕事）より前に届くので、
             //   描画の呼び出しの中の計算を数えていなかった（利用者の表: 主スレッド 7ms なのに FrameRequestCallback 165ms＝実際は計算が重かった）。
             //   長いコマの記録のうちスクリプトの時間（1コマあたり）と比べて大きい方を出す（記録の長さそのものは描き終わりの待ちも含むので使わない）
-            表: (名 + '　').padEnd(24, '　') + String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・主スレッド ' + Math.max(主計, 脚 || 0).toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）' });
+            表: (名 + '　').padEnd(24, '　') + (測れず ? ' 測れなかった（回している間に止まり、1コマも数えられなかった）'
+              : String(fps).padStart(3) + ' fps（1コマ平均 ' + 中.toFixed(0) + 'ms・主スレッド ' + Math.max(主計, 脚 || 0).toFixed(0) + 'ms・50ms超 ' + 遅 + '/' + 間.length + '）') });
         }
       } finally {
         setCamAnglesSafe(元のカメラ[0], 元のカメラ[1]); setCamZoomSafe(元のカメラ[2]); setCamPanSafe(元のカメラ[3], 元のカメラ[4]);
       }
       // 「そのまま」は最初と最後の2回。速い方を基準にする（片方だけ測り損ねても結論を誤らない）
-      const 素ら = 結果.filter(x => /^そのまま/.test(x.名));
+      const 素ら = 結果.filter(x => /^そのまま/.test(x.名) && !x.測れず);
       // 短い表では3回の真ん中を基準にする（速い方だと、たまたま速かった1回で他の行の効き目を小さく見誤る）
       const 素 = (_短 && 素ら.length >= 3) ? 素ら.slice().sort((a, b) => a.fps - b.fps)[Math.floor(素ら.length / 2)]
         : (素ら.slice().sort((a, b) => b.fps - a.fps)[0] || 結果[0]);
@@ -9457,7 +9462,7 @@ window.App = function App() {
         const 素ms = 素 ? 素.中央ms : 0;
         // 各行が「そのまま」（真ん中）より1コマ何 ms 速くなったか。ばらつきより小さい差は「差なし」とみなす
         const 幅ms = 素ら.length >= 2 ? Math.max(...素ら.map(x => x.中央ms)) - Math.min(...素ら.map(x => x.中央ms)) : 0;
-        const 縮 = 結果.filter(x => !/^そのまま|^ぜんぶ隠す/.test(x.名)).map(x => ({ 名: x.名, 減: 素ms - x.中央ms })).filter(x => x.減 > Math.max(2, 幅ms)).sort((a, b) => b.減 - a.減);
+        const 縮 = 結果.filter(x => !/^そのまま|^ぜんぶ隠す/.test(x.名) && !x.測れず).map(x => ({ 名: x.名, 減: 素ms - x.中央ms })).filter(x => x.減 > Math.max(2, 幅ms)).sort((a, b) => b.減 - a.減);
         const 結論2 = 縮.length ? ('→ 1コマが縮んだ順: ' + 縮.slice(0, 3).map(x => '「' + x.名 + '」−' + x.減.toFixed(0) + 'ms').join('・'))
           : '→ どの行も「そのまま」のばらつき（' + 幅ms.toFixed(0) + 'ms）より縮まなかった';
         const ばらつき行2 = 素ら.length >= 2 ? ('\n「そのまま」を' + 素ら.length + '回測った（' + 素ら.map(x => x.fps + ' fps').join('・') + '）。真ん中の ' + (素 ? 素.fps : 0) + ' fps を基準にした') : '';
@@ -13622,8 +13627,8 @@ window.App = function App() {
       // 裏を向いた三角形は描かない（閉じた立体なので外形はこれで出る）
       if (frontSign && solid._csg && area2 * frontSign <= 0) { 決.set(it, { 飛ばす: true }); continue; }
       const _空裏 = !GPU深 && _空の殻を裏落とし(solid);
-      const _不透明 = !!(solid._csg || _空裏 || (typeof bcIsSmoothSolid === 'function' && bcIsSmoothSolid(solid)));
-      if ((_cullOn || _空裏) && _不透明 && !solid._preview) {
+      // 不透明かは裏落としを掛けるときだけ調べる（bcIsSmoothSolid を面ごとに呼ばない・2026-12-13 川崎の臨海部で回すと1コマ約5ms）
+      if ((_cullOn || _空裏) && !solid._preview && !!(solid._csg || _空裏 || (typeof bcIsSmoothSolid === 'function' && bcIsSmoothSolid(solid)))) {
         const _ss = solidSign && solidSign.get(solid.id);
         if (_ss && area2 * _ss.sign <= 0) { 決.set(it, { 飛ばす: true }); continue; }
       }
@@ -20821,6 +20826,62 @@ window.App = function App() {
       it.area2 = z2 * (wx * it.Nx + wy * it.Ny + wz * it.Nz);
     }
   };
+  // ══ GPU の並べ直しで、なめらかな円柱の側面を数値の列で決める・2026-12-13 ユーザーの記録（川崎の臨海部・建物 3,884件）══
+  // 【発生源（実測）】タンクの多い範囲では面 約10万のうち円柱の側面が多く、回して並べ直すたびに側面全部を _cabSolidsPlan に渡していた。
+  //   中では立体ごとの Map・Set・filter・every を作り、GPU では使わない明るさの平均と色（SVG・canvas の塗り）まで毎回計算する。
+  //   並べ直し1回 約108ms のうち、決め（_cabSolidsPlan）約31ms・符号（_cabFaceSigns）約8ms・bcIsSmoothSolid 約5ms。
+  // 【直し方（描く面と順は1つも変えない）】GPU で奥行きを使い（GPU深）、裏落としの旗が無く、円柱を1つに束ね、なめらかな円柱で描くとき、
+  //   _cabSolidsPlan がなめらかな円柱の側面に出す答えは「その立体の側面を奥→手前の順に並べ、手前向きの面と両隣だけ」（GPU は面ら しか使わない）。
+  //   立体ごとの側面の番号の範囲を1回だけ作り（形が変わるまで使い回す）、並べ直しのたびは数値の列で同じ答えを出す。
+  //   一番手前の面（奥行きが最小・回り方が0でない・同じなら並びの先）・回り方の符号・辺の番号の両隣は _cabSolidsPlan と同じ決め方。
+  //   ほかの向きで変わる面（CSG・下見・形の崩れた円柱など）は今まで通り _cabSolidsPlan（符号も残りの面だけで数える。
+  //   GPU深 で裏落としが無いとき立体ごとの符号は使われず、CSG の符号は CSG の面だけで決まる＝同じ答え）。
+  //   立体の id が重なるとき（_cabSolidsPlan は id で束ねる）は使わない。
+  //   旗 window.__CAB_GL_CYL_FAST = false で従来（全部 _cabSolidsPlan）
+  const _cabGLCylFastOn = () => !(typeof window !== 'undefined' && window.__CAB_GL_CYL_FAST === false);
+  const _cabGLCylPrep = (T, 列, 可変, vk, 束ねる, 裏落とし, GPU深) => {
+    if (!_cabGLCylFastOn() || !GPU深 || 裏落とし || !束ねる || !_cabCylSmoothOn()) return null;
+    const 控え = T.円 || (T.円 = {});
+    if (控え[vk] !== undefined) return 控え[vk];
+    const n = 列.length, cyl = new Int32Array(n).fill(-1), 辺 = new Int32Array(n).fill(-1);
+    const 番 = new Map(), 立体 = [], 他のid = new Set();
+    let 使えない = false;
+    for (let i = 0; i < n; i++) {
+      if (!可変[i]) continue;
+      const it = 列[i], sd = it.solid, f = it.face;
+      const 速 = !sd._csg && !sd._preview && f.type !== 'top' && f.type !== 'bottom' && _cabIsCyl(sd) && !!_cabCylInfo(sd);
+      if (!速) { 他のid.add(sd.id); continue; }
+      let c = 番.get(sd);
+      if (c === undefined) { c = 立体.length; 番.set(sd, c); 立体.push(sd); }
+      cyl[i] = c;
+      if (Number.isInteger(f._edgeIdx)) { if (f._edgeIdx < 0) 使えない = true; else 辺[i] = f._edgeIdx; }
+    }
+    const C = 立体.length;
+    const ids = new Set();
+    for (const sd of 立体) { if (ids.has(sd.id) || 他のid.has(sd.id)) 使えない = true; ids.add(sd.id); }
+    if (!C || 使えない) { 控え[vk] = null; return null; }
+    const off = new Int32Array(C + 1), 辺数 = new Int32Array(C), 整 = new Uint8Array(C).fill(1);
+    for (let i = 0; i < n; i++) { const c = cyl[i]; if (c < 0) continue; off[c + 1]++;
+      if (辺[i] < 0) 整[c] = 0; else if (辺[i] + 1 > 辺数[c]) 辺数[c] = 辺[i] + 1; }
+    let 最大 = 1; for (let c = 0; c < C; c++) { off[c + 1] += off[c]; if (辺数[c] > 最大) 最大 = 辺数[c]; }
+    const R = { cyl, 辺, C, off, 辺数, 整, 並び: new Int32Array(off[C]), 詰: new Int32Array(C), 済: new Uint8Array(C), 印: new Uint8Array(最大) };
+    控え[vk] = R;
+    if (typeof window !== 'undefined') window.__cabGLCylFast = { 円柱: C, 側面: off[C] };   // 観測（製品は読まない）
+    return R;
+  };
+  // 円柱 c の側面を、描く順の列（順）の m 番目から入れる。戻りは次の m
+  const _cabGLCylEmit = (R, c, 列, piece, 順, m) => {
+    const a = R.off[c], b = R.off[c + 1], 並び = R.並び;
+    let 近 = -1, 近d = 0;
+    for (let k = a; k < b; k++) { const it = 列[並び[k]]; if (Math.abs(it.area2) < 1e-9) continue; if (近 < 0 || it.depth < 近d) { 近 = k; 近d = it.depth; } }
+    const 符 = 近 >= 0 ? (列[並び[近]].area2 > 0 ? 1 : -1) : 0;
+    if (!符 || !R.整[c]) { for (let k = a; k < b; k++) 順[m++] = piece[並び[k]]; return m; }
+    const 数 = R.辺数[c], 印 = R.印; 印.fill(0, 0, 数);
+    for (let k = a; k < b; k++) { const i = 並び[k]; if (列[i].area2 * 符 > 0) 印[R.辺[i]] |= 1; }
+    for (let e = 0; e < 数; e++) if (印[e] & 1) { 印[(e + 1) % 数] |= 2; 印[(e - 1 + 数) % 数] |= 2; }
+    for (let k = a; k < b; k++) { const i = 並び[k]; if (印[R.辺[i]]) 順[m++] = piece[i]; }
+    return m;
+  };
   // 前に深さ … true なら最初に全部の面の奥行きを書く（分けて進めるとき。一度に済ませるときは呼ぶ側が先に書く）
   function* _cabGLOrderTypedGen(D, c5, 前に深さ) {
     // 分けるときは奥行きを書く仕事も 1万6千面ずつに区切る（式・順番は _cabWriteDepths と同じ）
@@ -20890,8 +20951,12 @@ window.App = function App() {
       yield 2;
     }
     T.並 = 並; T.仮 = 仮;
+    // なめらかな円柱の側面は数値の列で決める（_cabGLCylPrep・_cabGLCylEmit。結果は _cabSolidsPlan と同じ）
+    const 円 = _cabGLCylPrep(T, 列, 可変, vk, 束ねる, 裏落とし, GPU深);
+    if (円) { 円.詰.fill(0); 円.済.fill(0);
+      for (let k = 0; k < n; k++) { const i = 並[k], c = 円.cyl[i]; if (c >= 0) 円.並び[円.off[c] + 円.詰[c]++] = i; } }
     // 向きで変わる面だけ（奥→手前の順）で符号と決めを作る
-    const 変 = []; for (let k = 0; k < n; k++) { const i = 並[k]; if (可変[i]) 変.push(列[i]); }
+    const 変 = []; for (let k = 0; k < n; k++) { const i = 並[k]; if (可変[i] && !(円 && 円.cyl[i] >= 0)) 変.push(列[i]); }
     let M = null;
     if (変.length) { const { frontSign, solidSign } = _cabFaceSigns(変); M = _cabSolidsPlan(変, frontSign, solidSign, GPU深); yield 3; }
     // 1つの面は多くても1回しか入らない（円柱の側面は1枚目の所でまとめて入り、2枚目以降は飛ばす）＝長さ n で足りる
@@ -20899,6 +20964,7 @@ window.App = function App() {
     for (let k = 0; k < n; k++) {
       const i = 並[k];
       if (!可変[i]) { 順[m++] = piece[i]; continue; }
+      if (円 && 円.cyl[i] >= 0) { const c = 円.cyl[i]; if (!円.済[c]) { 円.済[c] = 1; m = _cabGLCylEmit(円, c, 列, piece, 順, m); } continue; }
       const d = M && M.get(列[i]); if (!d || d.飛ばす) continue;
       if (d.円柱) { for (const t of d.円柱) for (const q of t.面ら) 順[m++] = q.piece; continue; }
       順[m++] = 列[i].piece;
