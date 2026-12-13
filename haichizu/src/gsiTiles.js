@@ -2428,7 +2428,9 @@ function gsiStitchCut(items) {
         // 穴: 2つが元から持っていた穴＋つないでできた穴（中庭）。穴を持たない設定ならつないでできた穴は埋める
         const _新穴 = (Array.isArray(r.穴) && r.穴.length) ? r.穴 : [];
         const _穴ら = [...(a._穴生 || []), ...(b._穴生 || []), ...(_穴を持つ ? _新穴 : [])];
-        生[i] = _穴を付ける({ ...a, ring: ll, _生: r.輪, _keys: _ks, cut: _縁(r.輪, a._ext) }, _穴ら);
+        // つないだ切れ端それぞれの「タイルと通し番号」も持つ（図に入れる番号を、つなぐ順に依らず切れ端の中の印が一番小さい物から決める・2-8）
+        const _順ら = [...(a._順ら || []), ...(b._順ら || [])];
+        生[i] = _穴を付ける({ ...a, ring: ll, _生: r.輪, _keys: _ks, cut: _縁(r.輪, a._ext), ...(_順ら.length ? { _順ら } : {}) }, _穴ら);
         生[j] = null;
         if (_索引で) { _索引に足す(i); _縁に足す(i); }
         つないだ++; 変 = true; 数('つないだ');
@@ -2634,6 +2636,10 @@ async function gsiLoadBuildings(bounds, opts) {
     .filter(k => !Array.isArray(o.層) || o.層.includes(k)));
   if (!_対象.size) continue;
   const タイル = [];
+  // 【隣のタイルは切れ端だけ・2026-12-13 ユーザー指示（タイルの境目で切れた建物がつながらない）「だめです」】
+  //   opts.縁だけ（{ z: [[x,y],...] }）のタイルからは、タイルの縁で切れた建物（cut）だけを採る。図に入れるタイルの周りを
+  //   これで読むと、境目をまたぐ建物の切れ端が全部そろい、どの順でタイルを読んでも同じ1つの建物につながる（docs/WIDE_RANGE_SPEC.md 2-9）
+  const _縁だけ = new Set(((o.縁だけ && o.縁だけ[z]) || []).map(t => t[0] + '/' + t[1]));
   if (o.タイル && typeof o.タイル === 'object') { for (const t of (o.タイル[z] || [])) タイル.push([t[0], t[1]]); }
   else {
     const x0 = Math.floor(gsiLngToTileX(bounds.west, z)), x1 = Math.floor(gsiLngToTileX(bounds.east, z));
@@ -2656,6 +2662,9 @@ async function gsiLoadBuildings(bounds, opts) {
     for (let k = 0; k < 組.length && !上限超過; k++) {
       const buf = bufs[k]; if (!buf) continue;
       const tx = 組[k][0], ty = 組[k][1];
+      const _縁のみ = _縁だけ.has(tx + '/' + ty);
+      // そのタイルの中の建物の通し番号（外まわりの輪ごと・レイヤの並び順）。地理院のタイルの中身が同じなら同じ番号＝図に入れる番号の元（2-8）
+      let _地物番 = 0;
       const 緯 = gsiTileYToLat(ty + 0.5, z);
       const タイル幅m = 40075016.686 * Math.cos(緯 * Math.PI / 180) / Math.pow(2, z);
       // 【1つのレイヤから表の複数行が取る・2026-12-01】道路の縁（roadedge）は道路（road）と同じレイヤ。
@@ -2865,6 +2874,7 @@ async function gsiLoadBuildings(bounds, opts) {
               穴++; continue;
             }
             _建物の外 = null;
+            const _番 = _地物番++;
             const 細 = gsiThinRing(ring, 単位m); if (細.length < 3) continue;
             // 【タイルの余白にはみ出した分は採らない・2026-11-23 ユーザー報告「1つの建物が3つに分かれる」】
             //   ベクトルタイルは隣のタイルの地物を余白（buffer）ぶん含んでいる。実測では
@@ -2883,6 +2893,7 @@ async function gsiLoadBuildings(bounds, opts) {
             //   旗 globalThis.__GSI_CUT_BY_RAW = false で従来（間引き後で判定）＝陽性対照。
             const _切元 = !(typeof globalThis !== 'undefined' && globalThis.__GSI_CUT_BY_RAW === false) ? ring : 細;
             const _切 = _切元.some(q => q.x <= 0 || q.x >= ext || q.y <= 0 || q.y >= ext);
+            if (_縁のみ && !_切) continue;   // 周りのタイルは切れ端だけ
             if (_切) 切れ++;
             const ll = 細.map(pt => ({
               lat: gsiTileYToLat(ty + pt.y / ext, z),
@@ -2906,7 +2917,7 @@ async function gsiLoadBuildings(bounds, opts) {
                //   間引き後だと共有点が減って突き合わせが外れる（実測 5点→4点）。
                //   由来タイルも持つ（同じタイル内の隣接を融合しないため）。つなぎ終わったら捨てる。
               _生: ring.map(q => ({ x: tx * ext + q.x, y: ty * ext + q.y })),
-              _z: z, _ext: ext, _単位m: 単位m, _tx: tx, _ty: ty });
+              _z: z, _ext: ext, _単位m: 単位m, _tx: tx, _ty: ty, _順ら: [[key, z, tx, ty, _番]] });
             _建物の外 = items[items.length - 1];
           }
           if (上限超過) break;

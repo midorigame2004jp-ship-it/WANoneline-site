@@ -5,28 +5,7 @@
 //   狭い範囲は今のまま（このファイルの物は1つも通らない）。
 //   旗 window.__WIDE_RANGE = false で広い範囲の作りを使わない（従来＝範囲の中を全部取り込む）。
 
-// 広い範囲とみなす面積（km²）。今の作りで快適に扱える上限（4km 四方で建物 約2万件・取り込み 約10秒）より少し下。
-//   window.__WIDE_RANGE_KM2 で変えられる（検査・比べるため）
-const WIDE_RANGE_KM2_既定 = 16;
-function wideRangeKm2() {
-  const v = (typeof window !== 'undefined') ? Number(window.__WIDE_RANGE_KM2) : NaN;
-  return Number.isFinite(v) && v > 0 ? v : WIDE_RANGE_KM2_既定;
-}
-function wideRangeOn() { return !(typeof window !== 'undefined' && window.__WIDE_RANGE === false); }
-
-// 範囲の面積（km²）。範囲は [{lat,lng}]。範囲の真ん中の緯度で平らに広げて測る（範囲が数百 km までなら十分）
-function wideRangeAreaKm2(poly) {
-  if (!Array.isArray(poly) || poly.length < 3) return 0;
-  let la = 0; for (const p of poly) la += p.lat; la /= poly.length;
-  const kx = 111.32 * Math.cos(la * Math.PI / 180), ky = 110.574;
-  let a = 0;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    a += (poly[j].lng * kx) * (poly[i].lat * ky) - (poly[i].lng * kx) * (poly[j].lat * ky);
-  }
-  return Math.abs(a) / 2;
-}
-// 広い範囲か（範囲を決めたとき・図を読み込んだときに1回決める）
-function wideRangeIsWide(poly) { return wideRangeOn() && wideRangeAreaKm2(poly) > wideRangeKm2(); }
+// 広い範囲の判定（wideRangeKm2・wideRangeOn・wideRangeAreaKm2・wideRangeIsWide）は constants.js にある（升の数を決めるときに先に要るため・2026-12-13）
 
 // ── タイル（Webメルカトル）── gsiTiles.js と同じ式（葉なので写して持つ）
 function _wrLngToX(lng, z) { return (lng + 180) / 360 * Math.pow(2, z); }

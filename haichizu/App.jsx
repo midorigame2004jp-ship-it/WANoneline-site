@@ -2374,7 +2374,7 @@ window.App = function App() {
   const _広い取り消しRef = useRef(false);
   //   on … 見ている所の建物を出し入れしている／消した … 手で消した取り込み建物の元の印（読み直しても出さない）／指紋 … 入れたときの形の指紋（手で変えたかを見る）
   //   入れた … 図に入れたタイル／控え … 読み取ったタイルの建物（図の座標・新しい順に 64 枚まで）／前の鍵 … 前に図にあった取り込み建物の印
-  const 広Ref = useRef({ on: false, 消した: new Set(), 指紋: new Map(), 入れた: new Set(), 控え: new Map(), 前の鍵: new Set(), 仕事: false, 次: false, 流入中: false, 情報: null });
+  const 広Ref = useRef({ on: false, 消した: new Set(), 指紋: new Map(), 入れた: new Set(), 控え: new Map(), 棟のタイル: new Map(), 前の鍵: new Set(), 仕事: false, 次: false, 流入中: false, 情報: null });
   const bldMouseUpRef = useRef(null);   // mouseupリスナー解除用
   // 【コマンド（設定窓）の1段・段U-3・2026-12-02】{ 前: 開いた時点の控え, 変わった }。
   //   開いている間の変化は積まず、閉じたときに「開いた時点と違えば」1段だけ積む。
@@ -3218,7 +3218,14 @@ window.App = function App() {
         タンクの円.push(_この円);
       }
       const 点 = (shape && typeof blockShapePoints === "function") ? blockShapePoints(shape) : pts;
-      c++;
+      // 【番号は一度入れたらそのまま・2026-12-13 ユーザー指示「一度入れた番号はそのままでいいんじゃないの？」】
+      //   広い範囲の出し入れは、タイルごとに最初に入れたときの番号を決めて渡す（it.番号）。外して入れ直しても同じ番号。
+      //   渡されていなければ従来どおり続きの番号。旗 window.__WIDE_KEEP_NUMBER = false で渡さない（従来）
+      let _番, _id, _名;
+      if (typeof it.固定番 === 'string' && it.固定番 && !(typeof window !== 'undefined' && window.__WIDE_KEEP_NUMBER === false)) {
+        _id = 'bldw' + it.固定番.replace(/[^0-9A-Za-z]/g, '_'); _名 = '取込' + it.固定番;
+        _番 = (parseInt(String(it.固定番).replace(/\D+/g, ''), 10) || 1);
+      } else { _番 = ++c; _id = 'bld' + _番; _名 = '取込' + _番; }
       // 【高さがあれば使う・2026-11-23】取り込み元が高さ（m）を渡せばそれを使う。
       //   国土地理院のベクトルタイルには高さが無いので、そちらは仮の値のまま。
       //   どちらから来たかは _src.由来 に残す（取り込み元ごとに分岐を増やさない）。
@@ -3271,11 +3278,11 @@ window.App = function App() {
       const _色の種類 = impColorKindOf(it.種別, _いびつ);
       const _選んだ色 = (_色の種類 && !(typeof window !== 'undefined' && window.__IMPORT_COLOR_PICK === false))
         ? (impColorsRef.current || IMP_COLOR_DEFAULT)[_色の種類] : null;
-      const 色 = _選んだ色 || (_いびつ ? "#EF4444" : (it.color || BLD_COLORS[(c - 1) % BLD_COLORS.length]));
+      const 色 = _選んだ色 || (_いびつ ? "#EF4444" : (it.color || BLD_COLORS[(_番 - 1) % BLD_COLORS.length]));
       if (_いびつ) blk._src.いびつ = true;
       if (_補正) blk._src.円に補正 = true;   // 形が崩れていたが本来の円に戻した印（色は普通・検査と後の確かめ用）
       if (_形のまま) blk._src.形のまま = true;   // 円を決められず地図の形のまま立てた印（色は普通）
-      新.push({ id: "bld" + c, label: "取込" + c, color: 色, 取込色: 色, blocks: [blk] });
+      新.push({ id: _id, label: _名, color: 色, 取込色: 色, blocks: [blk] });
     }
     };
     _回す(items, false);
@@ -3404,6 +3411,32 @@ window.App = function App() {
     return _広z + '/' + Math.floor(gsiLngToTileX(+m[2], _広z)) + '/' + Math.floor(gsiLatToTileY(+m[1], _広z));
   };
   const _建物の鍵 = (b) => { const blk = b && b.blocks && b.blocks[0]; return (blk && _取込の印(blk) && blk._src.key) ? blk._src.key : null; };
+  const _隣のタイル = (t) => { const [z, x, y] = t.split('/').map(Number); const r = [];
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (dx || dy) r.push(z + '/' + (x + dx) + '/' + (y + dy)); return r; };
+  // 範囲のタイルの通し番号（1 から。範囲のタイルの並びは範囲が同じなら同じ）
+  const _広タイル番Ref = useRef(null);
+  const _タイル番 = (z, x, y) => {
+    if (!_広タイル番Ref.current) { const m = new Map(); _広タイル().forEach((t, i) => m.set(t.鍵, i + 1)); _広タイル番Ref.current = m; }
+    return _広タイル番Ref.current.get(z + '/' + x + '/' + y) || null;
+  };
+  // 【印と番号を切れ端から決める・2026-12-13（2-8・2-9）】つないだ建物の印は、切れ端の印のうち一番小さい物にそろえる
+  //   （つなぐ順・読むタイルの組に依らない）。番号はその切れ端の「範囲のタイルの通し番号 - タイルの中の通し番号」
+  //   ＝外して入れ直しても・保存して開き直しても同じ番号（ユーザー指示「一度入れた番号はそのままでいい」）。
+  //   範囲で切った片は印の後ろの #1・#切 をそのまま残し、番号にも付ける
+  const _広の印と番号 = (it) => {
+    const 列 = Array.isArray(it._順ら) ? it._順ら : null; if (!列 || !列.length) return it;
+    let m = 列[0]; for (const e of 列) if (String(e[0]) < String(m[0])) m = e;
+    const 尾 = ((/(#\d+|#切)$/.exec(String(it.key || ''))) || [''])[0];
+    it.key = m[0] + 尾;
+    const tn = _タイル番(m[1], m[2], m[3]);
+    it.固定番 = (tn ? String(tn) : ('x' + m[2] + 'y' + m[3])) + '-' + (m[4] + 1) + (尾 === '#切' ? 'c' : (尾 ? 'p' + 尾.slice(1) : ''));
+    return it;
+  };
+  // つないだ建物がかかっているタイル（切れ端それぞれのタイル）
+  const _棟のタイル = (it) => {
+    const 列 = Array.isArray(it._順ら) && it._順ら.length ? it._順ら.map(e => e[1] + '/' + e[2] + '/' + e[3]) : [_鍵のタイル(it.key)];
+    return [...new Set(列.filter(Boolean))];
+  };
   // 手で変えたかを見る指紋。地面に乗せ直す（zBottom が変わる）・色をまとめて変える（取込色と同じ色）は手で変えたことにしない
   const _流入の指紋 = (b) => {
     if (!b) return '';
@@ -3419,6 +3452,33 @@ window.App = function App() {
   // 図に入れる建物の数の目安（近いタイルから足し、超えたらそれより遠いタイルは入れない）。都心の密な所は1タイルで 2〜3千件ある
   //   （2026-12-13 実測: タイル 12枚で 33,356件・JS の記憶 1.7GB）。今の作りで快適に回せる数（川崎 3,884件で 52fps）の数倍まで
   const _広の予算 = () => { const v = (typeof window !== 'undefined') ? Number(window.__WIDE_BLD_BUDGET) : NaN; return Number.isFinite(v) && v > 0 ? v : 15000; };
+  // 見えている所のタイルを地理院から読み取ってタイルごとの控えに置く（図にはまだ入れない）。控えは新しい順に 64 枚まで
+  //   【境目でつなぐ・2026-12-13（2-9）】周りのタイルの切れ端（縁で切れた建物）も一緒に読んでつなぐ。つないだ建物は、
+  //   かかっているタイル（切れ端それぞれのタイル）全部の控えに入れる＝どのタイルから読んでも同じ1つの建物（印・形・番号が同じ）。
+  //   旗 window.__WIDE_STITCH_NEIGHBORS = false で従来（読むタイルの中だけでつなぐ）
+  const _広の取り寄せる = async (列) => {
+    const W = 広Ref.current;
+    const poly = getSavedFieldPolygon() || [];
+    const lats = poly.map(p => p.lat), lngs = poly.map(p => p.lng);
+    const 四角 = { west: Math.min(...lngs), east: Math.max(...lngs), south: Math.min(...lats), north: Math.max(...lats) };
+    const 列S = new Set(列), 縁 = [];
+    if (!(typeof window !== 'undefined' && window.__WIDE_STITCH_NEIGHBORS === false)) {
+      const 済 = new Set();
+      for (const t of 列) for (const n of _隣のタイル(t)) if (!列S.has(n) && !済.has(n)) { 済.add(n); 縁.push(n); }
+    }
+    const _xy = (t) => t.split('/').slice(1).map(Number);
+    const r = await gsiLoadBuildings(四角, { 層: ['building', 'structurea'], タイル: { [_広z]: [...列, ...縁].map(_xy) }, 縁だけ: { [_広z]: 縁.map(_xy) }, 上限: Infinity });
+    const g = await gsiResultToGrid(r, (typeof gsiMakeYielder === 'function') ? gsiMakeYielder() : null);
+    for (const t of 列) { W.控え.delete(t); W.控え.set(t, []); }
+    for (const it of g.items) {
+      _広の印と番号(it);
+      const ts = _棟のタイル(it);
+      W.棟のタイル.set(it.key, ts);
+      for (const t of ts) if (列S.has(t) && W.控え.has(t)) W.控え.get(t).push(it);
+    }
+    while (W.控え.size > 64) W.控え.delete(W.控え.keys().next().value);
+    return 列.length;
+  };
   // 1回の出し入れ（カメラが止まった後に呼ぶ）。重ねて呼ばれたら、いまの仕事の後にもう1回
   const _広い範囲の一回 = async () => {
     const W = 広Ref.current;
@@ -3437,19 +3497,9 @@ window.App = function App() {
       const 最小 = _広の最小画素(), 上限 = _広の上限();
       const 候 = wideRangePickTiles(タイル, 地, 尺, { 最小画素: 最小, 上限 });
       const 予算 = _広の予算();
-      const poly = getSavedFieldPolygon() || [];
-      const lats = poly.map(p => p.lat), lngs = poly.map(p => p.lng);
-      const 四角 = { west: Math.min(...lngs), east: Math.max(...lngs), south: Math.min(...lats), north: Math.max(...lats) };
       let 取り寄せた = 0;
-      // 読み取ってタイルごとの控えに置く（図にはまだ入れない）。控えは新しい順に 64 枚まで
-      const 取り寄せる = async (列) => {
-        const r = await gsiLoadBuildings(四角, { 層: ['building', 'structurea'], タイル: { [_広z]: 列.map(t => t.split('/').slice(1).map(Number)) }, 上限: Infinity });
-        const g = await gsiResultToGrid(r, (typeof gsiMakeYielder === 'function') ? gsiMakeYielder() : null);
-        for (const t of 列) { W.控え.delete(t); W.控え.set(t, []); }
-        for (const it of g.items) { const t = _鍵のタイル(it.key); if (t && W.控え.has(t)) W.控え.get(t).push(it); }
-        取り寄せた += 列.length;
-        while (W.控え.size > 64) W.控え.delete(W.控え.keys().next().value);
-      };
+      // 読み取ってタイルごとの控えに置く（_広の取り寄せる）
+      const 取り寄せる = async (列) => { 取り寄せた += await _広の取り寄せる(列); };
       // 近いタイルから、建物の数が予算に収まるまで選ぶ（数を知らないタイルは近い順に4枚ずつ読んでから数える）
       const 選 = { 鍵: new Set(), 数: 候.数 }; let 合計 = 0, 予算で外した = 0;
       for (let i = 0; i < 候.順.length; i++) {
@@ -3471,7 +3521,8 @@ window.App = function App() {
       const 外す = new Set();
       for (const b of (buildingsRef.current || [])) {
         const key = _建物の鍵(b); if (!key) continue;
-        const t = _鍵のタイル(key); if (!t || 残す.has(t)) continue;
+        const ts = W.棟のタイル.get(key) || [_鍵のタイル(key)];
+        if (ts.some(t => !t || 残す.has(t))) continue;
         const 指 = W.指紋.get(key);
         if (指 == null || 指 !== _流入の指紋(b)) continue;   // 手で変えた・保存から来た＝外さない
         外す.add(b.id);
@@ -3486,8 +3537,8 @@ window.App = function App() {
       const 足す = [...選.鍵].filter(t => !W.入れた.has(t));
       let 入れた数 = 0;
       if (足す.length && W.on) {
-        const items = [];
-        for (const t of 足す) for (const it of (W.控え.get(t) || [])) if (!W.消した.has(it.key)) items.push(it);
+        const items = [], 同 = new Set();
+        for (const t of 足す) for (const it of (W.控え.get(t) || [])) if (!W.消した.has(it.key) && !同.has(it.key)) { 同.add(it.key); items.push(it); }
         if (items.length) {
           const res = importMapBuildings(items, true);
           for (const b of (res && res._新) || []) { const k = _建物の鍵(b); if (k) W.指紋.set(k, _流入の指紋(b)); }
@@ -3498,6 +3549,9 @@ window.App = function App() {
       W.情報 = { タイル: タイル.length, 見えている: 選.数.見えている, 小さい: 選.数.小さい, 上限で外した: 選.数.上限で外した, 予算で外した, 予算, 選んだ建物: 合計, 入れたタイル: W.入れた.size,
         今回外した: 外す.size, 今回入れた: 入れた数, 取り寄せた, 控え: W.控え.size, 消した: W.消した.size, ms: Math.round(performance.now() - t0) };
       if (typeof window !== 'undefined') window.__wideRangeInfo = Object.assign({ on: W.on, 面積km2: +wideRangeAreaKm2(getSavedFieldPolygon() || []).toFixed(1) }, W.情報);
+      // 段2: 遠くの建物（図に入れていない所）。入れたタイルが変わったら描き直す（同じ所を2つの段で描かない）
+      if (外す.size || 入れた数) { _遠Ref.current.版++; try { _drawSolidsGLRef.current && _drawSolidsGLRef.current(!!cabMovingNowRef.current); } catch (e) { /* 次で */ } }
+      setTimeout(() => _遠を読むRef.current && _遠を読むRef.current(), 0);
     } catch (e) {
       console.warn('[広い範囲] 出し入れに失敗: ' + (e && e.message));
     } finally {
@@ -3539,13 +3593,158 @@ window.App = function App() {
     } else if (W.流入中) {
       W.流入中 = false;
     } else {
-      for (const k of W.前の鍵) if (!今の鍵.has(k)) { const t = _鍵のタイル(k); if (t && W.入れた.has(t)) W.消した.add(k); }
+      for (const k of W.前の鍵) if (!今の鍵.has(k)) { const ts = W.棟のタイル.get(k) || [_鍵のタイル(k)]; if (ts.some(t => t && W.入れた.has(t))) W.消した.add(k); }
     }
     W.前の鍵 = 今の鍵;
+    // 段2: 手で消した・手で変えて残った建物の元の場所の遠くの建物を隠す（数が少ないので毎回）
+    if (_遠Ref.current.タイル.size) { _遠の隠すを当てる(null); if (typeof window !== 'undefined') window.__wideFarInfo = _遠の情報(); }
   }, [buildings本]);
+  // ══ 段2: 引いて見たときの建物（描くだけの層・src/wideFar.js）・2026-12-13 ══
+  // 【ユーザーの指示】「点と言えるほど小さく見えるものは点にしてしまい、大きい建物は見えるようにする」「グーグルアースとかどうなってるっけ」
+  //   図に入れていない所（z15 のタイルを入れていない所）の建物を、地理院の z13 のタイルから読んで3次元図に描くだけ（選ぶ・編集はしない）。
+  //   画面で _遠の形の画素() 以上に写る建物は形（屋根と壁）、それ未満は点（_遠の点の画素()）。図に入れた z15 のタイルの所は描かない（同じ所を2つの段で描かない）。
+  //   手で消した・手で変えて図に残っている建物の元の場所の建物は描かない。旗 window.__WIDE_FAR = false で使わない（段1のまま＝引くと建物が出ない）
+  const _遠Ref = useRef({ タイル: new Map(), 読み中: 0, 版: 0, 一覧: null, 失敗: 0 });
+  const _遠を使う = () => _広い範囲か && 広Ref.current.on && !(typeof window !== 'undefined' && window.__WIDE_FAR === false) && typeof wideFarBuild === 'function';
+  const _遠の形の画素 = () => { const v = (typeof window !== 'undefined') ? Number(window.__WIDE_FAR_SHAPE_PX) : NaN; return Number.isFinite(v) && v > 0 ? v : 3; };
+  const _遠の点の画素 = () => { const v = (typeof window !== 'undefined') ? Number(window.__WIDE_FAR_POINT_PX) : NaN; return Number.isFinite(v) && v > 0 ? v : 2; };
+  const _遠z = 13;
+  const _遠の一覧 = () => {
+    const F = _遠Ref.current;
+    if (!F.一覧) { const poly = getSavedFieldPolygon() || []; const 描 = (typeof drawAreaPolygonGrid === 'function') ? drawAreaPolygonGrid() : null;
+      F.一覧 = wideRangeTilesOf(poly, _遠z, (la, lo) => geoToGrid(la, lo), 描); }
+    return F.一覧;
+  };
+  // 寄ったら z14 に替える（z13 は小さい建物を多く省いている：川崎で z15 の約2割・z14 は約3割）。z13 のタイルが画面でこの画素以上なら z14 の4枚
+  const _遠の段閾 = () => { const v = (typeof window !== 'undefined') ? Number(window.__WIDE_FAR_Z14_PX) : NaN; return Number.isFinite(v) && v > 0 ? v : 900; };
+  const _遠の子 = (t) => {
+    const F = _遠Ref.current;
+    if (!F.一覧14) { const poly = getSavedFieldPolygon() || []; const 描 = (typeof drawAreaPolygonGrid === 'function') ? drawAreaPolygonGrid() : null;
+      F.一覧14 = new Set(wideRangeTilesOf(poly, _遠z + 1, (la, lo) => geoToGrid(la, lo), 描).map(u => u.鍵)); }
+    const r = []; for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) { const k = (_遠z + 1) + '/' + (2 * t.x + dx) + '/' + (2 * t.y + dy); if (F.一覧14.has(k)) r.push(k); }
+    return r;
+  };
+  const _hexToRgb = (h, 既) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(h || '')); if (!m) return 既; const v = parseInt(m[1], 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
+  // 見えている z13 のタイルを近い順に読む（2枚ずつ）。読んだら描き直す。控えは 64 枚まで（見えていない遠い物から捨てる）
+  const _遠を読む = async () => {
+    const F = _遠Ref.current;
+    if (!_遠を使う() || F.読み中) return;
+    const c5 = _camNow(), box = _cabBoxSize();
+    const sc = (box.w > 0 && box.h > 0) ? Math.min(box.w / CAB_W, box.h / CAB_H) : 1;
+    const hw = (box.w > 0 ? box.w / sc : CAB_W) / 2, hh = (box.h > 0 ? box.h / sc : CAB_H) / 2;
+    const P = makeProjector(c5[0], c5[1], c5[2], c5[3], c5[4]);
+    const 地 = wideRangeViewGround((x, y) => P(x, y, 0), CAB_W / 2 - hw, CAB_H / 2 - hh, CAB_W / 2 + hw, CAB_H / 2 + hh);
+    const 見 = wideRangePickTiles(_遠の一覧(), 地, c5[2] * sc, { 最小画素: 0, 上限: 64 }).順;
+    // 粗い段（z13）を先に全部、そのあと寄っているタイルの z14 の4枚（近い順）
+    const 一覧m = new Map(_遠の一覧().map(t => [t.鍵, t]));
+    const 細 = [];
+    for (const k of 見) { const t = 一覧m.get(k); if (t && t.幅 * c5[2] * sc >= _遠の段閾()) for (const c of _遠の子(t)) 細.push(c); }
+    const 未 = [...見, ...細].filter(k => !F.タイル.has(k));
+    if (!未.length) return;
+    F.読み中 = 1;
+    try {
+      const 描 = (typeof drawAreaPolygonGrid === 'function') ? drawAreaPolygonGrid() : null;
+      const 中 = (x, y) => { if (!描 || 描.length < 3) return true; let c = false; for (let i = 0, j = 描.length - 1; i < 描.length; j = i++) { const a = 描[i], b = 描[j];
+        if ((a.y > y) !== (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
+      const 色表 = impColorsRef.current || IMP_COLOR_DEFAULT;
+      const 屋 = _hexToRgb(色表.建物, [168, 178, 189]);
+      const 壁 = 屋.map(v => Math.round(v * 0.74)), 点 = 屋.map(v => Math.round(v * 0.82));
+      for (let i = 0; i < 未.length; i += 2) {
+        if (!_遠を使う()) break;
+        const 組 = 未.slice(i, i + 2);
+        const bufs = await Promise.all(組.map(k => { const [z, x, y] = k.split('/').map(Number); return gsiFetchArrayBuffer(gsiTileUrl(GSI_VECTOR_KIND, z, x, y)).catch(() => null); }));
+        for (let j = 0; j < 組.length; j++) {
+          const [z, x, y] = 組[j].split('/').map(Number);
+          if (!bufs[j]) { F.失敗++; F.タイル.set(組[j], null); continue; }
+          const t0 = performance.now();
+          const Ls = gsiDecodeVectorTile(new Uint8Array(bufs[j]));
+          const D = wideFarBuild(Ls, z, x, y, { toGrid: (la, lo) => geoToGrid(la, lo), inArea: 中, mPerGrid: _mpp || 0.1, 高さm: NEW_BLD_H_M, 屋根: 屋, 壁, 点, 頂点上限: 120000 });
+          D.ms = Math.round(performance.now() - t0);
+          F.タイル.set(組[j], D);
+          _遠の隠すを当てる(D);
+          await new Promise(r => setTimeout(r, 0));   // 画面へ譲る
+        }
+        F.版++;
+        try { _drawSolidsGLRef.current && _drawSolidsGLRef.current(!!cabMovingNowRef.current); } catch (e) { /* 次の描き直しで */ }
+      }
+      // 控えを減らす（見えていない物から）
+      if (F.タイル.size > 96) { const 見S = new Set([...見, ...細]); for (const k of [...F.タイル.keys()]) { if (F.タイル.size <= 96) break; if (!見S.has(k)) { F.タイル.delete(k); const G = solidsGLRef.current; if (G && typeof wideFarDrop === 'function') wideFarDrop(G, k); } } }
+    } catch (e) { console.warn('[広い範囲] 遠くの建物の読み込みに失敗: ' + (e && e.message)); }
+    finally { F.読み中 = 0; }
+    if (typeof window !== 'undefined') window.__wideFarInfo = _遠の情報();
+  };
+  const _遠を読むRef = useRef(null); _遠を読むRef.current = _遠を読む;
+  // 隠す建物: 手で消した建物と、図に残っている取り込み建物（手で変えた物）の元の場所（重心）にある遠くの建物
+  const _遠の隠す点 = () => {
+    const W = 広Ref.current, 点 = [];
+    const 鍵の点 = (k) => { const m = /:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(String(k || '')); if (!m) return null; return geoToGrid(+m[1], +m[2]); };
+    for (const k of W.消した) { const p = 鍵の点(k); if (p) 点.push(p); }
+    for (const b of (buildingsRef.current || [])) { const k = _建物の鍵(b); if (!k) continue; const ts = W.棟のタイル.get(k) || [_鍵のタイル(k)];
+      if (ts.some(t => t && W.入れた.has(t))) continue;   // 図に入れたタイルの所はもともと描かない
+      const p = 鍵の点(k); if (p) 点.push(p); }
+    return 点;
+  };
+  const _遠の隠すを当てる = (D0) => {
+    if (typeof wideFarSetHidden !== 'function') return;
+    const 点 = _遠の隠す点(), F = _遠Ref.current;
+    for (const D of (D0 ? [D0] : [...F.タイル.values()])) { if (!D) continue;
+      const S = new Set(); for (const p of 点) { const i = wideFarFindAt(D, p.x, p.y); if (i >= 0) S.add(i); }
+      if (wideFarSetHidden(D, S) && !D0) F.版++; }
+  };
+  // 描くたびに選ぶ: 画面に入るタイル × 図に入れていない z15 の組 × 大きさで形と点を分ける
+  const _遠描きを作る = (G, M, c5, pxPerCab) => {
+    const F = _遠Ref.current;
+    if (!_遠を使う() || !F.タイル.size || typeof wideFarUpload !== 'function') return null;
+    const W = 広Ref.current;
+    const 尺 = _cabPxPerM(c5, pxPerCab);   // 1m が画面で何画素か
+    const 下限m = _遠の形の画素() / Math.max(1e-9, 尺);
+    const 外 = (x, y, z) => { const X = M[0] * x + M[4] * y + M[8] * z + M[12], Y = M[1] * x + M[5] * y + M[9] * z + M[13]; return [X, Y]; };
+    const 列 = []; let 形数 = 0, 点数 = 0, 見たタイル = 0, 細かい段 = 0;
+    const 尺g = c5[2] * pxPerCab;   // 図の座標 1 → 画面の画素
+    const 使う = [];
+    for (const t of _遠の一覧()) {
+      const D13 = F.タイル.get(t.鍵);
+      let 子ら = null;
+      if (t.幅 * 尺g >= _遠の段閾()) { const ch = _遠の子(t); if (ch.length && ch.every(k => F.タイル.has(k))) 子ら = ch; }
+      if (子ら) { 細かい段++; for (const k of 子ら) 使う.push([k, F.タイル.get(k)]); }
+      else if (D13) 使う.push([t.鍵, D13]);
+    }
+    for (const [鍵, D] of 使う) {
+      if (!D || !D.n) continue;
+      const [x0, y0, x1, y1] = D.箱, h = NEW_BLD_H_M;
+      let l = 0, r = 0, b = 0, t = 0;
+      for (const [x, y] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) for (const z of [0, h]) { const [X, Y] = 外(x, y, z); if (X < -1) l++; if (X > 1) r++; if (Y < -1) b++; if (Y > 1) t++; }
+      if (l === 8 || r === 8 || b === 8 || t === 8) continue;
+      if (!wideFarUpload(G, 鍵, D)) continue;
+      見たタイル++;
+      const 形 = [], 点 = [];
+      for (const g of D.組) {
+        if (W.入れた.has(g.鍵)) continue;
+        const k = Math.min(wideFarCountAtLeast(g.大, 下限m), g.形切.length);
+        if (k > 0) { 形.push(g.形0, g.形切[k - 1]); 形数 += g.形切[k - 1] / 3; }
+        if (g.i1 > g.i0 + k) { 点.push(g.i0 + k, g.i1 - g.i0 - k); 点数 += g.i1 - g.i0 - k; }
+      }
+      if (形.length || 点.length) 列.push({ 鍵, 形, 点 });
+    }
+    if (!列.length) return null;
+    const 入 = [...W.入れた].sort().join(',');
+    if (typeof window !== 'undefined') window.__wideFarDraw = { タイル: 見たタイル, 細かい段: 細かい段, 三角: Math.round(形数), 点: 点数, 下限m: +下限m.toFixed(1) };   // 観測（製品は読まない）
+    return { mat: M, 列, 点の大きさ: _遠の点の画素() * (window.devicePixelRatio || 1) * _cabGLScale(), 鍵: F.版 + '|' + 入 + '|' + 下限m.toFixed(2) + '|' + 列.length };
+  };
+  const _遠の情報 = () => { const F = _遠Ref.current; let n = 0, 形 = 0, 隠 = 0; for (const D of F.タイル.values()) if (D) { n += D.n; 形 += D.形の数; 隠 += D.隠した.size; }
+    return { タイル: F.タイル.size, 建物: n, 形にできる: 形, 隠した: 隠, 版: F.版, 失敗: F.失敗, 描いた: (typeof window !== 'undefined' && window.__wideFarDraw) || null }; };
   // 検査の口（製品は読まない）
-  useEffect(() => { if (typeof window !== 'undefined') window.__wideRangeForCheckApp = { 広い範囲か: _広い範囲か, 状態: () => { const W = 広Ref.current; return { on: W.on, 入れた: [...W.入れた], 消した: [...W.消した], 指紋: W.指紋.size, 情報: W.情報 }; },
-    一回: () => _広い範囲の一回Ref.current && _広い範囲の一回Ref.current(), 始める: wideRangeStart }; });
+  useEffect(() => { if (typeof window !== 'undefined') window.__wideRangeForCheckApp = { 広い範囲か: _広い範囲か, 状態: () => { const W = 広Ref.current; return { on: W.on, 仕事: !!W.仕事, 入れた: [...W.入れた], 消した: [...W.消した], 指紋: W.指紋.size, 情報: W.情報 }; },
+    一回: () => _広い範囲の一回Ref.current && _広い範囲の一回Ref.current(), 始める: wideRangeStart,
+    // 読み取りだけ（図に入れない）。検査が「別々に読んでも一緒に読んでも同じ建物か」を比べる
+    読む: async (列) => { await _広の取り寄せる(列); const m = {}; for (const t of 列) m[t] = (広Ref.current.控え.get(t) || []).map(it => ({ key: it.key, 番: it.固定番 || null,
+      点: (it.points || []).map(q => Math.round(q.x * 100) / 100 + ',' + Math.round(q.y * 100) / 100) })); return m; },
+    タイル: () => _広タイル().map(t => t.鍵),
+    遠にあるか: (keys) => { const F = _遠Ref.current; return keys.map(k => { const m = /:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(String(k || '')); if (!m) return false;
+      const p = geoToGrid(+m[1], +m[2]); for (const D of F.タイル.values()) if (D && wideFarFindAt(D, p.x, p.y) >= 0) return true; return false; }); },
+    遠を探す: () => { const 点 = _遠の隠す点(), F = _遠Ref.current, r = [];
+      for (const p of 点) { const hit = []; for (const [k, D] of F.タイル) { if (!D) continue; const i = wideFarFindAt(D, p.x, p.y); const 箱内 = p.x >= D.箱[0] && p.x <= D.箱[2] && p.y >= D.箱[1] && p.y <= D.箱[3]; if (箱内) hit.push(k + ':' + i); }
+        r.push({ x: +p.x.toFixed(1), y: +p.y.toFixed(1), hit }); } return { 消した: [...広Ref.current.消した], r }; } }; });
   // 〔⌁ 掃引〕の確定。通り（経路）＋ 欄の値 → ブロック1つ・2026-10-04
   // 【形ごとの処理を書かない】ここがやるのは「欄の値を makeSweptBlock へ渡す」だけ。
   //   ケーブルラックか配管か梁か切妻屋根かは、**断面と経路の違いでしかない**。
@@ -13157,7 +13356,7 @@ window.App = function App() {
         const cw = planSc.clientWidth, ch = planSc.clientHeight;
         if (cw < 50 || ch < 50) return false;
         済 = true;
-        const z = Math.max(0.05, Math.min(1, Math.min(cw * 0.94 / TW, ch * 0.94 / TH)));
+        const z = Math.max(0.05 * ZOOM_SCALE, Math.min(1, Math.min(cw * 0.94 / TW, ch * 0.94 / TH)));
         planZoomRef.current = z;
         scrollUpdateRef.current = { scrollEl: planSc, left: VIEW_PAD + TW * z / 2 - cw / 2, top: VIEW_PAD + TH * z / 2 - ch / 2 };
         setPlanZoom(z);
@@ -13264,7 +13463,7 @@ window.App = function App() {
           return;
         }
         const factor = _wi.factor;
-        const newZoom = Math.max(0.05, Math.min(maxZ, prevZoom * factor));
+        const newZoom = Math.max(0.05 * ZOOM_SCALE, Math.min(maxZ, prevZoom * factor));
         // 【上下限に張り付いたら何もしない】倍率が変わらないと React が再レンダーせず、
         // useLayoutEffect も発火しないため、保留スクロールが消費されずに残る。
         // その残骸が次の倍率変更（ホイール・カメラ移動）で適用され、位置が飛ぶ。
@@ -13681,7 +13880,7 @@ window.App = function App() {
       //   書き込みも1コマに1回にまとめる（queueCam）。旗 window.__CAB_WHEEL_BY_DELTA = false で従来
       if (!(typeof window !== 'undefined' && window.__CAB_WHEEL_BY_DELTA === false)) {
         const _wf = wheelIntent(e, 1.12).factor;
-        const newZoom = Math.max(0.1, Math.min(500, oldZoom * (_wf || 1)));
+        const newZoom = Math.max(0.1 * ZOOM_SCALE, Math.min(500, oldZoom * (_wf || 1)));
         const ratio = newZoom / oldZoom;
         queueCam({ zoom: newZoom,
           panX: mx - CAB_W / 2 - (mx - CAB_W / 2 - camPanXRef.current) * ratio,
@@ -13689,7 +13888,7 @@ window.App = function App() {
         return;
       }
       const delta = _wi.dir > 0 ? 0.12 * oldZoom : -0.12 * oldZoom;
-      const newZoom = Math.max(0.1, Math.min(500, oldZoom + delta));
+      const newZoom = Math.max(0.1 * ZOOM_SCALE, Math.min(500, oldZoom + delta));
       const ratio = newZoom / oldZoom;
       // カーソル位置を固定するようにpanを補正
       setCamPanSafe(mx - CAB_W / 2 - (mx - CAB_W / 2 - camPanXRef.current) * ratio,
@@ -15703,7 +15902,7 @@ window.App = function App() {
         const _sd = touchOrbitRef.current.startDist;
         if (Number.isFinite(_sd) && _sd > 0) {
           const dist = getDist(e.touches);
-          setCamZoomSafe(Math.max(0.1, Math.min(500, touchOrbitRef.current.startZoom * (dist / _sd))));
+          setCamZoomSafe(Math.max(0.1 * ZOOM_SCALE, Math.min(500, touchOrbitRef.current.startZoom * (dist / _sd))));
         }
       } else if (e.touches.length === 1 && touchPanRef.current && !iconDragging.current && !panelMoveDragActiveRef.current && !bldIconDragActiveRef.current && !bldIconLabelDragActiveRef.current && !labelMoveDragActiveRef.current) {
         e.preventDefault();
@@ -16964,7 +17163,7 @@ window.App = function App() {
     const vm = _cabViewMap();
     const visW = vm ? CAB_W + 2 * vm.ox / vm.k : CAB_W, visH = vm ? CAB_H + 2 * vm.oy / vm.k : CAB_H;
     const m = margin || 0.7, w = Math.max(x1 - x0, 1e-6), h = Math.max(y1 - y0, 1e-6);
-    const zoom = Math.max(0.1, Math.min(500, Math.min(visW * m / w, visH * m / h)));
+    const zoom = Math.max(0.1 * ZOOM_SCALE, Math.min(500, Math.min(visW * m / w, visH * m / h)));
     if (!Number.isFinite(zoom)) return null;
     return { zoom, midX: (x0 + x1) / 2, midY: (y0 + y1) / 2, 幅: w, 高さ: h, 見える幅: visW, 見える高さ: visH };
   };
@@ -17014,7 +17213,7 @@ window.App = function App() {
       if (!sc || !_fill) return null;
       const m = _fill.margin || 0.7;
       const z = Math.min(sc.clientWidth * m / (bw || 1), sc.clientHeight * m / (bh || 1));
-      return isFinite(z) && z > 0 ? Math.max(0.1, Math.min(500, z)) : null;
+      return isFinite(z) && z > 0 ? Math.max(0.1 * ZOOM_SCALE, Math.min(500, z)) : null;
     };
     const _sX = _fill ? _fill.spanX : 0, _sY = _fill ? _fill.spanY : 0, _sZ = _fill ? _fill.spanZ : 0;
     // 矢視図の横軸は断面に沿った距離。向きが分からないので対角（最大に振れる長さ）で見る
@@ -21215,8 +21414,9 @@ window.App = function App() {
   //   マウスを動かさずに押したとき（ホイールの直後・スマホのタップ）は、押した瞬間に探して部品を作り、同じ操作をその部品へ送り直す。
   //   取り込んだ建物が無い図（手で作った建物だけ）は従来どおり（止まっている間は SVG）。
   //   旗 window.__CAB_SOLIDS_ALWAYS_GPU = false で従来（止まっている間は SVG の部品）
+  //   広い範囲で遠くの建物（段2）を描いている間も GPU（図に入れた建物が0件でも＝引いて全体を見ているとき）
   const _cabAlwaysGPU = () => _cabSolidsCanvasOn() && !(typeof window !== 'undefined' && window.__CAB_SOLIDS_ALWAYS_GPU === false)
-    && _有取込Ref.current;
+    && (_有取込Ref.current || (_遠を使う() && _遠Ref.current.タイル.size > 0));
   const _有取込Ref = useRef(false);
   _有取込Ref.current = useMemo(() => (buildings || []).some(b => _絵にする建物(b)), [buildings]);
   const cabPickStoreRef = useRef(null);
@@ -22676,13 +22876,15 @@ window.App = function App() {
     const _occ = _cabHillOcc(G, c5, cw, ch, _zk);
     cabHillActiveRef.current = !!(_occ && G.奥行きあり);
     _山の知らせ();
+    // 段2: 図に入れていない所の遠くの建物（solidsGL.js の solidsGLDepthBegin が先に描く）
+    G.遠描き = (() => { try { return _遠描きを作る(G, _M, c5, sc); } catch (e) { return null; } })();
     // 【何も変わっていなければ描き直さない・2026-11-30 ユーザー指示「もっと高速化できるなら高速化しろ」】
     //   窓を押す・動かすたびに App が作り直され、そのたびに3次元図の建物（約2万面）を同じカメラ・同じ形のまま描き直していた
     //   （窓を1回押すと2〜4回。検査環境では1回押すだけで主スレッド約0.5秒・利用者の GPU でも毎回 全部の面を塗り直す）。
     //   カメラ・形の版・並び・画面の大きさが前に描いたときと同じなら描かない（WebGL は描かなければ前の絵がそのまま出ている）。
     //   旗 window.__CAB_GL_SKIP_SAME = false で従来（毎回描く）
     const _鍵 = [c5.join(','), cw, ch, dpr * _cabGLScale(), D.版, D.描く面, G.並べ, 線なし ? 1 : 0, G.静的 ? 1 : 0, D.並べた時 || 0, _平順鍵 ? _cabPlanesDrawKey(_平面ら) : '',
-      _occ ? 'occ' + _occ.版 : ''].join('|') + (_塊を使う && D.塊 ? '|塊' + D.塊鍵 + ':' + _cabSmallMode() + ':' + _cabSmallPx() + ':' + 線なし + ':' + (_遠印 ? _遠印.鍵 : '-') : '');
+      _occ ? 'occ' + _occ.版 : '', G.遠描き ? '遠' + G.遠描き.鍵 : ''].join('|') + (_塊を使う && D.塊 ? '|塊' + D.塊鍵 + ':' + _cabSmallMode() + ':' + _cabSmallPx() + ':' + 線なし + ':' + (_遠印 ? _遠印.鍵 : '-') : '');
     if (!並べた && cv._描いた && G.最後の鍵 === _鍵 && !(typeof window !== 'undefined' && window.__CAB_GL_SKIP_SAME === false)) {
       if (typeof window !== 'undefined') window.__cabGLSkipped = (window.__cabGLSkipped || 0) + 1;
       return true;
@@ -26574,8 +26776,9 @@ window.App = function App() {
               const _dw = planDrawWin || { x0: 0, x1: TW, y0: 0, y1: TH };
               const _dx0 = Math.max(0, _dw.x0), _dx1 = Math.min(TW, _dw.x1);
               const _dy0 = Math.max(0, _dw.y0), _dy1 = Math.min(TH, _dw.y1);
-              for (let x = Math.floor(_dx0 / MAJOR) * MAJOR; x <= _dx1; x += MAJOR) { if (x < 0) continue; ls.push(<line key={`v${x}`} x1={x} y1={_dy0} x2={x} y2={_dy1} stroke="rgba(0,0,0,0.07)" strokeWidth={0.8/_pz} />); }
-              for (let y = Math.floor(_dy0 / MAJOR) * MAJOR; y <= _dy1; y += MAJOR) { if (y < 0) continue; ls.push(<line key={`h${y}`} x1={_dx0} y1={y} x2={_dx1} y2={y} stroke="rgba(0,0,0,0.07)" strokeWidth={0.8/_pz} />); }
+              const _st = gridLineStep(Math.max(_dx1 - _dx0, _dy1 - _dy0));
+              for (let x = Math.floor(_dx0 / _st) * _st; x <= _dx1; x += _st) { if (x < 0) continue; ls.push(<line key={`v${x}`} x1={x} y1={_dy0} x2={x} y2={_dy1} stroke="rgba(0,0,0,0.07)" strokeWidth={0.8/_pz} />); }
+              for (let y = Math.floor(_dy0 / _st) * _st; y <= _dy1; y += _st) { if (y < 0) continue; ls.push(<line key={`h${y}`} x1={_dx0} y1={y} x2={_dx1} y2={y} stroke="rgba(0,0,0,0.07)" strokeWidth={0.8/_pz} />); }
               return ls; })()}
             {/* フィールド全体外枠（水色）- 2D/3Dマップと対応。
                 【線幅は必ず倍率で割る】固定値のままだと倍率30倍で線幅60px超になり、
@@ -27363,7 +27566,8 @@ window.App = function App() {
               const _dw = elevDrawWin || { x0: 0, x1: TW, y0: 0, y1: ELEV_H };
               const _dx0 = Math.max(0, _dw.x0), _dx1 = Math.min(TW, _dw.x1);
               const _dy0 = Math.max(0, _dw.y0), _dy1 = Math.min(ELEV_H, _dw.y1);
-              for (let x = Math.floor(_dx0 / MAJOR) * MAJOR; x <= _dx1; x += MAJOR) { if (x < 0) continue; ls.push(<line key={`ev${x}`} x1={x} y1={_dy0} x2={x} y2={_dy1} stroke="rgba(0,0,0,0.05)" strokeWidth={0.5/_ez} />); }
+              const _est = gridLineStep(_dx1 - _dx0);
+              for (let x = Math.floor(_dx0 / _est) * _est; x <= _dx1; x += _est) { if (x < 0) continue; ls.push(<line key={`ev${x}`} x1={x} y1={_dy0} x2={x} y2={_dy1} stroke="rgba(0,0,0,0.05)" strokeWidth={0.5/_ez} />); }
               for (let z = MIN_Z; z <= 図の上; z += MAJOR) { const sy = GL_Y - z; if (sy < _dy0 || sy > _dy1) continue; const label = z < 0 ? `B${Math.round(-z / MAJOR)}` : `${Math.round(z / MAJOR)}F`; ls.push(<line key={`eh${z}`} x1={_dx0} y1={sy} x2={_dx1} y2={sy} stroke={z === 0 ? "rgba(0,0,0,0.08)" : z < 0 ? "rgba(139,92,40,0.08)" : "rgba(0,0,0,0.05)"} strokeWidth={z === 0 ? 1/_ez : 0.5/_ez} />); ls.push(<text key={`el${z}`} x={TW + 3} y={sy + 3} fontSize={6/_ez} fill={z < 0 ? "#A67C52" : "#94A3B8"}>{label}</text>); }
               if (GL_Y >= _dy0 && GL_Y <= _dy1) ls.push(<line key="gl" x1={_dx0} y1={GL_Y} x2={_dx1} y2={GL_Y} stroke="#8B6914" strokeWidth={2 / _ez} />);
               ls.push(<text key="glt" x={TW + 3} y={GL_Y + 3} fontSize={6 / _ez} fontWeight={700} fill="#8B6914">GL</text>);
@@ -27870,7 +28074,8 @@ window.App = function App() {
               const _dw = sideDrawWin || { x0: 0, x1: SIDE_W, y0: 0, y1: SIDE_H };
               const _dx0 = Math.max(0, _dw.x0), _dx1 = Math.min(SIDE_W, _dw.x1);
               const _dy0 = Math.max(0, _dw.y0), _dy1 = Math.min(SIDE_H, _dw.y1);
-              for (let y = Math.floor(_dx0 / MAJOR) * MAJOR; y <= Math.min(TH, _dx1); y += MAJOR) { if (y < 0) continue; ls.push(<line key={`sv${y}`} x1={y} y1={_dy0} x2={y} y2={_dy1} stroke="rgba(0,0,0,0.05)" strokeWidth={0.5/_sz} />); }
+              const _sst = gridLineStep(Math.min(TH, _dx1) - _dx0);
+              for (let y = Math.floor(_dx0 / _sst) * _sst; y <= Math.min(TH, _dx1); y += _sst) { if (y < 0) continue; ls.push(<line key={`sv${y}`} x1={y} y1={_dy0} x2={y} y2={_dy1} stroke="rgba(0,0,0,0.05)" strokeWidth={0.5/_sz} />); }
               for (let z = MIN_Z; z <= 図の上; z += MAJOR) { const sy = GL_Y - z; if (sy < _dy0 || sy > _dy1) continue; const label = z < 0 ? `B${Math.round(-z / MAJOR)}` : `${Math.round(z / MAJOR)}F`; ls.push(<line key={`sh${z}`} x1={_dx0} y1={sy} x2={_dx1} y2={sy} stroke={z === 0 ? "rgba(0,0,0,0.08)" : z < 0 ? "rgba(139,92,40,0.08)" : "rgba(0,0,0,0.05)"} strokeWidth={z === 0 ? 1/_sz : 0.5/_sz} />); ls.push(<text key={`sl${z}`} x={SIDE_W + 3} y={sy + 3} fontSize={6/_sz} fill={z < 0 ? "#A67C52" : "#94A3B8"}>{label}</text>); }
               if (GL_Y >= _dy0 && GL_Y <= _dy1) ls.push(<line key="sgl" x1={_dx0} y1={GL_Y} x2={_dx1} y2={GL_Y} stroke="#8B6914" strokeWidth={2 / _sz} />);
               hSections.forEach(hs => {
@@ -33411,9 +33616,10 @@ window.App = function App() {
                         const _w = hSecDrawWins[hSec.id] || { x0: 0, x1: TW, y0: 0, y1: TH };
                         const _gx0 = Math.max(0, _w.x0), _gx1 = Math.min(TW, _w.x1);
                         const _gy0 = Math.max(0, _w.y0), _gy1 = Math.min(TH, _w.y1);
-                        for (let x = Math.floor(_gx0 / MAJOR) * MAJOR; x <= _gx1; x += MAJOR) { if (x < 0) continue;
+                        const _hst = gridLineStep(Math.max(_gx1 - _gx0, _gy1 - _gy0));
+                        for (let x = Math.floor(_gx0 / _hst) * _hst; x <= _gx1; x += _hst) { if (x < 0) continue;
                           gls.push(<line key={`gx${x}`} x1={x} y1={_gy0} x2={x} y2={_gy1} stroke="rgba(0,0,0,0.07)" strokeWidth={0.8 / _z} />); }
-                        for (let y = Math.floor(_gy0 / MAJOR) * MAJOR; y <= _gy1; y += MAJOR) { if (y < 0) continue;
+                        for (let y = Math.floor(_gy0 / _hst) * _hst; y <= _gy1; y += _hst) { if (y < 0) continue;
                           gls.push(<line key={`gy${y}`} x1={_gx0} y1={y} x2={_gx1} y2={y} stroke="rgba(0,0,0,0.07)" strokeWidth={0.8 / _z} />); }
                         return gls;
                       })()}

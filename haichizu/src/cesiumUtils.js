@@ -85,6 +85,8 @@ function updateGeoOrigin(lat, lng) {
 function commitFieldPolygon(poly, opts) {
   // この版以降に決めた範囲は、図面の大きさ・縮尺を範囲に合わせる（constants.js の fieldAreaFitEnabled が読む印）
   if (!(typeof window !== 'undefined' && window.__FIELD_AREA_FIT === false)) { try { localStorage.setItem('field_fit', '1'); } catch (_) {} }
+  // 広い範囲は1升の実寸を一定にする（constants.js の fieldAbsEnabled が読む印・2026-12-13 絶対距離）
+  if (!(typeof window !== 'undefined' && window.__FIELD_ABS === false)) { try { localStorage.setItem('field_abs', '1'); } catch (_) {} }
   // 図面の向き（回した地図で決めた範囲はその向き）。0 なら記録を消す＝北が上（constants.js の fieldRotationDeg が読む）
   const _rot = (opts && Number.isFinite(opts.rot) && !(typeof window !== 'undefined' && window.__FIELD_ROTATE === false)) ? ((opts.rot % 360) + 360) % 360 : 0;
   try { if (_rot) localStorage.setItem('field_rot', String(_rot)); else localStorage.removeItem('field_rot'); } catch (_) {}
@@ -100,6 +102,7 @@ function commitFieldPolygon(poly, opts) {
 function clearFieldPolygon(opts) {
   try { localStorage.removeItem('field_polygon'); } catch (_) {}
   try { localStorage.removeItem('field_fit'); } catch (_) {}
+  try { localStorage.removeItem('field_abs'); } catch (_) {}
   try { localStorage.removeItem('field_rot'); } catch (_) {}
   try { localStorage.removeItem('geo_origin'); } catch (_) {}
   try { localStorage.removeItem(getElevCacheKey()); } catch (_) {}

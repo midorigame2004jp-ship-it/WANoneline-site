@@ -40,6 +40,39 @@ function fieldExtent(poly, rotDeg) {
   const uc = (u0 + u1) / 2, vc = (v0 + v1) / 2, Ec = uc * c - vc * s, Nc = uc * s + vc * c;
   return { W: u1 - u0, H: v1 - v0, centerLat: lat0 + Nc / 111320, centerLng: lng0 + Ec / mPerDegLng, mPerDegLng };
 }
+// ══ 広い範囲（docs/WIDE_RANGE_SPEC.md）の判定・2026-12-13 ══（wideRange.js から移した＝升の数を決めるここで先に要る）
+// 広い範囲とみなす面積（km²）。今の作りで快適に扱える上限（4km 四方で建物 約2万件・取り込み 約10秒）より少し下。
+//   window.__WIDE_RANGE_KM2 で変えられる（検査・比べるため）
+const WIDE_RANGE_KM2_既定 = 16;
+function wideRangeKm2() {
+  const v = (typeof window !== 'undefined') ? Number(window.__WIDE_RANGE_KM2) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : WIDE_RANGE_KM2_既定;
+}
+function wideRangeOn() { return !(typeof window !== 'undefined' && window.__WIDE_RANGE === false); }
+// 範囲の面積（km²）。範囲は [{lat,lng}]。範囲の真ん中の緯度で平らに広げて測る（範囲が数百 km までなら十分）
+function wideRangeAreaKm2(poly) {
+  if (!Array.isArray(poly) || poly.length < 3) return 0;
+  let la = 0; for (const p of poly) la += p.lat; la /= poly.length;
+  const kx = 111.32 * Math.cos(la * Math.PI / 180), ky = 110.574;
+  let a = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    a += (poly[j].lng * kx) * (poly[i].lat * ky) - (poly[i].lng * kx) * (poly[j].lat * ky);
+  }
+  return Math.abs(a) / 2;
+}
+// 広い範囲か（範囲を決めたとき・図を読み込んだときに1回決める）
+function wideRangeIsWide(poly) { return wideRangeOn() && wideRangeAreaKm2(poly) > wideRangeKm2(); }
+// 【絶対距離・2026-12-13 ユーザー指示「どんな広くても家一軒を見に行って編集するからそれだと困る。絶対距離は維持しろ」】
+//   狭い範囲は今のまま（長い辺を 160 升）。広い範囲は1升の実寸を、広い範囲のしきい値ちょうどの範囲（16km² ＝ 4km 四方）と同じにし、
+//   範囲が広いほど升の数を増やす（30km 四方で約1,200升）。升を使う所（吸い付き・作れる形の最小の大きさなど）が全部、範囲に依らない実寸になる。
+//   以前に決めた範囲は従来のまま（保存した図がずれない）。この版以降に決めた範囲だけ（commitFieldPolygon が field_abs=1 を残す）。
+//   旗 window.__FIELD_ABS = false で従来（広い範囲も 160 升）＝陽性対照
+function fieldAbsEnabled() {
+  if (typeof window !== 'undefined' && window.__FIELD_ABS === false) return false;
+  try { return typeof localStorage !== 'undefined' && localStorage.getItem('field_abs') === '1'; } catch (e) { return false; }
+}
+// 広い範囲の1升（MAJOR）の実寸（m）＝しきい値ちょうどの正方形の範囲の1升
+function fieldAbsCellM() { return Math.sqrt(wideRangeKm2()) * 1000 / 160; }
 function fieldCellsFromPolygon(poly) {
   const 既定 = { MC: 160, MR: 112 };
   if (!fieldAreaFitEnabled()) return 既定;
@@ -47,6 +80,10 @@ function fieldCellsFromPolygon(poly) {
   if (!ex) return 既定;
   const W = ex.W, H = ex.H;
   if (!(W > 0 && H > 0)) return 既定;
+  if (fieldAbsEnabled() && wideRangeIsWide(poly)) {
+    const c = fieldAbsCellM();
+    return { MC: Math.max(8, Math.ceil(W / c)), MR: Math.max(8, Math.ceil(H / c)), 絶対: true };
+  }
   const 長 = 160, 短の下限 = 8;
   if (W >= H) return { MC: 長, MR: Math.max(短の下限, Math.min(長, Math.round(長 * H / W))) };
   return { MC: Math.max(短の下限, Math.min(長, Math.round(長 * W / H))), MR: 長 };
@@ -56,6 +93,10 @@ const _FIELD_CELLS = (() => {
   catch (e) { return { MC: 160, MR: 112 }; }
 })();
 const MC = _FIELD_CELLS.MC, MR = _FIELD_CELLS.MR, TW = MC * MAJOR, TH = MR * MAJOR, MAX_Z = 8 * MAJOR;
+// 升の数が増えた図（絶対距離の広い範囲）でも全体を見渡せるよう、倍率の下限をその分だけ下げる（160 升以下なら 1＝従来）
+const ZOOM_SCALE = Math.min(1, (160 * MAJOR) / Math.max(TW, TH));
+// 図面の升目の線の間隔（グリッドpx）。画面に入る範囲の線が 400 本を超えるときだけ、2倍ずつ間引く（160 升以下なら MAJOR＝従来）
+function gridLineStep(span) { const n = (span || 0) / MAJOR; return n <= 400 ? MAJOR : MAJOR * Math.pow(2, Math.ceil(Math.log2(n / 400))); }
 const VIEW_PAD = 600; // 平面図・断面図・側面図の回転用余白（px）
 const CAB_W = 900, CAB_H = 700;
 const DEF_AZ = -0.21, DEF_EL = 0.26;

@@ -581,7 +581,8 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ, 塊描き) {
   gl.viewport(0, 0, w, h);
   gl.clearColor(0, 0, 0, 0);
   gl.clear(gl.COLOR_BUFFER_BIT);
-  if (!G.番号 && !(塊描き && (塊描き.塗n || 塊描き.線n))) return 0;
+  const _遠あり = !!(G.遠描き && G.遠描き.列 && G.遠描き.列.length);
+  if (!G.番号 && !(塊描き && (塊描き.塗n || 塊描き.線n)) && !_遠あり) return 0;
   gl.disable(gl.CULL_FACE);
   solidsGLDepthBegin(G, occ);
   gl.enable(gl.BLEND);
@@ -605,7 +606,7 @@ function solidsGLDraw(G, mat, cw, ch, dpr, sc, occ, 塊描き) {
   // 【塊（画面に入る所だけ）・2026-12-12】塊で描く不透明な建物を先に描く（奥行きを書く）。線は手前へ少し出して奥行きを比べるだけ。
   //   並べ順の番号（G.番号）にはこの建物は入っていない（呼ぶ側が外して並べている）。奥行きの入れ物が使えるときだけ呼ばれる
   const 塊の数 = solidsGLDrawChunks(G, 塊描き);
-  if (!G.番号 && !塊の数) return 0;
+  if (!G.番号 && !塊の数) return G.遠描いた || 0;
   // 不透明の塗り → 線の層 → 半透明（塗り＋線）の順（solidsGLOrder の 静的）。不透明な面が先に奥行きを書くので、
   //   半透明な面の後ろの不透明な線は今まで通り透けて見え、不透明な面の後ろの線は隠れる
   if (G.静的 && gl.isEnabled(gl.DEPTH_TEST)) {
@@ -835,7 +836,20 @@ function solidsGLUploadOccluder(G, pos, 版, 塊ら) {
 // 建物を描く前に呼ぶ（solidsGLDraw・cabPlanesGL の cpgDraw の共通の入口）。
 //   occ＝{ matT: 地面の行列, matB: 建物の行列（2つは同じ奥行きの範囲で作る）, bias: 地面を奥へずらす量（NDC） } のとき、
 //   地面の奥行きを書いてから、建物を奥行きを比べて描く状態にする（G.隠す = true）。occ が無ければ従来（奥行きを使わない）
+// 【広い範囲の遠くの建物・2026-12-13 段2】奥行きの準備の後で、図に入れていない所の建物（描くだけの層・wideFar.js）を先に描く
+//   （奥行きを書く＝後から描く近くの建物との前後は奥行きで決まる）。建物だけの経路と作業平面と一緒に描く経路の両方がここを通る。
+//   G.遠描き は App が描く前に置く（無ければ何もしない）。旗 window.__WIDE_FAR = false で App が置かない
 function solidsGLDepthBegin(G, occ) {
+  const r = _sglDepthBegin(G, occ);
+  G.遠描いた = 0;
+  if (G.遠描き && typeof wideFarDraw === 'function') {
+    const gl = G.gl;
+    const mat = (G.隠す && occ && occ.matB) ? occ.matB : G.遠描き.mat;
+    try { G.遠描いた = wideFarDraw(G, G.遠描き, mat, gl.isEnabled(gl.DEPTH_TEST)); } catch (e) { G.遠描いた = 0; }
+  }
+  return r;
+}
+function _sglDepthBegin(G, occ) {
   const gl = G.gl;
   const 使う = !!(occ && occ.matT && occ.matB && G.occ && G.occ.頂点 > 0 && G.奥行きあり);
   G.隠す = 使う;

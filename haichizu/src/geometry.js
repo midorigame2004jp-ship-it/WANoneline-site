@@ -160,7 +160,7 @@ function calcAutoFit(az, el, blds) {
   const cxs = pts.map(p => p.x - CAB_W/2), cys = pts.map(p => p.y - CAB_H/2);
   const bboxW = Math.max(...cxs) - Math.min(...cxs), bboxH = Math.max(...cys) - Math.min(...cys);
   const margin = 60;
-  const zoom = Math.max(0.3, Math.min(2, Math.min((CAB_W - margin) / bboxW, (CAB_H - margin) / bboxH)));
+  const zoom = Math.max(0.3 * ZOOM_SCALE, Math.min(2, Math.min((CAB_W - margin) / bboxW, (CAB_H - margin) / bboxH)));
   const pan = calcInitPan(az, el, zoom, _blds);
   return { zoom, panX: pan.x, panY: pan.y };
 }
