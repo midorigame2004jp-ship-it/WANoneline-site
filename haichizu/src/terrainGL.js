@@ -64,7 +64,12 @@ const _TGL_FS_BODY = [
   'uniform sampler2D uFarFlag;', // 塊ごとに絵を貼るか（1×1 画素＝1塊）
   'uniform vec3 uPaint;',        // x: 道路・水面の絵を重ねるか・y: その不透明度（道路・水面の層の CSS opacity と同じ 0.7）・z: 細かさの段の寄せ（負でくっきり）（2026-12-12）
   'uniform sampler2D uPaintTex;', // 真上から見た道路・水面の絵（色に不透明度を掛けた値・位置は vFar と同じ）
+  'uniform vec3 uPaint2;',       // 広い範囲の遠くの道路・水面の絵（段3d・2026-12-13）: x 重ねるか・y 不透明度・z 細かさの段の寄せ
+  'uniform sampler2D uPaintTex2;', // 遠くの道路・水面を真上から見た絵（図に入れていない所だけ）
+  'uniform sampler2D uPaintMask2;', // 図に入れたタイルの所（a が 1 の所は遠くの絵を重ねない）
+  'uniform vec4 uCut;',          // 広い範囲の寄った所の細かい地面（段3c）: この四角（vFar の位置）の中は描かない。z <= x なら切らない
   'void main() {',
+  '  if (uCut.z > uCut.x && vFar.x > uCut.x && vFar.x < uCut.z && vFar.y > uCut.y && vFar.y < uCut.w) discard;',
   '  vec4 c = vCol;',
   '  #ifdef FACE_SHADE',
   '  if (uShade.x > 0.5) {',
@@ -78,6 +83,7 @@ const _TGL_FS_BODY = [
   '  #endif',
   '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * c.a, c.rgb, uUnder.a), c.a);',
   '  else gl_FragColor = c;',
+  '  if (uPaint2.x > 0.5 && texture2D(uPaintMask2, vFar).a < 0.5) { vec4 p2 = texture2D(uPaintTex2, vFar, uPaint2.z) * uPaint2.y; gl_FragColor = vec4(p2.rgb + gl_FragColor.rgb * (1.0 - p2.a), gl_FragColor.a); }',
   '  if (uPaint.x > 0.5) { vec4 pt = texture2D(uPaintTex, vFar, uPaint.z) * uPaint.y; gl_FragColor = vec4(pt.rgb + gl_FragColor.rgb * (1.0 - pt.a), gl_FragColor.a); }',
   '  #ifdef FAR_TEX',
   '  if (uFar.x > 0.5) {',
@@ -129,7 +135,12 @@ const TGL_TEX_FS = [
   'uniform vec4 uShade;',
   'uniform vec3 uPaint;',
   'uniform sampler2D uPaintTex;',
+  'uniform vec3 uPaint2;',
+  'uniform sampler2D uPaintTex2;',
+  'uniform sampler2D uPaintMask2;',
+  'uniform vec4 uCut;',
   'void main() {',
+  '  if (uCut.z > uCut.x && vFar.x > uCut.x && vFar.x < uCut.z && vFar.y > uCut.y && vFar.y < uCut.w) discard;',
   '  vec2 cell = clamp(floor(vG), vec2(0.0), uCells - 1.0);',
   '  vec2 f = vG - cell;',
   '  vec4 sh = texture2D(uShTex, (cell + 0.5) / uCells);',
@@ -142,6 +153,7 @@ const TGL_TEX_FS = [
   '  }',
   '  if (uUnder.a > 0.0) gl_FragColor = vec4(mix(uUnder.rgb * c.a, c.rgb, uUnder.a), c.a);',
   '  else gl_FragColor = c;',
+  '  if (uPaint2.x > 0.5 && texture2D(uPaintMask2, vFar).a < 0.5) { vec4 p2 = texture2D(uPaintTex2, vFar, uPaint2.z) * uPaint2.y; gl_FragColor = vec4(p2.rgb + gl_FragColor.rgb * (1.0 - p2.a), gl_FragColor.a); }',
   '  if (uPaint.x > 0.5) { vec4 pt = texture2D(uPaintTex, vFar, uPaint.z) * uPaint.y; gl_FragColor = vec4(pt.rgb + gl_FragColor.rgb * (1.0 - pt.a), gl_FragColor.a); }',
   '  if (uFar.x > 0.5) {',
   '    vec2 fc = floor(vFar * uFar.yz);',
@@ -358,11 +370,38 @@ function terrainGLSetFarFlags(G, flags, NX, NY, 鍵) {
 //   道路・水面の層（groundPaintGLBakeTop）で範囲全体を真上から見た絵を1回だけ焼き、地面の描き方に渡す。絵の1画素が画面の1画素より細かいとき
 //   （引いているとき）は、地面の色の上にこの絵を重ね（不透明度は層と同じ 0.7）、道路・水面の層はトンネルの破線（透かす束）だけ描く。
 //   山の向こうは地面ごと奥行きで隠れる（山で隠すのときだけ使う）。寄ったら今までどおり型抜きで描く。崖の壁には重ねない
-function terrainGLSetPaintTex(G, px, size, 版) {
+function terrainGLSetPaintTex(G, px, size, 版) { return _tglPaintTexInto(G, '塗絵', px, size, 版); }
+// 【広い範囲の遠くの道路・水面の絵・段3d・2026-12-13】作りは道路・水面の絵と同じ（縮めた段は不透明度の一番大きい値を残す）。置き場所だけ別（G.遠塗絵）
+function terrainGLSetFarPaintTex(G, px, size, 版) { return _tglPaintTexInto(G, '遠塗絵', px, size, 版); }
+function terrainGLDropFarPaintTex(G) {
+  if (!G || !G.gl) return;
+  if (G.遠塗絵) { G.gl.deleteTexture(G.遠塗絵.tex); G.遠塗絵 = null; }
+  if (G.遠塗型) { G.gl.deleteTexture(G.遠塗型.tex); G.遠塗型 = null; }
+}
+// 図に入れたタイルの所の型（a が 255 の所は遠くの絵を重ねない）。小さい画像なので段は作らない
+function terrainGLSetFarPaintMask(G, px, size, 版) {
   if (!G || !G.gl) return false;
   const gl = G.gl;
-  if (G.塗絵 && G.塗絵.版 === 版) return true;
-  const t = (G.塗絵 && G.塗絵.tex) || gl.createTexture();
+  if (G.遠塗型 && G.遠塗型.版 === 版) return true;
+  const t = (G.遠塗型 && G.遠塗型.tex) || gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+  G.遠塗型 = { tex: t, 版, size };
+  return true;
+}
+function _tglPaintTexInto(G, 名, px, size, 版) {
+  if (!G || !G.gl) return false;
+  const gl = G.gl;
+  if (G[名] && G[名].版 === 版) return true;
+  const t = (G[名] && G[名].tex) || gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, t);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -406,7 +445,7 @@ function terrainGLSetPaintTex(G, px, size, 版) {
   }
   if (縮め === 'gl') gl.generateMipmap(gl.TEXTURE_2D);
   gl.bindTexture(gl.TEXTURE_2D, null);
-  G.塗絵 = { tex: t, 版, size, 異方性: !!異, 縮め };
+  G[名] = { tex: t, 版, size, 異方性: !!異, 縮め };
   return true;
 }
 function terrainGLDropPaintTex(G) {
@@ -428,6 +467,49 @@ function _tglPaintUniforms(gl, G, prog, paint) {
     gl.activeTexture(gl.TEXTURE0);
   }
   return 使う;
+}
+// その描き方（prog）に遠くの道路・水面の絵（段3d）の値を渡す。fp … { 幅, 高さ, a, 寄せ } か null（重ねない）。絵は口 5・型は口 6。
+//   位置は道路・水面の絵と同じ vFar なので、重ねるときは uFarMul も入れる（ほかの絵を貼らないときも）
+function _tglFarPaintUniforms(gl, G, prog, fp) {
+  const 控 = G.遠塗の口 || (G.遠塗の口 = new Map());
+  let u = 控.get(prog);
+  if (!u) { const g = (n) => gl.getUniformLocation(prog, n); u = { mul: g('uFarMul'), p: g('uPaint2'), tex: g('uPaintTex2'), mask: g('uPaintMask2') }; 控.set(prog, u); }
+  const 使う = !!(fp && G.遠塗絵 && G.遠塗型 && u.p);
+  if (u.p) gl.uniform3f(u.p, 使う ? 1 : 0, 使う ? (Number.isFinite(fp.a) ? fp.a : 0.7) : 0, 使う && Number.isFinite(fp.寄せ) ? fp.寄せ : 0);
+  if (u.tex) gl.uniform1i(u.tex, 5);
+  if (u.mask) gl.uniform1i(u.mask, 6);
+  if (使う) {
+    if (u.mul) gl.uniform2f(u.mul, 1 / fp.幅, 1 / fp.高さ);
+    gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, G.遠塗絵.tex);
+    gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, G.遠塗型.tex);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+  return 使う;
+}
+// 【広い範囲の寄った所の細かい地面・段3c・2026-12-13】その描き方（prog）に「この四角の中は描かない」を渡す。cut … { 箱: [u0, v0, u1, v1]（範囲の幅・高さで割った位置）, 幅, 高さ } か null
+//   四角の中は細かい地面の片（G.細片）が描く。位置は vFar なので、切るときは uFarMul も入れる
+function _tglCutUniforms(gl, G, prog, cut) {
+  const 控 = G.切の口 || (G.切の口 = new Map());
+  let u = 控.get(prog);
+  if (!u) { const g = (n) => gl.getUniformLocation(prog, n); u = { mul: g('uFarMul'), cut: g('uCut') }; 控.set(prog, u); }
+  const 使う = !!(cut && cut.箱 && u.cut);
+  if (u.cut) { if (使う) gl.uniform4f(u.cut, cut.箱[0], cut.箱[1], cut.箱[2], cut.箱[3]); else gl.uniform4f(u.cut, 0, 0, 0, 0); }
+  if (使う && u.mul) gl.uniform2f(u.mul, 1 / cut.幅, 1 / cut.高さ);
+  return 使う;
+}
+// 細かい地面の片（頂点・色・三角形の番号）を送る。版が同じなら送らない
+function terrainGLUploadPatch(G, pos, col, idx, 版) {
+  if (!G || !G.gl) return false;
+  const gl = G.gl;
+  if (G.u32 == null) G.u32 = !!gl.getExtension('OES_element_index_uint');
+  if (!G.u32 && pos.length / 3 > 65535) return false;
+  if (G.細片 && G.細片.版 === 版) return true;
+  const P = G.細片 || (G.細片 = { bufPos: gl.createBuffer(), bufCol: gl.createBuffer(), bufIdx: gl.createBuffer() });
+  gl.bindBuffer(gl.ARRAY_BUFFER, P.bufPos); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, P.bufCol); gl.bufferData(gl.ARRAY_BUFFER, col, gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, P.bufIdx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+  P.数 = idx.length; P.版 = 版;
+  return true;
 }
 // その描き方（prog）に遠くの塊の絵の値を渡す。far … { 幅, 高さ, S, NX, NY } か null（貼らない）。絵は画像の口 2・印は口 3
 function _tglFarUniforms(gl, G, prog, far) {
@@ -634,6 +716,8 @@ function _tglDrawFineTexChunks(gl, G, L, mat) {
   gl.uniform4f(T.uShade, I.強 > 0 ? 1 : 0, I.強 || 0, 0, 1);
   _tglFarUniforms(gl, G, T.prog, L.遠絵);
   _tglPaintUniforms(gl, G, T.prog, G.今の塗絵 || null);
+  _tglFarPaintUniforms(gl, G, T.prog, G.今の遠塗絵 || null);
+  _tglCutUniforms(gl, G, T.prog, G.今の切り || null);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.colTex); gl.uniform1i(T.uColTex, 0);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, T.shTex); gl.uniform1i(T.uShTex, 1);
   // 頂点の並びは位置だけ（色は画像から）。使わない並びは切る（描いた後に元へ戻す）
@@ -697,6 +781,12 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
   G.遠を貼った = _tglFarUniforms(gl, G, G.prog, opts && opts.遠絵);
   G.今の塗絵 = (opts && opts.塗絵) || null;
   G.塗絵を貼った = _tglPaintUniforms(gl, G, G.prog, G.今の塗絵);
+  G.今の遠塗絵 = (opts && opts.遠塗絵) || null;
+  G.遠塗絵を貼った = _tglFarPaintUniforms(gl, G, G.prog, G.今の遠塗絵);
+  // 寄った所の細かい地面（段3c）: 細かい地形で描くときだけ。片が今の版で送ってあれば、その四角の中は地面を描かず片を描く
+  G.今の切り = (_細 && opts && opts.細片 && G.細片 && G.細片.版 === opts.細片.版) ? opts.細片 : null;
+  _tglCutUniforms(gl, G, G.prog, G.今の切り);
+  G.細片描いた = 0;
   gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos);
   gl.enableVertexAttribArray(G.aPos);
   gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
@@ -719,10 +809,25 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
     if (_面陰) { const o = opts.面陰; gl.uniform4f(G.uShade, 1, o.強, o.平, o.幅); gl.uniform3f(G.uLight, o.光[0], o.光[1], o.光[2]); }
     if (_段) G.細描いた = (opts.細段.塊ごと && G.画像 && G.画像.版 != null) ? _tglDrawFineTexChunks(gl, G, opts.細段, mat) : _tglDrawFineLod(gl, G, opts.細段, mat);
     else { gl.drawElements(gl.TRIANGLES, F.数, gl.UNSIGNED_INT, 0); G.細描いた = { 面: F.数 / 3, 段: 1, 塊: 1, 全塊: 1 }; }
+    // 寄った所の細かい地面の片（四角の中）。色・陰影・道路と水面の絵は地面と同じ値のまま描き、四角で切るのだけ外す
+    if (G.今の切り) {
+      _tglCutUniforms(gl, G, G.prog, null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, G.細片.bufPos); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, G.細片.bufCol); gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, G.細片.bufIdx);
+      // 片の縁の隙間を出さない: 全体の地面は片の内側へ少し食い込ませて描いてある（呼ぶ側が切る四角を縮める）。
+      //   重なった帯では片をほんの少し手前に出して片を勝たせる（等高線があるときは地面を奥へずらしているので、その分だけ戻す）
+      if (!_線) gl.enable(gl.POLYGON_OFFSET_FILL);
+      gl.polygonOffset(_線 ? 0 : -1, _線 ? 0 : -2);
+      gl.drawElements(gl.TRIANGLES, G.細片.数, gl.UNSIGNED_INT, 0);
+      if (_線) gl.polygonOffset(1, 2); else gl.disable(gl.POLYGON_OFFSET_FILL);
+      G.細片描いた = G.細片.数 / 3;
+    }
     if (_面陰) gl.uniform4f(G.uShade, 0, 0, 0, 1);
     if (opts.壁数 > 0) {
       if (G.遠を貼った) _tglFarUniforms(gl, G, G.prog, null);   // 崖の壁には屋根の絵を貼らない
       if (G.塗絵を貼った) _tglPaintUniforms(gl, G, G.prog, null);   // 道路・水面の絵も重ねない
+      if (G.遠塗絵を貼った) _tglFarPaintUniforms(gl, G, G.prog, null);
       gl.bindBuffer(gl.ARRAY_BUFFER, G.bufPos); gl.vertexAttribPointer(G.aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, G.bufCol); gl.vertexAttribPointer(G.aCol, 4, gl.UNSIGNED_BYTE, true, 0, 0);
       // 崖の壁は塊で並べてあれば画面に入る塊だけ（段 1＝壁）
@@ -731,11 +836,12 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
     }
   } else if (G.塊ら && !(opts && opts.塊なし)) {
     // 粗い地面（2.5km以下では止まっているときもこれ）: 画面に入る塊だけ。屋根の絵を貼るときは崖の壁（段 1）には貼らない
-    if (G.遠を貼った || G.塗絵を貼った) {
+    if (G.遠を貼った || G.塗絵を貼った || G.遠塗絵を貼った) {
       const 範0 = terrainVisibleRanges(mat, G.塊ら, w, h, 0, 0), 範1 = terrainVisibleRanges(mat, G.塊ら, w, h, 0, 1);
       _tglDrawRanges(gl, gl.TRIANGLES, 範0);
       _tglFarUniforms(gl, G, G.prog, null);
       _tglPaintUniforms(gl, G, G.prog, null);
+      _tglFarPaintUniforms(gl, G, G.prog, null);
       _tglDrawRanges(gl, gl.TRIANGLES, 範1);
       G.塊の観測 = { 見えた: 範0.見えた + 範1.見えた, 全塊: 範0.全塊 + 範1.全塊 };
     } else {
@@ -746,6 +852,7 @@ function terrainGLDraw(G, mat, cw, ch, dpr, opts) {
   } else {
     // 塊に分けていない地面は崖の壁も一緒に描くので、道路・水面の絵は重ねない（壁に絵がにじむ）。呼ぶ側は G.塗絵を貼った を見て型抜きで描く
     if (G.塗絵を貼った) { _tglPaintUniforms(gl, G, G.prog, null); G.塗絵を貼った = false; }
+    if (G.遠塗絵を貼った) { _tglFarPaintUniforms(gl, G, G.prog, null); G.遠塗絵を貼った = false; }
     gl.drawArrays(gl.TRIANGLES, 0, G.数);
   }
   if (_線) {

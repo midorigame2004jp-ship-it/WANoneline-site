@@ -45,20 +45,31 @@ function _掴める押しか(e) {
 function _Fusionの動かし方か() {
   return !(typeof window !== 'undefined' && window.__FUSION_NAV === false);
 }
+// 【下の帯の道具・2026-12-13】Fusion のナビゲーションバーの〔回す〕〔動かす〕を押している間は、左ボタン（Ctrl なし）も回す／動かす入力。
+//   帯の道具は App の 視点の道具を選ぶ だけが書く（_帯の道具を置く）。判定はこの2つの述語だけ（onDown・帯の押下の受け手が同じ物を読む）
+let _帯の道具の今 = null;   // null | 'orbit' | 'pan' | 'zoom'
+function _帯の道具を置く(v) { _帯の道具の今 = v || null; }
+function _帯の左か(e, 道具) {
+  return _帯の道具の今 === 道具 && e.button === 0 && !e.ctrlKey && !(typeof window !== 'undefined' && window.__CAB_NAV_BAR === false);
+}
 function _3D図の回す入力か(e) {
+  if (_帯の左か(e, 'orbit')) return true;
   return _Fusionの動かし方か() ? (e.button === 1 && !!e.shiftKey) : _図の回転入力か(e);
 }
 function _3D図のパン入力か(e) {
+  if (_帯の左か(e, 'pan')) return true;
   return _Fusionの動かし方か() && e.button === 1 && !e.shiftKey;
 }
 // ════ 3次元図のカーソルは「今の状態」から表で決める・2026-12-13 段3 土台2 ════
 //   ご報告「カーソルはずっとパンの状態になった。ドラッグしたが範囲選択になる」の根＝カーソルの書き手が
 //   約8個の旗を並べた if の鎖で、左ドラッグを範囲選択に変えた（差13）のに「何もしていない＝つかむ手」が残った。
 //   表は docs/UI_OPERATION_TREE.md §8。状態の名前は 画面の状態()（§1 の記号）。ほかの変数でカーソルを決めない。
-//   d: { 回す: 回している, 動かす: 図を動かしている, 引く: 取っ手（矢印・軸）を引いている, 旧の作図: 配線などの作図モード }
+//   d: { 回す: 回している, 動かす: 図を動かしている, 引く: 取っ手（矢印・軸）を引いている, 旧の作図: 配線などの作図モード,
+//        帯: 下の帯の道具（'orbit'|'pan'|'zoom'。持っている間は左ドラッグがその操作＝つかむ手・虫めがね・2026-12-13） }
 //   旗 window.__CURSOR_FROM_STATE = false で従来の鎖（陽性対照）
 function _3D図のカーソル(状態, d) {
   if (d.回す || d.動かす || d.引く) return 'grabbing';
+  if (d.帯) return d.帯 === 'zoom' ? 'zoom-in' : 'grab';
   const s = String(状態 || 'A').replace(/^H:/, '');
   if (d.旧の作図 || s[0] === 'C') return 'crosshair';   // 描く道具（線・長方形・円…・トリム）を持っている間だけ十字
   return 'default';                                     // それ以外は矢印（選ぶ・指す）。Fusion と同じ
@@ -3715,6 +3726,7 @@ window.App = function App() {
     const 未 = [...見, ...細].filter(k => !F.タイル.has(k));
     if (!未.length) return;
     F.読み中 = 1;
+    let 地を足した = false;
     try {
       const 描 = (typeof drawAreaPolygonGrid === 'function') ? drawAreaPolygonGrid() : null;
       const 中 = (x, y) => { if (!描 || 描.length < 3) return true; let c = false; for (let i = 0, j = 描.length - 1; i < 描.length; j = i++) { const a = 描[i], b = 描[j];
@@ -3732,6 +3744,8 @@ window.App = function App() {
           const t0 = performance.now();
           const Ls = gsiDecodeVectorTile(new Uint8Array(bufs[j]));
           const D = wideFarBuild(Ls, z, x, y, { toGrid: (la, lo) => geoToGrid(la, lo), inArea: 中, mPerGrid: _mpp || 0.1, 高さm: NEW_BLD_H_M, 屋根: 屋, 壁, 点, 頂点上限: 120000 });
+          // 段3d: 同じタイルから遠くの道路・水面・鉄道も作る（粗い段 z13 だけ。z14 は建物だけ）
+          if (z === _遠z && _遠の地を使う()) { try { D.地 = wideFarGroundBuild(Ls, z, x, y, { toGrid: (la, lo) => geoToGrid(la, lo) }); 地を足した = true; } catch (e) { D.地 = null; } }
           D.ms = Math.round(performance.now() - t0);
           F.タイル.set(組[j], D);
           _遠の隠すを当てる(D);
@@ -3745,6 +3759,8 @@ window.App = function App() {
     } catch (e) { console.warn('[広い範囲] 遠くの建物の読み込みに失敗: ' + (e && e.message)); }
     finally { F.読み中 = 0; }
     if (typeof window !== 'undefined') window.__wideFarInfo = _遠の情報();
+    // 段3d: 読み終えたら地面を描き直す（止まっているコマで遠くの道路・水面の絵を焼く）
+    if (地を足した) requestAnimationFrame(() => { try { _terrainDrawRef.current && _terrainDrawRef.current(); } catch (e) { /* 次の描き直しで */ } });
   };
   const _遠を読むRef = useRef(null); _遠を読むRef.current = _遠を読む;
   // 隠す建物: 手で消した建物と、図に残っている取り込み建物（手で変えた物）の元の場所（重心）にある遠くの建物
@@ -3804,6 +3820,175 @@ window.App = function App() {
     if (typeof window !== 'undefined') window.__wideFarDraw = { タイル: 見たタイル, 細かい段: 細かい段, 三角: Math.round(形数), 点: 点数, 下限m: +下限m.toFixed(1) };   // 観測（製品は読まない）
     return { mat: M, 列, 点の大きさ: _遠の点の画素() * (window.devicePixelRatio || 1) * _cabGLScale(), 鍵: F.版 + '|' + 入 + '|' + 下限m.toFixed(2) + '|' + 列.length };
   };
+  // ══ 段3d: 引いて見たときの遠くの道路・水面・鉄道（描くだけ）・2026-12-13 ══（docs/WIDE_RANGE_SPEC.md 2-6）
+  //   遠くの建物と同じ z13 のタイルから地面に塗る物を作り（wideFarGroundBuild）、範囲全体を真上から見た絵に描いて地面に重ねる（terrainGL.js の uPaint2）。
+  //   図に入れたタイルの所は型（G.遠塗型）で抜く＝近くの道路・水面は今までどおり図に入れた物で描き、同じ所を2つの段で描かない。
+  //   絵を焼くのは遠くのタイルの組か隠す種類が変わったときだけ・止まっているコマ・読み込みが終わってから。型は図に入れたタイルが変わるたび（小さい画像）。
+  //   地面（〔地面を作る〕）があるときだけ（地面の描き方が重ねる）。旗 window.__WIDE_FAR_GROUND = false で使わない（段3b までのまま＝引くと遠くの道路が出ない）
+  const _遠の地を使う = () => _遠を使う() && !(typeof window !== 'undefined' && window.__WIDE_FAR_GROUND === false) && typeof wideFarGroundBuild === 'function';
+  const _遠塗Ref = useRef({ cv: null, 型cv: null, 結果: null });
+  const _遠塗りを用意する = (G) => {
+    if (!G || !G.gl || !_遠の地を使う() || typeof terrainGLSetFarPaintTex !== 'function' || typeof wideFarPaintDraw !== 'function') return null;
+    const F = _遠Ref.current, W = 広Ref.current, S = _遠塗Ref.current;
+    const 列 = [], 鍵ら = [];
+    for (const t of _遠の一覧()) { const D = F.タイル.get(t.鍵); if (D && D.地 && D.地.数) { 列.push(D.地); 鍵ら.push(t.鍵); } }
+    if (!列.length) return null;
+    const 範m = Math.max(TW, TH) * (_mpp || 0.1);
+    let 上限 = 4096; try { 上限 = Math.min(4096, G.gl.getParameter(G.gl.MAX_TEXTURE_SIZE) || 2048); } catch (e) { 上限 = 2048; }
+    const 大きさ = (目m, 下, 上) => { let s = 下; while (s < Math.min(上, 上限) && 範m / s > 目m) s *= 2; return s; };
+    // 型: 図に入れた z15 のタイルの所を塗る（a が 255）。タイルの4隅を図の座標にして多角形で塗る（範囲を回していても合う）
+    const 型鍵 = [...W.入れた].sort().join(',') + '|' + TW + '|' + TH;
+    if (!G.遠塗型 || G.遠塗型.版 !== 型鍵) {
+      const s = 大きさ(15, 512, 2048);
+      const cv = S.型cv || (S.型cv = document.createElement('canvas'));
+      if (cv.width !== s) { cv.width = s; cv.height = s; }
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, s, s);
+      const kx = s / TW, ky = s / TH;
+      ctx.beginPath();
+      for (const k of W.入れた) { const [z, x, y] = String(k).split('/').map(Number); if (!Number.isFinite(z)) continue;
+        const c = [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]].map(([X, Y]) => geoToGrid(gsiTileYToLat(Y, z), gsiTileXToLng(X, z)));
+        ctx.moveTo(c[0].x * kx, c[0].y * ky); for (let i = 1; i < 4; i++) ctx.lineTo(c[i].x * kx, c[i].y * ky); ctx.closePath(); }
+      ctx.fillStyle = '#ffffff'; ctx.fill();
+      terrainGLSetFarPaintMask(G, new Uint8Array(ctx.getImageData(0, 0, s, s).data.buffer), s, 型鍵);
+    }
+    // 絵: 遠くの道路・水面（範囲の形で切る）
+    const 基鍵 = 鍵ら.slice().sort().join(',') + '|' + _地面の塗りを隠す + '|' + TW + '|' + TH;
+    const 動 = typeof window !== 'undefined' && window.__cabMoving;
+    if ((!G.遠塗絵 || G.遠塗絵.版 !== 基鍵) && !動 && !F.読み中) {
+      const t0 = performance.now();
+      const s = 大きさ(6, 1024, 4096);
+      const cv = S.cv || (S.cv = document.createElement('canvas'));
+      if (cv.width !== s) { cv.width = s; cv.height = s; }
+      const ctx = cv.getContext('2d', { willReadFrequently: true });
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, s, s);
+      const 描 = (typeof drawAreaPolygonGrid === 'function') ? drawAreaPolygonGrid() : null;
+      const 切る = !!(描 && 描.length >= 3);
+      if (切る) { ctx.save(); ctx.beginPath(); ctx.moveTo(描[0].x * s / TW, 描[0].y * s / TH); for (let i = 1; i < 描.length; i++) ctx.lineTo(描[i].x * s / TW, 描[i].y * s / TH); ctx.closePath(); ctx.clip(); }
+      const 番 = new Map((typeof GSI_GROUND_KINDS !== 'undefined' ? GSI_GROUND_KINDS : []).map((k, i) => [k.分類, i]));
+      const 隠す値 = _地面の塗りを隠す || 0;
+      const n = wideFarPaintDraw(ctx, 列, { 尺x: s / TW, 尺y: s / TH, mPerGrid: _mpp || 0.1, 最小画素: 1,
+        隠す: (k) => k != null && 番.has(k) && !!(隠す値 & (1 << 番.get(k))), 順: (k) => (k != null && 番.has(k)) ? 番.get(k) : -1 });
+      if (切る) ctx.restore();
+      const d = ctx.getImageData(0, 0, s, s).data;
+      // 地面の描き方は「色に不透明度を掛けた値」で重ねる（道路・水面の絵と同じ）。縁のなめらかな画素だけ掛け直す
+      for (let i = 3; i < d.length; i += 4) { const a = d[i]; if (a === 255) continue; if (a === 0) { d[i - 3] = 0; d[i - 2] = 0; d[i - 1] = 0; continue; }
+        const k = a / 255; d[i - 3] = d[i - 3] * k; d[i - 2] = d[i - 2] * k; d[i - 1] = d[i - 1] * k; }
+      const ok = terrainGLSetFarPaintTex(G, new Uint8Array(d.buffer), s, 基鍵);
+      S.結果 = { ok, 大きさ: s, 描いた: n, タイル: 鍵ら.length, ms: Math.round(performance.now() - t0) };
+    }
+    if (typeof window !== 'undefined') window.__wideFarPaintInfo = Object.assign({}, S.結果 || {}, { 型: G.遠塗型 ? G.遠塗型.size : 0, 入れた: W.入れた.size, 使う: !!(G.遠塗絵 && G.遠塗型),
+      型が今: !!(G.遠塗型 && G.遠塗型.版 === 型鍵), 絵が今: !!(G.遠塗絵 && G.遠塗絵.版 === 基鍵) });   // 観測（製品は読まない）
+    if (!G.遠塗絵 || !G.遠塗型) return null;
+    const 寄せ = (typeof window !== 'undefined' && Number.isFinite(window.__PAINT_TOP_TEX_BIAS)) ? window.__PAINT_TOP_TEX_BIAS : 0;
+    return { 幅: TW, 高さ: TH, a: 0.7, 寄せ };
+  };
+  const _遠塗りを用意するRef = useRef(null); _遠塗りを用意するRef.current = _遠塗りを用意する;
+  // ══ 段3c: 寄った所の細かい地面（5m）・2026-12-13 ══（docs/WIDE_RANGE_SPEC.md 2-6）
+  //   広い範囲の地面は範囲全体を描ける細かさ（12km 四方で 10m・30km 四方で 15m・段3a）で持つ。図に入れたタイル（寄っている所）の外接の四角だけ、
+  //   5m の標高を取り直して「地面の片」を作り、その四角の中は全体の地面を描かず片を描く（terrainGL.js の uCut・G.細片）。
+  //   片の縁の数マスは全体の地面の高さへなめらかにつなぐ（縁では全体の地面と同じ高さ＝継ぎ目に隙間や段ができない）。
+  //   取るのは止まっているとき・図に入れたタイルが変わったとき（古い片は新しい片ができるまで使う）。点の数は 150万まで（超えるなら間隔を広げる）。
+  //   道路・水面・建物を乗せる高さは全体の地面のまま（片との差は1m 未満＝道路は少し持ち上げて描いている）。
+  //   全体の地面が 6m より細かいとき（狭い範囲）は作らない。旗 window.__WIDE_FINE_PATCH = false で使わない（段3b までのまま）
+  const _細片Ref = useRef({ 片: null, 鍵: null, 読み中: false, 失敗鍵: null, 版: 0, 送った: null, 情報: null });
+  const _細片を使う = () => _広い範囲か && 広Ref.current.on && !(typeof window !== 'undefined' && window.__WIDE_FINE_PATCH === false)
+    && typeof gsiLoadElevationStack === 'function' && typeof gsiBuildElevationGrid === 'function' && typeof terrainGLUploadPatch === 'function';
+  // 欲しい片: 図に入れた z15 のタイルの4隅を図の座標にした外接の四角（範囲の四角で切る）
+  const _細片の欲しい形 = () => {
+    const W = 広Ref.current; if (!W.入れた.size) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const k of W.入れた) { const [z, x, y] = String(k).split('/').map(Number); if (!Number.isFinite(z)) continue;
+      for (const [X, Y] of [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]]) { const g = geoToGrid(gsiTileYToLat(Y, z), gsiTileXToLng(X, z));
+        if (g.x < x0) x0 = g.x; if (g.x > x1) x1 = g.x; if (g.y < y0) y0 = g.y; if (g.y > y1) y1 = g.y; } }
+    x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(TW, x1); y1 = Math.min(TH, y1);
+    if (!(x1 - x0 > 1 && y1 - y0 > 1)) return null;
+    return { 箱: [x0, y0, x1, y1], 鍵: [...W.入れた].sort().join(',') + '|' + TW + '|' + TH };
+  };
+  // 片の縁の 20m は全体の地面の高さへなめらかにつなぐ（縁では全体と同じ高さ＝継ぎ目に段ができない）。全体の地面は格子の点の双線形で引く。
+  //   生の標高（片.生）は書き換えず、つないだ標高（片.elevations）を作り直す。全体の地面が作り直されたら（道路の高さに合わせ直す・地面の設定）呼び直す
+  const _細片の縁をつなぐ = (片, 地) => {
+    const [x0, y0, x1, y1] = 片.箱, rows = 片.rows, cols = 片.cols;
+    const E = 地.elevations, mc = 地.cols, mr = 地.rows;
+    const 全体 = (x, y) => { const fc = Math.max(0, Math.min(mc - 1, x / TW * (mc - 1))), fr = Math.max(0, Math.min(mr - 1, y / TH * (mr - 1)));
+      const c0 = Math.min(mc - 2, Math.floor(fc)), r0 = Math.min(mr - 2, Math.floor(fr)), u = fc - c0, v = fr - r0;
+      return (E[r0][c0] * (1 - u) + E[r0][c0 + 1] * u) * (1 - v) + (E[r0 + 1][c0] * (1 - u) + E[r0 + 1][c0 + 1] * u) * v; };
+    const K = Math.max(2, Math.round(20 / 片.間m));
+    const 出 = new Array(rows);
+    for (let r = 0; r < rows; r++) {
+      const 行 = Float64Array.from(片.生[r]); 出[r] = 行;
+      const dr = Math.min(r, rows - 1 - r);
+      for (let c = 0; c < cols; c++) {
+        const d = Math.min(dr, c, cols - 1 - c); if (d >= K) continue;
+        const w = d / K, x = x0 + (x1 - x0) * c / (cols - 1), y = y0 + (y1 - y0) * r / (rows - 1);
+        行[c] = 全体(x, y) * (1 - w) + 行[c] * w;
+      }
+    }
+    return Object.assign({}, 片, { elevations: 出, 地形: 地, つなぎ: (片.つなぎ || 0) + 1 });
+  };
+  const _細片を取る = async (欲, 地) => {
+    const S = _細片Ref.current, t0 = performance.now();
+    try {
+      const [x0, y0, x1, y1] = 欲.箱, mpp = _mpp || 0.1;
+      const 幅m = (x1 - x0) * mpp, 高m = (y1 - y0) * mpp;
+      let 間m = 5; if ((幅m / 間m + 1) * (高m / 間m + 1) > 1500000) 間m = Math.sqrt(幅m * 高m / 1500000);
+      const cols = Math.max(2, Math.round(幅m / 間m) + 1), rows = Math.max(2, Math.round(高m / 間m) + 1);
+      const 隅 = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => gridToGeo(x, y));
+      const b = { north: Math.max(...隅.map(q => q.lat)), south: Math.min(...隅.map(q => q.lat)), east: Math.max(...隅.map(q => q.lng)), west: Math.min(...隅.map(q => q.lng)) };
+      const 種類ら = (typeof gsiDemKindsFor === 'function') ? gsiDemKindsFor(uiSettingValue(uiSettings, 'terrainSource')) : null;
+      // 標高タイルのズームは、取る点の間隔（5m）に見合う細かさまで（既定の上限画素だと範囲が広いとき粗いズームに落ちる）
+      const reader = await gsiLoadElevationStack(b, 種類ら, null, { 上限画素: Math.max(1400, Math.max(幅m, 高m) / 間m * 1.5) });
+      if (!reader) throw new Error('標高が取れない');
+      const data = gsiBuildElevationGrid(b, cols, rows, reader, { seaLevel: 0,
+        sampleAt: (r, c, R, C) => gridToGeo(x0 + (x1 - x0) * (C === 1 ? 0 : c / (C - 1)), y0 + (y1 - y0) * (R === 1 ? 0 : r / (R - 1))) });
+      if (!data || !data.elevations) throw new Error('標高の格子が作れない');
+      // 生の標高を持っておき、全体の地面へのつなぎは別に作る（全体の地面は道路の高さに合わせ直すたびに作り直されるため）
+      S.片 = _細片の縁をつなぐ({ 箱: 欲.箱, cols, rows, 生: data.elevations, 間m, 鍵: 欲.鍵 }, 地);
+      S.版++; S.鍵 = 欲.鍵; S.情報 = { ok: true, 間m: +間m.toFixed(1), 点: cols + '×' + rows, 箱m: Math.round(幅m) + '×' + Math.round(高m), ms: Math.round(performance.now() - t0), kind: reader.kind || null };
+    } catch (e) {
+      S.失敗鍵 = 欲.鍵; S.情報 = { ok: false, 理由: String(e && e.message).slice(0, 80) };
+      console.warn('[広い範囲] 寄った所の細かい地面を作れませんでした: ' + (e && e.message));
+    } finally { S.読み中 = false; }
+    if (typeof window !== 'undefined') window.__wideFinePatchInfo = S.情報;   // 観測（製品は読まない）
+    requestAnimationFrame(() => { try { _terrainDrawRef.current && _terrainDrawRef.current(); } catch (e) { /* 次の描き直しで */ } });
+  };
+  // 地面を描くとき（細かい地形のとき）に呼ぶ: 片を取りに行き（必要なら）、今の片を GPU に送って描く値を返す
+  const _細片を用意する = (G, 色を付ける, 細st, 基の鍵) => {
+    const S = _細片Ref.current;
+    S.なぜ = null;   // 片を描かなかった理由（観測 window.__wideFinePatchNow.なぜ）
+    if (!_細片を使う() || !terrainDraw || !G || !G.gl) { S.なぜ = '使わない'; return null; }
+    const mpp = _mpp || 0.1;
+    const 全体の間m = Math.max(TW, TH) * mpp / Math.max(1, Math.max(terrainDraw.cols, terrainDraw.rows) - 1) * (細st || 1);
+    if (全体の間m <= 6) { S.なぜ = '全体の地面が細かい ' + 全体の間m.toFixed(1) + 'm'; return null; }
+    const 欲 = _細片の欲しい形();
+    const 動 = typeof window !== 'undefined' && window.__cabMoving;
+    // 検査用（製品は立てない）: window.__WIDE_FINE_PATCH_HOLD = true の間は取り直さない（片の縁を測る間に片が替わらないように）
+    const 待て = typeof window !== 'undefined' && window.__WIDE_FINE_PATCH_HOLD === true;
+    if (欲 && !S.読み中 && !動 && !待て && 欲.鍵 !== (S.片 && S.片.鍵) && 欲.鍵 !== S.失敗鍵) { S.読み中 = true; _細片を取る(欲, terrainDraw); }
+    if (!S.片) { S.なぜ = S.読み中 ? '取っている' : '片が無い'; return null; }
+    // 全体の地面が作り直された（道路の高さに合わせ直す等）ときは、縁のつなぎだけ今の全体の地面で作り直す（片は捨てない）
+    if (S.片.地形 !== terrainDraw && !(typeof window !== 'undefined' && window.__WIDE_FINE_PATCH_REBLEND === false)) S.片 = _細片の縁をつなぐ(S.片, terrainDraw);
+    const 片 = S.片;
+    if (片.地形 !== terrainDraw) { S.なぜ = '地面が作り直された'; return null; }
+    const 鍵 = 基の鍵 + '|片' + S.版 + '.' + (片.つなぎ || 0);
+    if (S.送った !== 鍵) {
+      const [x0, y0, x1, y1] = 片.箱;
+      const 形0 = _fieldPolyClip();
+      const 形 = Array.isArray(形0) && 形0.length >= 3 ? 形0.map(p => ({ x: p.x - x0, y: p.y - y0 })) : null;
+      const M = terrainFineMesh({ cols: 片.cols, rows: 片.rows, elevations: 片.elevations, baseElev: terrainDraw.baseElev, elevRange: terrainDraw.elevRange },
+        x1 - x0, y1 - y0, terrainExag, _terrainMToPx(), { step: 1, 形 });
+      if (!M || !M.idx || !M.idx.length) { S.なぜ = '形が作れない'; return null; }
+      for (let i = 0; i < M.pos.length; i += 3) { M.pos[i] += x0; M.pos[i + 1] += y0; }
+      if (!terrainGLUploadPatch(G, M.pos, 色を付ける(M), M.idx, 鍵)) { S.なぜ = '送れない'; return null; }
+      S.送った = 鍵;
+    }
+    // 全体の地面を切る四角は片より少し内側（全体の地面の3マスぶん）＝縁の帯では両方を描き、片を手前に出す（terrainGL の片の描き方）。
+    //   切る四角と片の縁をぴったり合わせると、両方の地面の三角形の高さのわずかな違いで縁に隙間が点々と出た（2026-12-13 実測）
+    const [x0, y0, x1, y1] = 片.箱, 食 = (typeof window !== 'undefined' && window.__WIDE_FINE_PATCH_INSET === false) ? 0
+      : Math.min(全体の間m / mpp * 3, (x1 - x0) / 4, (y1 - y0) / 4);
+    return { 版: 鍵, 箱: [(x0 + 食) / TW, (y0 + 食) / TH, (x1 - 食) / TW, (y1 - 食) / TH], 幅: TW, 高さ: TH };
+  };
+  const _細片を用意するRef = useRef(null); _細片を用意するRef.current = _細片を用意する;
   const _遠の情報 = () => { const F = _遠Ref.current; let n = 0, 形 = 0, 隠 = 0; for (const D of F.タイル.values()) if (D) { n += D.n; 形 += D.形の数; 隠 += D.隠した.size; }
     return { タイル: F.タイル.size, 建物: n, 形にできる: 形, 隠した: 隠, 版: F.版, 失敗: F.失敗, 描いた: (typeof window !== 'undefined' && window.__wideFarDraw) || null }; };
   // 検査の口（製品は読まない）
@@ -7887,6 +8072,14 @@ window.App = function App() {
   const _範囲選択できるRef = useRef(null);
   const _範囲で決めるRef = useRef(null);
   const _範囲で選ぶか = () => !(typeof window !== 'undefined' && window.__WINDOW_SELECT === false);
+  // 【下の操作の帯（Fusion のナビゲーションバー）・2026-12-13 ユーザー報告「ドラッグ移動しようとしても fusion360 の仕様のせいか範囲選択になってしまう」】
+  //   Fusion も何も無い所の左ドラッグは範囲選択で、図を動かすのは中ボタンか、下の帯の〔パン〕〔オービット〕〔ズーム〕。
+  //   帯の道具を押している間は、左ドラッグがその操作になる（Esc・もう一度押す・別の道具で戻る）。中ボタンが無い人も左ボタンだけで動かせる。
+  //   書き手は 視点の道具を選ぶ 1つ（帯のボタンと Esc）。旗 window.__CAB_NAV_BAR = false で帯を出さない（従来）
+  const [視点の道具, _set視点の道具] = useState(null);   // null | 'orbit' | 'pan' | 'zoom'
+  const _視点の道具Ref = useRef(null);
+  const 視点の道具を選ぶ = (v) => { _視点の道具Ref.current = v || null; _帯の道具を置く(v); _set視点の道具(v || null); };
+  const _操作の帯か = () => !(typeof window !== 'undefined' && window.__CAB_NAV_BAR === false);
   const [hoverBldPart, _setHoverBldPartRaw] = useState(null);
   // 【ドラッグ中はホバーを凍結・2026-09-13 ユーザー報告】盤ラベルを掴んで動かす間、カーソルの後ろの壁の
   // 当たりに出入りするたびホバーが立ち消えし、壁の橙がチラついた。ホバーの書き込みはこの入口と
@@ -13711,24 +13904,100 @@ window.App = function App() {
     const _applyCabCursor = () => {
       const { orbiting: _o, panning: _p } = cabDragStore.get();
       // 【土台2・2026-12-13】状態の表から1か所で決める（下の鎖は旗 __CURSOR_FROM_STATE=false の従来）
+      //   下の帯の道具（〔動かす〕〔回す〕〔拡大縮小〕）を持っている間は、その道具の形（つかむ手・虫めがね）を先に決める（2026-12-13）
+      const _道具0 = _操作の帯か() ? _視点の道具Ref.current : null;
       if (!(typeof window !== 'undefined' && window.__CURSOR_FROM_STATE === false)) {
-        cabEl.style.cursor = _3D図のカーソル(_状態名Ref.current, { 回す: !!_o, 動かす: !!_p, 引く: !!axisDrag, 旧の作図: !!drawMode });
+        const _c0 = _3D図のカーソル(_状態名Ref.current, { 回す: !!_o, 動かす: !!_p, 引く: !!axisDrag, 旧の作図: !!drawMode, 帯: _道具0 });
+        if (cabEl.style.cursor !== _c0) cabEl.style.cursor = _c0;
         return;
       }
       // 【作図中は十字・2026-10-13】回している間は grabbing を優先（作図中も回せる）
       // 【終えたスケッチ（押し出しなどの前）は矢印・2026-12-12】描かない（面を選ぶだけ）ので十字にしない（Fusion と同じ）
-      cabEl.style.cursor = _o ? "grabbing"
+      // 【下の帯の道具を持っている間はその道具の形・2026-12-13】
+      // 【ソリッド（A）で左ドラッグが範囲選択になる所は矢印・2026-12-13 樹形図 §8 の ✗】つかむ手は「ドラッグで図が動く」と誤解させた（ユーザー報告）。
+      //   矢印にするのは「いま左ドラッグが範囲選択になる」ときだけ（_範囲選択できるRef と同じ述語）。旗 window.__CAB_A_ARROW = false で従来（つかむ手）
+      const _道具 = _操作の帯か() ? _視点の道具Ref.current : null;
+      const _A矢印 = !(typeof window !== 'undefined' && window.__CAB_A_ARROW === false)
+        && !!(_範囲選択できるRef.current && _範囲選択できるRef.current());
+      const _c = _o ? "grabbing"
+        : (_道具 && !_p) ? (_道具 === 'zoom' ? "zoom-in" : "grab")
         : (_p && _3d作図中Ref.current) ? "move"
         : (!drawMode && _3d作図中Ref.current && _終えて操作の前Ref.current) ? "default"
         : (drawMode || _3d作図中Ref.current) ? "crosshair"
         : _p ? "move" : axisDrag ? "grabbing"
         // 【スケッチの面の上は矢印・2026-12-13 差1】A で見えているスケッチの面に当てている間は選べる物の上（Fusion と同じ矢印）
-        : (_しまった面の光Ref.current && !(typeof window !== 'undefined' && window.__STORED_FACE_HOVER === false)) ? "default" : "grab";
+        : (_しまった面の光Ref.current && !(typeof window !== 'undefined' && window.__STORED_FACE_HOVER === false)) ? "default"
+        : _A矢印 ? "default" : "grab";
+      if (cabEl.style.cursor !== _c) cabEl.style.cursor = _c;   // 同じなら書かない（描くたびに呼ぶため）
     };
     _applyCabCursorRef.current = _applyCabCursor;
     _applyCabCursor();
     cabEl.__受け手 = (cabEl.__受け手 || 0) + 1;   // 検査用の印（押下の受け手を付けた回数）
     const _unsubCabCursor = cabDragStore.subscribe(_applyCabCursor);
+    // 【回し始める・2026-12-13】中ボタン（Ctrl+左）と下の帯の〔オービット〕が同じ1つを通る
+    const _回し始める = (e) => {
+      faceAlignedRef.current = false; // 手動回転開始 → 直接ドラッグ無効化
+      clickedFaceRef.current = null;
+      e.preventDefault();
+      const rect = cabEl.getBoundingClientRect();
+      const _sx = CAB_W / (rect.width || CAB_W), _sy = CAB_H / (rect.height || CAB_H);
+      const screenX = (e.clientX - rect.left) * _sx;
+      const screenY = (e.clientY - rect.top) * _sy;
+      // pivotはカーソル下のレイキャストで決定（配置盤OBB→地面の順に最手前を採用）。
+      // 旧: unproject3D は地面z=0固定のため真横視点(sinE≈0)で交点が発散しpivotが遥か彼方になっていた。
+      const piv = pickOrbitPivot(screenX, screenY, camAzRef.current, camElRef.current,
+        camZoomRef.current, camPanXRef.current, camPanYRef.current, placedPanelsRef.current);
+      setOrbiting({ startX: e.clientX, startY: e.clientY, startAz: camAzRef.current, startEl: camElRef.current, startPanX: camPanXRef.current, startPanY: camPanYRef.current, pivotX: piv.x, pivotY: piv.y, pivotZ: piv.z, screenX, screenY });
+    };
+    // 【下の帯の道具（Fusion のナビゲーションバー）・2026-12-13】道具を持っている間は、図の上の左ドラッグをどこで押してもその操作にする（Fusion と同じ）。
+    //   捕獲の段で受けて止めるので、範囲選択・面の選択・点打ち・掴む口には届かない。帯の上の押下は図へ通さない（範囲選択を始めない）。
+    //   設定窓・ブラウザ・タイムライン・向きの立方体の上は従来どおり。Ctrl＋左は回す（従来の代わりの入力）のまま
+    let _ズーム中 = null;   // { startY, startZoom, startPanX, startPanY, mx, my }
+    const _道具の外か = (t) => !(t && t.closest && t.closest('[data-cab-navbar],[data-fusion-dialog],[data-fusion-browser],[data-fusion-timeline],[data-gizmo],[data-pn-gizmo]'));
+    const onDownTool = (e) => {
+      if (!_操作の帯か()) return;
+      if (e.target && e.target.closest && e.target.closest('[data-cab-navbar]')) { e.stopImmediatePropagation(); return; }
+      const 道具 = _視点の道具Ref.current;
+      if (!道具 || e.button !== 0 || e.ctrlKey || !_道具の外か(e.target)) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      if (cab3dAnimCancelRef.current) { cab3dAnimCancelRef.current(); cab3dAnimCancelRef.current = null; }
+      // 動かす・回すかは図の動かし方の述語で決める（中ボタンと同じ判定。帯の道具を持っている間の左ボタンも含む）
+      if (_3D図のパン入力か(e)) {
+        setPanning({ startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current });
+      } else if (_3D図の回す入力か(e)) {
+        _回し始める(e);
+      } else if (道具 === 'zoom') {
+        const q = cabEl.getBoundingClientRect();
+        const k = Math.min((q.width || CAB_W) / CAB_W, (q.height || CAB_H) / CAB_H) || 1;
+        const ox = ((q.width || CAB_W) - CAB_W * k) / 2, oy = ((q.height || CAB_H) - CAB_H * k) / 2;
+        _ズーム中 = { startY: e.clientY, startZoom: camZoomRef.current, startPanX: camPanXRef.current, startPanY: camPanYRef.current,
+          mx: (e.clientX - q.left - ox) / k, my: (e.clientY - q.top - oy) / k };
+      }
+    };
+    const onMoveTool = (e) => {
+      const z = _ズーム中; if (!z) return;
+      if (!Number.isFinite(z.startZoom) || z.startZoom <= 0) return;
+      // 上へ引くと寄る・下へ引くと引く（100px で約2.7倍）
+      const newZoom = Math.max(0.1 * ZOOM_SCALE, Math.min(500, z.startZoom * Math.exp(-(e.clientY - z.startY) * 0.01)));
+      const ratio = newZoom / z.startZoom;
+      queueCam({ zoom: newZoom,
+        panX: z.mx - CAB_W / 2 - (z.mx - CAB_W / 2 - z.startPanX) * ratio,
+        panY: z.my - CAB_H / 2 - (z.my - CAB_H / 2 - z.startPanY) * ratio });
+    };
+    const onUpTool = () => { if (_ズーム中) { _ズーム中 = null; flushCam(); } };
+    // 道具を持っている間のクリックは何も選ばない（Fusion と同じ。押して離しただけで面が選ばれたり点が打たれたりしない）
+    const onClickTool = (e) => {
+      if (!_操作の帯か() || !_視点の道具Ref.current || e.button !== 0 || e.ctrlKey || !_道具の外か(e.target)) return;
+      e.stopImmediatePropagation();
+    };
+    // Esc は道具を外すだけ（1段戻る・Fusion と同じ）。文字を打つ欄の Esc はその欄に任せる
+    const onKeyTool = (e) => {
+      if (e.key !== 'Escape' || !_視点の道具Ref.current) return;
+      const t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      e.stopImmediatePropagation(); e.preventDefault();
+      視点の道具を選ぶ(null);
+    };
     const onDown = (e) => {
       // 【回転は中ボタン または Ctrl+左ドラッグ】ノートPCのタッチパッドには中ボタンが無く、
       // 中ボタン限定にすると回転操作が一切できない。配電盤エディタ（PanelCanvas3D.jsx）が
@@ -13824,18 +14093,7 @@ window.App = function App() {
       if (isRot) {
         if (e.target.closest && (e.target.closest("[data-gizmo]") || e.target.closest("[data-node]") || e.target.closest("[data-pn-gizmo]"))) return;
         if (axisDrag) return;
-        faceAlignedRef.current = false; // 手動回転開始 → 直接ドラッグ無効化
-        clickedFaceRef.current = null;
-        e.preventDefault();
-        const rect = cabEl.getBoundingClientRect();
-        const _sx = CAB_W / (rect.width || CAB_W), _sy = CAB_H / (rect.height || CAB_H);
-        const screenX = (e.clientX - rect.left) * _sx;
-        const screenY = (e.clientY - rect.top) * _sy;
-        // pivotはカーソル下のレイキャストで決定（配置盤OBB→地面の順に最手前を採用）。
-        // 旧: unproject3D は地面z=0固定のため真横視点(sinE≈0)で交点が発散しpivotが遥か彼方になっていた。
-        const piv = pickOrbitPivot(screenX, screenY, camAzRef.current, camElRef.current,
-          camZoomRef.current, camPanXRef.current, camPanYRef.current, placedPanelsRef.current);
-        setOrbiting({ startX: e.clientX, startY: e.clientY, startAz: camAzRef.current, startEl: camElRef.current, startPanX: camPanXRef.current, startPanY: camPanYRef.current, pivotX: piv.x, pivotY: piv.y, pivotZ: piv.z, screenX, screenY });
+        _回し始める(e);
       } else if (e.button === 0) {
         if (ppDragRef.current) return; // pushpullドラッグ中は画面移動を無効化
         if (iconDragging.current) return;
@@ -14092,6 +14350,11 @@ window.App = function App() {
         my - CAB_H / 2 - (my - CAB_H / 2 - camPanYRef.current) * ratio);
       setCamZoomSafe(newZoom);
     };
+    cabEl.addEventListener("mousedown", onDownTool, true);
+    cabEl.addEventListener("click", onClickTool, true);
+    window.addEventListener("mousemove", onMoveTool);
+    window.addEventListener("mouseup", onUpTool);
+    window.addEventListener("keydown", onKeyTool, true);
     // 検査用の記録（旗 window.__CAB_DOWN_TRACE のときだけ）: 押下の後に、どの続き（線の移動・範囲選択・図の移動）に入ったか
     const onDownTraced = (e) => { onDown(e); if (typeof window !== 'undefined' && window.__CAB_DOWN_TRACE) {
       const t = e.target; (window.__cabDownLog = window.__cabDownLog || []).push({ ボ: e.button, 的: (t && t.tagName) + ' ' + (t && t.getAttributeNames ? t.getAttributeNames().filter(n => /^data-/.test(n)).slice(0, 4).join(',') : ''),
@@ -14104,6 +14367,11 @@ window.App = function App() {
     cabEl.addEventListener("contextmenu", noCtx);
     return () => {
       _unsubCabCursor();
+      cabEl.removeEventListener("mousedown", onDownTool, true);
+      cabEl.removeEventListener("click", onClickTool, true);
+      window.removeEventListener("mousemove", onMoveTool);
+      window.removeEventListener("mouseup", onUpTool);
+      window.removeEventListener("keydown", onKeyTool, true);
       cabEl.removeEventListener("mousedown", onDownTraced);
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -15268,7 +15536,7 @@ window.App = function App() {
             terrainGLVerRef.current = _版;
           }
           // 止まっているときは細かい地形（上の _terrainFineStep の説明を見よ）
-          let _細 = null;
+          let _細 = null, _細片opts = null;
           // 【動かしている間も細かい地形で描く旗・2026-11-30 ユーザー報告「地面の高さも出ないんだったら…」】
           //   既定は前回のご判断どおり「動かしている間は今の粗さ」。window.__TERRAIN_FINE_WHILE_MOVING = true で動かしている間も5m
           //   （形は止まったときに作って GPU に置いたまま＝作り直しは無い。重さは GPU が描く点の数だけ）。自己診断の行で重さを比べられる
@@ -15368,6 +15636,8 @@ window.App = function App() {
               _細段 = Ls ? { 基: _鍵細, 鍵: _鍵細 + '|' + _s, pos: Ls.pos, col: Ls.col, idx: Ls.ch.idx, 塊: Ls.ch.塊, s: _s } : null;
               if (_細段) { _細 = F; _細の面陰 = _面陰; }
             } else if (F.M && F.col && terrainGLUploadFine(G, F.M.pos, F.col, F.M.idx, _鍵細)) { _細 = F; _細の面陰 = _面陰; }
+            // 広い範囲の寄った所の細かい地面（段3c・_細片を用意する の説明）
+            if (_細) { try { _細片opts = _細片を用意するRef.current ? _細片を用意するRef.current(G, _細の色, _細st, _鍵細) : null; } catch (e) { console.warn('[広い範囲] 寄った所の細かい地面: ' + (e && e.message)); _細片opts = null; } }
           }
           _塗りの細かさ = _細 ? Math.round((Math.max(terrainDraw.cols, terrainDraw.rows) - 1) / _細.M.step) + 1 : null;
           if (typeof window !== 'undefined') window.__terrainFineInfo = _細
@@ -15451,13 +15721,17 @@ window.App = function App() {
               if (typeof window !== 'undefined') window.__paintTopTexWhy = { 写る: +(絵の画素 * 画素).toFixed(3), 差の画素: +差の画素.toFixed(3), 持ち上げm: G.塗絵.持ち上げm || 0 };   // 観測（製品は読まない）
               return (絵の画素 * 画素 <= 境 && 差の画素 <= 境) ? { 幅: TW, 高さ: TH, a: 0.7, 寄せ, 絵の画素に写る画素: +(絵の画素 * 画素).toFixed(3), 差の画素: +差の画素.toFixed(3) } : null;
             } catch (e) { return null; } })();
+            // 広い範囲の遠くの道路・水面の絵（段3d・_遠塗りを用意する の説明）
+            const _遠塗 = (() => { try { return _遠塗りを用意するRef.current ? _遠塗りを用意するRef.current(G) : null; } catch (e) { console.warn('[広い範囲] 遠くの道路・水面の絵: ' + (e && e.message)); return null; } })();
             _gl描いた = terrainGLDraw(G, _M, b.cw, b.ch, (b.dpr || 1) * _cabGLScale(),
-            Object.assign({ 遠絵: _遠, 背景: _背景, 塗絵: _塗絵 }, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
+            Object.assign({ 遠絵: _遠, 背景: _背景, 塗絵: _塗絵, 遠塗絵: _遠塗, 細片: _細片opts }, _細 ? { 細: true, 壁から: terrainMesh.quads.length * 6, 壁数: _壁 ? _壁.length * 6 : 0 } : null,
               (_細 && _細段) ? { 細段: _細段 } : null,
               (_細 && _細の面陰 && typeof LIGHT !== 'undefined') ? { 面陰: { 強, 平: LIGHT[2], 光: LIGHT,
                 幅: Math.max(1e-6, ((typeof window !== 'undefined' && Number.isFinite(window.__TERRAIN_SHADE_SLOPE)) ? Math.max(0.01, window.__TERRAIN_SHADE_SLOPE) : SHADE_REF_SLOPE) * Math.hypot(LIGHT[0], LIGHT[1])) } } : null,
               _地形を不透明に() ? { 下地: [..._地形の下地色(), 0.7] } : null));
             _塗絵の今Ref.current = !!(_塗絵 && _gl描いた && G.塗絵を貼った);
+            if (typeof window !== 'undefined') window.__wideFarPaintNow = !!(_遠塗 && _gl描いた && G.遠塗絵を貼った);   // 観測（製品は読まない）
+            if (typeof window !== 'undefined') window.__wideFinePatchNow = { 描いた: G.細片描いた || 0, 箱: _細片opts ? _細片opts.箱 : null, 版: _細片opts ? _細片opts.版 : null, 片: _細片opts ? _細片Ref.current.版 : null, つなぎ: (_細片Ref.current.片 || {}).つなぎ || 0, なぜ: _細片opts ? null : (_細 ? _細片Ref.current.なぜ : '細かい地面を描いていない') };   // 観測（製品は読まない）
             if (typeof window !== 'undefined') window.__paintTopTexNow = { 使った: _塗絵の今Ref.current, 写る: _塗絵 ? _塗絵.絵の画素に写る画素 : null, 焼いた: G.塗絵 ? G.塗絵.size : 0 };   // 観測（製品は読まない）
           }
           if (typeof window !== 'undefined') window.__terrainGLLines = G.線数 || 0;   // 観測（製品は読まない）: 地面の WebGL が描いた等高線の頂点の数
@@ -24216,6 +24490,9 @@ window.App = function App() {
     && !!(設定窓を出すか() || 有効な保留の操作() || 構築面の作成 || 輪郭オフセット || (ppSess && _プレスプルを窓でするか()) || しまった面待ち || 原形の作成);
   // 【範囲で選ぶ・差13】ソリッド（A）の間だけ。作図・コマンド・3D直交作図・矢視図の間は従来の左ドラッグ（図を動かす）
   _範囲選択できるRef.current = () => _範囲で選ぶか() && !bldEditMode && !_3d作図中 && !コマンド中か() && !drawMode && !cabSecMode;
+  // 【カーソルを今の状態に合わせる・2026-12-13】A の矢印は「いま左ドラッグが範囲選択か」で変わるので、その答えと下の帯の道具が変わったら書き直す
+  const _A範囲で選ぶ = _範囲選択できるRef.current();
+  useEffect(() => { if (_applyCabCursorRef.current) _applyCabCursorRef.current(); }, [_A範囲で選ぶ, 視点の道具]);
   //   四角（client 座標）の中の建屋・立体を選ぶ。左→右＝中に全部入る物／右→左＝触れた物。目を閉じた物は選ばない
   const 範囲の物の箱 = (it) => {
     const 箱 = (pts) => { let l = Infinity, r = -Infinity, t = Infinity, b = -Infinity, ok = false;
@@ -29038,6 +29315,40 @@ window.App = function App() {
                     項目: [{ 鍵: 'tl-edit:' + it.鍵, 名: it.種 === 'sketch' ? 'スケッチを編集' : 'フィーチャを編集' }, { 鍵: 'tl-del:' + it.鍵, 名: '削除', 色: '#B91C1C' }] }); }}
                 style={{ border: 選(it) ? '1px solid #2563EB' : '1px solid transparent', background: 選(it) ? '#DBEAFE' : 'transparent', borderRadius: 3,
                   padding: 2, cursor: 'pointer', lineHeight: 0, display: 'inline-flex' }}>{絵(it.種)}</button>))}
+            </div>); })()}
+          {/* 【下の操作の帯・Fusion のナビゲーションバー・2026-12-13】〔回す〕〔動かす〕〔拡大縮小〕を押すと、その間は左ドラッグがその操作（Esc・もう一度押すで戻る）。
+              〔全体を見る〕は今の向きのまま範囲全体が窓に入る倍率にする。押下は図へ通さない（受け手 onDownTool が止める） */}
+          {_操作の帯か() && (() => {
+            const 絵 = {
+              orbit: <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><ellipse cx="9" cy="9" rx="7" ry="3.6" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M12.6 4.2l2.2 1.4-2.4 1" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /><circle cx="9" cy="9" r="1.6" fill="currentColor" /></svg>,
+              pan: <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2v14M2 9h14M9 2l-2 2M9 2l2 2M9 16l-2-2M9 16l2-2M2 9l2-2M2 9l2 2M16 9l-2-2M16 9l-2 2" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>,
+              zoom: <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="7.5" cy="7.5" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.4" /><path d="M11 11l4.5 4.5M5.5 7.5h4M7.5 5.5v4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>,
+              fit: <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 6V2h4M12 2h4v4M16 12v4h-4M6 16H2v-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /><rect x="6" y="6" width="6" height="6" fill="none" stroke="currentColor" strokeWidth="1.2" /></svg>,
+            };
+            const 項 = [
+              { 鍵: 'orbit', 名: '回す', 説: '回す（オービット）：押している間は、左ドラッグで図を回します。Esc かもう一度押すと戻ります。Shift＋中ボタンでも回せます' },
+              { 鍵: 'pan', 名: '動かす', 説: '動かす（パン）：押している間は、左ドラッグで図を動かします。Esc かもう一度押すと戻ります。中ボタンでも動かせます' },
+              { 鍵: 'zoom', 名: '拡大縮小', 説: '拡大縮小（ズーム）：押している間は、左ドラッグで上へ引くと寄り、下へ引くと引きます。Esc かもう一度押すと戻ります。ホイールでもできます' },
+              { 鍵: 'fit', 名: '全体を見る', 説: '全体を見る：今の向きのまま、全体が窓に入る大きさにします。ホイールのダブルクリックでも同じです' },
+            ];
+            const 押す = (鍵) => {
+              if (鍵 === 'fit') {
+                // ホイールのダブルクリック（Fusion と同じ）と同じ1つの処理（_全体に合わせるRef）
+                if (_全体に合わせるRef.current) _全体に合わせるRef.current();
+                return;
+              }
+              視点の道具を選ぶ(視点の道具 === 鍵 ? null : 鍵);
+            };
+            return (<div data-cab-navbar data-tool={視点の道具 || ''}
+              onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}
+              style={{ position: 'absolute', left: '50%', bottom: 6, transform: 'translateX(-50%)', zIndex: 42, display: 'flex', alignItems: 'center', gap: 2,
+                padding: '2px 4px', background: 'rgba(255,255,255,0.94)', border: '1px solid #CBD5E1', borderRadius: 6,
+                boxShadow: '0 2px 6px rgba(15,23,42,0.12)', userSelect: 'none' }}>
+              {項.map(it => { const on = 視点の道具 === it.鍵;
+                return (<button key={it.鍵} data-cab-nav={it.鍵} data-on={on ? '1' : '0'} title={it.説} aria-label={it.名} aria-pressed={it.鍵 === 'fit' ? undefined : on}
+                  onClick={(e) => { e.stopPropagation(); 押す(it.鍵); }}
+                  style={{ border: on ? '1px solid #2563EB' : '1px solid transparent', background: on ? '#DBEAFE' : 'transparent', color: on ? '#1D4ED8' : '#334155',
+                    borderRadius: 4, padding: 3, cursor: 'pointer', lineHeight: 0, display: 'inline-flex' }}>{絵[it.鍵]}</button>); })}
             </div>); })()}
           {/* 地下視点: 薄い土色オーバーレイ */}
           {camEl < 0 && <div style={{ position: "absolute", inset: 0, zIndex: 1, background: "rgba(90,50,20,0.18)", pointerEvents: "none" }} />}

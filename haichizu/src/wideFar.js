@@ -203,3 +203,87 @@ function wideFarDraw(G, 遠描き, mat, uDepth) {
   gl.useProgram(G.prog);
   return 数;
 }
+
+// ══ 段3d: 引いて見たときの遠くの道路・水面・鉄道（描くだけ）・2026-12-13 ══（docs/WIDE_RANGE_SPEC.md 2-6）
+// 【作り】遠くの建物と同じ z13 のタイル（読んだ物を使い回す＝通信は増えない）から、地面に塗る物（道路の中心線・鉄道・水面・川や水際の線・海岸線・水部の構造物）を
+//   図の座標の線と面にする。App が範囲全体を真上から見た絵に描き（wideFarPaintDraw）、地面の描き方が地面に重ねる（terrainGL.js の uPaint2）。
+//   図に入れたタイルの所は型で抜く（近くの道路・水面は今までどおり図に入れた物で描く＝同じ所を2つの段で描かない）。
+//   色と幅は取り込みの表（GSI_IMPORT_LAYERS）と同じ。トンネル・地下は塗らない（取り込みと同じ）。
+//   戻り: { 面: [{ 分類, 色, 輪ら: [Float32Array(x,y,…)] }], 線: [{ 分類, 色, 幅m, 点: Float32Array(x,y,…) }], 数 }
+function wideFarGroundBuild(Ls, z, tx, ty, o) {
+  const 面 = [], 線 = [];
+  const T = (typeof GSI_IMPORT_LAYERS !== 'undefined') ? GSI_IMPORT_LAYERS : null;
+  if (!T) return { 面, 線, 数: 0 };
+  const 分類of = (表, ft) => !表 || !表.分類 ? null : (typeof 表.分類 === 'string' ? 表.分類 : (表.分類[ft] || null));
+  const 点列 = (r, ext) => { const a = new Float32Array(r.length * 2);
+    for (let i = 0; i < r.length; i++) { const q = r[i]; const g = o.toGrid(gsiTileYToLat(ty + q.y / ext, z), gsiTileXToLng(tx + q.x / ext, z)); a[2 * i] = g.x; a[2 * i + 1] = g.y; }
+    return a; };
+  const 旗が切れている = (表) => !!(表 && 表.旗 && typeof globalThis !== 'undefined' && globalThis[表.旗] === false);
+  for (const L of (Ls || [])) {
+    const ext = L.extent || 4096;
+    const 表 = T[L.name];
+    if (!表 || !表.塗る || 旗が切れている(表)) continue;
+    if (表.型 === 3) {
+      // 面（水面・水部の構造物（面））。外周と穴は地物ごとに1つの面（偶奇で塗る）
+      for (const f of L.feats) {
+        if (f.gtype !== 3) continue;
+        const ft = f.props && f.props.ftCode;
+        if (表.ft && !表.ft[ft]) continue;
+        const 輪ら = []; for (const r of gsiMvtRings(f.geom)) if (r.length >= 3) 輪ら.push(点列(r, ext));
+        if (輪ら.length) 面.push({ 分類: 分類of(表, ft), 色: 表.色, 輪ら });
+      }
+      continue;
+    }
+    // 線。道路は中心線（27xx）だけ・トンネル（末尾 4）は塗らない。鉄道は種類分け（索道・トンネルは塗らない）
+    for (const f of L.feats) {
+      if (f.gtype !== 2) continue;
+      const p = f.props || {}, ft = Number(p.ftCode);
+      let 幅m = 表.既定幅m || 1;
+      if (L.name === 'road') {
+        if (表.ft範囲 && !(ft >= 表.ft範囲[0] && ft <= 表.ft範囲[1])) continue;
+        if (ft % 10 === 4) continue;
+        if (表.幅の表 && 表.幅の表[p.rnkWidth] != null) 幅m = 表.幅の表[p.rnkWidth];
+      } else if (表.鉄道) {
+        if (表.ft && !表.ft[ft]) continue;
+        const k = (typeof gsiRailKind === 'function') ? gsiRailKind(p) : null;
+        if (!k || k.取らない || k.トンネル) continue;
+        幅m = k.幅m;
+      } else if (表.ft && !表.ft[ft]) continue;
+      for (const r of gsiMvtRings(f.geom)) if (r.length >= 2) 線.push({ 分類: 分類of(表, ft), 色: 表.色, 幅m, 点: 点列(r, ext) });
+    }
+  }
+  return { 面, 線, 数: 面.length + 線.length };
+}
+// 遠くの道路・水面を 2D の絵に描く（真上から・図の座標）。ctx は描く先、列は wideFarGroundBuild の戻りの列、
+//   o: { 尺x, 尺y（図の座標1 → 絵の画素）, mPerGrid, 隠す(分類)->bool, 順(分類)->番号（下から）, 最小画素 }
+//   色は不透明で描く（重なっても同じ色）。重ねる強さは地面の描き方が決める（道路・水面の層と同じ 0.7）
+function wideFarPaintDraw(ctx, 列, o) {
+  const 面ら = [], 線ら = [];
+  for (const D of 列) { if (!D) continue; for (const a of D.面) 面ら.push(a); for (const a of D.線) 線ら.push(a); }
+  const 番 = (a) => (o.順 ? o.順(a.分類) : 0);
+  const 隠 = (a) => !!(o.隠す && o.隠す(a.分類));
+  const 束 = new Map();   // 「番・色・太さ」ごとにまとめて描く（状態を何度も変えない）
+  const 足す = (k, 種, a) => { let b = 束.get(k); if (!b) { b = { 種, 番: 番(a), 色: a.色, 列: [], 幅: 0 }; 束.set(k, b); } b.列.push(a); return b; };
+  for (const a of 面ら) { if (隠(a)) continue; 足す('面|' + 番(a) + '|' + a.色, '面', a); }
+  const 尺 = Math.min(o.尺x, o.尺y), mpg = o.mPerGrid || 1, 最小 = o.最小画素 || 1;
+  for (const a of 線ら) { if (隠(a)) continue;
+    const w = Math.max(最小, Math.round(a.幅m / mpg * 尺 * 4) / 4);
+    const b = 足す('線|' + 番(a) + '|' + a.色 + '|' + w, '線', a); b.幅 = w; }
+  const 並 = [...束.values()].sort((p, q) => (p.番 - q.番) || (p.種 === '面' ? -1 : 1));
+  ctx.save();
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  let 描いた = 0;
+  for (const b of 並) {
+    ctx.beginPath();
+    if (b.種 === '面') {
+      for (const a of b.列) for (const R of a.輪ら) { ctx.moveTo(R[0] * o.尺x, R[1] * o.尺y); for (let i = 2; i < R.length; i += 2) ctx.lineTo(R[i] * o.尺x, R[i + 1] * o.尺y); ctx.closePath(); }
+      ctx.fillStyle = b.色; ctx.fill('evenodd');
+    } else {
+      for (const a of b.列) { const R = a.点; ctx.moveTo(R[0] * o.尺x, R[1] * o.尺y); for (let i = 2; i < R.length; i += 2) ctx.lineTo(R[i] * o.尺x, R[i + 1] * o.尺y); }
+      ctx.strokeStyle = b.色; ctx.lineWidth = b.幅; ctx.stroke();
+    }
+    描いた += b.列.length;
+  }
+  ctx.restore();
+  return 描いた;
+}
