@@ -34,6 +34,7 @@ function FusionBrowser({ c }) {
   // 名前を直している行の鍵（右クリック〔名前を変更〕・スケッチ以外は名前のダブルクリックでも・Fusion と同じ・2026-12-13 差5）
   const [名前直し, set名前直し] = React.useState(null);
   const rootRef = React.useRef(null);
+  const 止め方 = use部品の止め方(rootRef);   // 入力の止め方は1つ（2026-12-13 土台3・src/fusionCommandDialog.jsx）
   const 項目を探す = (鍵) => { for (const g of ((c && c.組) || [])) for (const it of (g.項目 || [])) if (it.鍵 === 鍵) return it; return null; };
   const 項目を探すRef = React.useRef(項目を探す); 項目を探すRef.current = 項目を探す;
   const 選んだRef = React.useRef(null); 選んだRef.current = 選んだ;
@@ -59,12 +60,11 @@ function FusionBrowser({ c }) {
     return () => window.removeEventListener('pointerdown', f, true);
   }, [選んだ, 小窓]);
   if (!c) return null;
-  // 図の入力（点を置く・回す・面を掴む）に届かせない。カメラ側は [data-fusion-browser] を見て譲る
-  const 止 = (e) => { e.stopPropagation(); };
+  // 図の入力（点を置く・回す・面を掴む）に届かせないのは use部品の止め方（上の 止め方）。カメラ側は [data-fusion-browser] を見て譲る
   const 畳み = c.畳み || {};
   const 行の高さ = 20;
   return (<div ref={rootRef} data-fusion-browser data-browser-open={c.開 ? '1' : '0'} data-bld-window="fusion-browser"
-    onMouseDown={止} onMouseUp={止} onClick={止} onDoubleClick={止} onContextMenu={止} onMouseMove={止} onWheel={止}
+    onMouseDown={止め方.onMouseDown} onMouseUp={止め方.onMouseUp} onClick={止め方.onClick} onDoubleClick={止め方.onDoubleClick} onContextMenu={止め方.onContextMenu} onMouseMove={止め方.onMouseMove} onWheel={止め方.onWheel}
     // 【左下の案内の1行を覆わない・2026-12-12】ブラウザ（重なり順 41）が窓の下端近くまで伸び、左下の案内（重なり順 20）の頭を隠していた
     //   （〔スケッチを終了〕の後の「〔スケッチを編集〕で戻る」が読めなかった）。下端は案内の2行ぶん空けて止め、中は自分で巻く。
     //   旗 window.__SKETCH_FINISHED_REACH = false で従来（下端の 8px まで伸びる）

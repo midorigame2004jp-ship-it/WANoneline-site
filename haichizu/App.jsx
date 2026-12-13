@@ -5437,6 +5437,7 @@ window.App = function App() {
         線ら: (x.線 || []).map(c => ({ 点: (c.点 || []).length, 閉: !!c.閉 })), 面の数: しまったスケッチの面ら(x).length })),
       いまId: いまのスケッチId || null,
       // 【差23】いま選んでいる輪郭の面積（2つ選ぶと合わせた形になる）
+      掴み中: _掴み中Ref.current ? (_掴み中Ref.current.kind || '?') : null,   // 矢印・つまみ・面を掴んで引いている最中か（検査の切り分け用・ref で今の値を読む）
       選んだ面積: (sketchDone && (polyPoints || []).length >= 3) ? (() => { const q = (typeof sketchExpand === 'function') ? sketchExpand(polyPoints, { closed: true }) : polyPoints; let a = 0; for (let i = 0; i < q.length; i++) { const u = q[i], v = q[(i + 1) % q.length]; a += u.x * v.y - v.x * u.y; } return Math.abs(a) / 2; })() : null,
       線の数: (sketchCurves || []).length, 線ら: (sketchCurves || []).map(c => ({ 点: c.点.length, 閉: !!c.閉, 座標: c.点.map(q => ({ x: +q.x.toFixed(3), y: +q.y.toFixed(3), b: Number.isFinite(q.b) ? +q.b.toFixed(4) : null })) })), 選ぶ: !!sketchSelecting,   // 段1-d
       選んだ道具: sketchSegTool, 行き先: 次のクリックの行き先(), 拾う幅: _拾う幅Ref.current,   // 段1-d 段階2（道具＝実効の道具 は下で別に出す）
@@ -6618,6 +6619,7 @@ window.App = function App() {
   });
   // 矢印のハンドルを引っ張っている状態（下の「3次元図のハンドルを引っ張る」の受け口）。作り直しの useEffect の依存に入れるのでここで宣言する
   const [sketchDrag, setSketchDrag] = useState(null);
+  const _掴み中Ref = useRef(null); _掴み中Ref.current = sketchDrag;   // 検査の観測口（__sketchForCheck の 掴み中）が今の値を読むため
   // 【作り直しの印と作り方は1か所・2026-12-08】記録を書く作り直し（下の useEffect）と、引いている間の仮の形（_仮を作るRef）が同じ式を通る
   // 【通りと曲がり量も印に入れる・2026-10-19】入れないと、通りに点を足しても
   //   曲がりを変えても『同じ入力』とみなされて作り直されない
@@ -25153,6 +25155,9 @@ window.App = function App() {
   //   旗 window.__COMMAND_LIFECYCLE = false で従来（各コマンドの決め方のまま）
   const _コマンドの名 = (状) => { const m = /^[EF][-:](.)/.exec(String(状 || '').replace(/^H:/, '')); return m ? m[1] : null; };
   const _寿命Ref = useRef({ 名: null, 前の選択: null, 控え: null, 確定: false });
+  // タイムラインの入力の止め方は設定窓・ブラウザと同じ1つ（src/fusionCommandDialog.jsx の use部品の止め方・2026-12-13）
+  const _タイムラインRef = useRef(null);
+  const _タイムラインの止め方 = use部品の止め方(_タイムラインRef);
   const _今の選択 = { 面: 選んだ形の面, 建屋: selectedBld, 部品: selBldPart, 範囲: 範囲で選んだ };
   React.useLayoutEffect(() => {
     if (typeof window !== 'undefined' && window.__COMMAND_LIFECYCLE === false) return;
@@ -29299,8 +29304,7 @@ window.App = function App() {
               : <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5-2.5 5 2.5v5.5l-5 2.5-5-2.5z" fill="rgba(234,88,12,0.18)" stroke="#EA580C" strokeWidth="1.3" /><path d="M8 3.5v6M3 6l5 3 5-3" stroke="#EA580C" strokeWidth="1" fill="none" /></svg>;
             const 選 = (it) => it.種 === 'feature' ? selectedBld === it.id
               : it.種 === 'sketch' ? (bldEditMode && いまのスケッチId === it.id) : !!(構築面の作成 && 構築面の作成.編集 === it.id);
-            return (<div data-fusion-timeline onMouseDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
-              onDoubleClick={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}
+            return (<div data-fusion-timeline ref={_タイムラインRef} onMouseDown={_タイムラインの止め方.onMouseDown} onMouseUp={_タイムラインの止め方.onMouseUp} onClick={_タイムラインの止め方.onClick} onDoubleClick={_タイムラインの止め方.onDoubleClick} onContextMenu={_タイムラインの止め方.onContextMenu} onMouseMove={_タイムラインの止め方.onMouseMove} onWheel={_タイムラインの止め方.onWheel}
               style={{ position: 'absolute', left: 8, bottom: 30, zIndex: 41, display: 'flex', alignItems: 'center', gap: 2, padding: '2px 6px',
                 background: 'rgba(255,255,255,0.94)', border: '1px solid #CBD5E1', borderRadius: 4, maxWidth: 'calc(100% - 130px)', overflowX: 'auto',
                 boxShadow: '0 2px 6px rgba(15,23,42,0.10)', userSelect: 'none' }}>

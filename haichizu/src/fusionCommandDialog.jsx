@@ -123,12 +123,34 @@ const _fusionDialogPlace = (el) => {
   return 最良;
 };
 
+// ════ 図の上の部品（設定窓・ブラウザ・タイムライン）の入力の止め方は1つ・2026-12-13 段3 土台3 ════
+//   部品は「自分の上で始まった押下」だけを図へ届かせない（点を置く・回す・面を掴むを起こさない）。
+//   図で始めたドラッグの「動かす」「離す」は止めない。止めると、つまみ・矢印を引いて部品の上で離したとき
+//   ドラッグが終わらず掴んだままになる（実測: 回す円のつまみを左で引いてブラウザの「X-Z（正面）」の上で離すと、
+//   離しが窓まで届かず、次にマウスを動かすだけで角度が 354°→177° に変わった＝検査 bld_mid_button M4。
+//   Fusion では、どこで離してもドラッグは終わる）。部品ごとに書くと必ずどれかが漏れるので、ここで1つにする。
+//   旗 window.__PANEL_PASSES_FOREIGN_DRAG = false で従来（全部止める）
+function use部品の止め方(rootRef) {
+  const 中で押したRef = React.useRef(false);
+  React.useEffect(() => {
+    const f = (e) => { 中で押したRef.current = !!(rootRef.current && rootRef.current.contains(e.target)); };
+    window.addEventListener('mousedown', f, true);
+    return () => window.removeEventListener('mousedown', f, true);
+  }, []);
+  const 止 = (e) => { e.stopPropagation(); };
+  const よそのドラッグか = (e) => !(typeof window !== 'undefined' && window.__PANEL_PASSES_FOREIGN_DRAG === false)
+    && !中で押したRef.current && (e.type === 'mouseup' || (e.buttons & 7) !== 0);
+  const 止めるか = (e) => { if (!よそのドラッグか(e)) e.stopPropagation(); };
+  return { onMouseDown: 止, onClick: 止, onDoubleClick: 止, onContextMenu: 止, onWheel: 止, onMouseUp: 止めるか, onMouseMove: 止めるか };
+}
+
 // ════ 設定窓 ════
 //   c … App が渡す {操作, 欄, OKの可否, OK, キャンセル}
 //     欄[鍵] = { 種:'数'|'選ぶ'|'表示', 値, 打つ(文字) | 選ぶ(鍵), 選択肢:[{鍵,可,理由}], 単位, 刻み, 最小, 最大,
 //               文, ボタン:{名,押す}, 隠す, 説明 }
 function FusionCommandDialog({ c }) {
   const rootRef = React.useRef(null);
+  const 止め方 = use部品の止め方(rootRef);   // 入力の止め方は1つ（2026-12-13 土台3）
   const cRef = React.useRef(c); cRef.current = c;
   const def = FUSION_DIALOGS[c.操作];
   // 置き場所（窓の親の中の left・top）。null の間は従来の右上
@@ -176,8 +198,7 @@ function FusionCommandDialog({ c }) {
 
   if (!def) return null;
   const 可否 = c.OKの可否 || { 可: false, 理由: '' };
-  // 図の入力（点を置く・回す・面を掴む）に届かせない。カメラ側は [data-fusion-dialog] を見て譲る
-  const 止 = (e) => { e.stopPropagation(); };
+  // 図の入力（点を置く・回す・面を掴む）に届かせないのは use部品の止め方（上の 止め方）。カメラ側は [data-fusion-dialog] を見て譲る
   // 欄の中の Enter＝OK／Esc＝キャンセル（値は打つたびに入っているので、Enter は確定だけ）
   const 欄のキー = (e) => {
     const n = e.nativeEvent || {};
@@ -246,7 +267,7 @@ function FusionCommandDialog({ c }) {
   };
 
   return (<div ref={rootRef} data-fusion-dialog={c.操作} data-bld-window="fusion-dialog"
-    onMouseDown={止} onMouseUp={止} onClick={止} onDoubleClick={止} onContextMenu={止} onMouseMove={止} onWheel={止}
+    onMouseDown={止め方.onMouseDown} onMouseUp={止め方.onMouseUp} onClick={止め方.onClick} onDoubleClick={止め方.onDoubleClick} onContextMenu={止め方.onContextMenu} onMouseMove={止め方.onMouseMove} onWheel={止め方.onWheel}
     data-fusion-dialog-pos={位置 ? 'placed' : 'default'}
     style={{ position: 'absolute', ...(位置 ? { left: 位置.left, top: 位置.top } : { top: 8, right: 124 }),
       width: 252, zIndex: 60, maxHeight: 'calc(100% - 16px)',
