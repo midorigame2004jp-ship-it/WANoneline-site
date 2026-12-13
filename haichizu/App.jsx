@@ -52,12 +52,25 @@ function _帯の道具を置く(v) { _帯の道具の今 = v || null; }
 function _帯の左か(e, 道具) {
   return _帯の道具の今 === 道具 && e.button === 0 && !e.ctrlKey && !(typeof window !== 'undefined' && window.__CAB_NAV_BAR === false);
 }
+// ════ 3次元図の図の動かし方は他の窓（平面図・断面図・側面図）と同じ・2026-12-13 ユーザー裁定（樹形図 §0-2 根2 を上書き） ════
+//   「三次元図のデフォルトは カーソルは矢印マーク／ドラッグしたら掴んで三次元フィールドを移動／スクロールは拡大縮小／中央ボタンは回転
+//    にして欲しい。fusionと同じにしつつも他のウインドウと調和を持たせる」
+//   左ドラッグ＝図を動かす（押して 5px 動いたら。動かさずに離せばクリック＝選ぶ・点を打つ）・中ボタン（Shift の有無によらず）と Ctrl＋左＝回す
+//   （他の窓と同じ _図の回転入力か）・ホイール＝拡大縮小・カーソルは矢印。範囲で選ぶ（差13）は Shift＋左ドラッグ。
+//   旗 window.__CAB_NAV_HARMONY = false で差19 の Fusion の既定（中ボタン＝パン・Shift＋中＝回す・左は動かさない）
+function _調和の動かし方か() {
+  return !(typeof window !== 'undefined' && window.__CAB_NAV_HARMONY === false);
+}
+// 左ドラッグで図を動かすか（調和の決まり、または Fusion の決まりより前の従来）
+function _3D図は左で動かすか() { return _調和の動かし方か() || !_Fusionの動かし方か(); }
 function _3D図の回す入力か(e) {
   if (_帯の左か(e, 'orbit')) return true;
+  if (_調和の動かし方か()) return _図の回転入力か(e);
   return _Fusionの動かし方か() ? (e.button === 1 && !!e.shiftKey) : _図の回転入力か(e);
 }
 function _3D図のパン入力か(e) {
   if (_帯の左か(e, 'pan')) return true;
+  if (_調和の動かし方か()) return false;   // 左ドラッグで動かす（押下の受け手の左ボタンの枝で、5px 動いたら）
   return _Fusionの動かし方か() && e.button === 1 && !e.shiftKey;
 }
 // ════ 3次元図のカーソルは「今の状態」から表で決める・2026-12-13 段3 土台2 ════
@@ -13955,6 +13968,7 @@ window.App = function App() {
     //   捕獲の段で受けて止めるので、範囲選択・面の選択・点打ち・掴む口には届かない。帯の上の押下は図へ通さない（範囲選択を始めない）。
     //   設定窓・ブラウザ・タイムライン・向きの立方体の上は従来どおり。Ctrl＋左は回す（従来の代わりの入力）のまま
     let _ズーム中 = null;   // { startY, startZoom, startPanX, startPanY, mx, my }
+    let _左で動かした = false;   // この押下の左ドラッグで図を動かした（離した後の click で選ばない・点を打たない）
     const _道具の外か = (t) => !(t && t.closest && t.closest('[data-cab-navbar],[data-fusion-dialog],[data-fusion-browser],[data-fusion-timeline],[data-gizmo],[data-pn-gizmo]'));
     const onDownTool = (e) => {
       if (!_操作の帯か()) return;
@@ -13990,6 +14004,8 @@ window.App = function App() {
     const onUpTool = () => { if (_ズーム中) { _ズーム中 = null; flushCam(); } };
     // 道具を持っている間のクリックは何も選ばない（Fusion と同じ。押して離しただけで面が選ばれたり点が打たれたりしない）
     const onClickTool = (e) => {
+      // 左ドラッグで図を動かした後の click は何も選ばない（他の窓と同じ・2026-12-13 裁定）
+      if (_左で動かした && e.button === 0) { _左で動かした = false; if (_道具の外か(e.target)) e.stopImmediatePropagation(); return; }
       if (!_操作の帯か() || !_視点の道具Ref.current || e.button !== 0 || e.ctrlKey || !_道具の外か(e.target)) return;
       e.stopImmediatePropagation();
     };
@@ -14009,6 +14025,8 @@ window.App = function App() {
       const isRot = _3D図の回す入力か(e);   // Fusion と同じ＝Shift＋中ボタン（土台1・2026-12-13）。旗 OFF で従来の _図の回転入力か
       const isPanMid = _3D図のパン入力か(e); // Fusion と同じ＝中ボタン（Shift なし）。どの状態でも図を動かすだけ（コマンドも選択も変えない）
       const _fusionNav = _Fusionの動かし方か();
+      const _調和 = _調和の動かし方か(), _左で動かす = _3D図は左で動かすか();
+      _左で動かした = false;
       // 【押すたびに前の押下の控えを捨てる・2026-12-13 段3 土台3】前の操作の状態を次の操作へ持ち越さない。
       //   実測: タイムラインの項目のダブルクリックで「範囲で選ぶ」の控えが始まり、離しはタイムライン側で止められて届かず控えが残った。
       //   次の押下（スケッチの辺をつまむ）で onMove が残った控えを先に処理し、線が動かなかった（通しの検査 1.3.4）。旗 window.__GESTURE_RESET_ON_PRESS = false で従来
@@ -14071,8 +14089,8 @@ window.App = function App() {
           _なぞりRef.current = { startX: e.clientX, startY: e.clientY, 始めた: false, 線ら: null, 消した: 0 };
           return;
         }
-        // 【土台1】Fusion の動かし方では左ドラッグで図を動かさない（中ボタンで動かす）。旗 OFF のときだけ従来の「5px 動いたらパン」
-        if (!_fusionNav && !_回せる && e.button === 0 && !e.ctrlKey && !(typeof window !== 'undefined' && window.__SKETCH_PAN_LEFT_DRAG === false)) {
+        // 【土台1】Fusion の動かし方では左ドラッグで図を動かさない（中ボタンで動かす）。調和の決まり（既定・2026-12-13 裁定）と従来は「5px 動いたらパン」
+        if (_左で動かす && !_回せる && e.button === 0 && !e.ctrlKey && !(typeof window !== 'undefined' && window.__SKETCH_PAN_LEFT_DRAG === false)) {
           _作図中のパン待ちRef.current = { startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current };
           return;
         }
@@ -14087,7 +14105,7 @@ window.App = function App() {
         return;
       }
       // 【Shift＋中ボタンで図を動かす・2026-12-13 差13】（旗 __FUSION_NAV=false の従来のときだけ。Fusion の動かし方では Shift＋中は回す）
-      if (!_fusionNav && e.button === 1 && e.shiftKey && _範囲で選ぶか()) {
+      if (!_fusionNav && !_調和 && e.button === 1 && e.shiftKey && _範囲で選ぶか()) {
         e.preventDefault();
         setPanning({ startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current });
         return;
@@ -14105,23 +14123,26 @@ window.App = function App() {
         if (drawMode && drawState) {
           drawClickRef.current = { x: e.clientX, y: e.clientY };
           e.preventDefault();
-          if (!_fusionNav) setPanning({ startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current });
+          if (_左で動かす) setPanning({ startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current });
           return;
         }
         if (drawMode) {
           e.preventDefault();
-          if (!_fusionNav) setPanning({ startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current });
+          if (_左で動かす) setPanning({ startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current });
           return;
         }
         // 【ソリッドの左ドラッグは範囲で選ぶ・2026-12-13 差13】押しただけでは何もしない（5px より動いたら四角を出す）。動かさずに離せばクリック
-        if (!e.shiftKey && _範囲選択できるRef.current && _範囲選択できるRef.current()) {
+        //   調和の決まり（既定・2026-12-13 裁定）では入口は Shift＋左ドラッグ（左ドラッグは図を動かす）。Fusion の決まりでは Shift なしの左ドラッグ
+        if ((_調和 ? e.shiftKey : !e.shiftKey) && _範囲選択できるRef.current && _範囲選択できるRef.current()) {
           e.preventDefault();
           _範囲選択Ref.current = { x1: e.clientX, y1: e.clientY, 始めた: false };
           if (typeof window !== 'undefined' && window.__CAB_DOWN_TRACE) (window.__cabDownLog = window.__cabDownLog || []).push({ 範囲を始めた: String(_状態名Ref.current), 的: e.target && e.target.tagName });
           return;
         }
         e.preventDefault();
-        if (!_fusionNav) setPanning({ startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current });
+        // 調和の決まり（既定）: 押しただけではパンにしない（5px 動いたら＝動かさずに離せばクリックで選べる・カーソルも矢印のまま）
+        if (_調和) _作図中のパン待ちRef.current = { startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current };
+        else if (_左で動かす) setPanning({ startX: e.clientX, startY: e.clientY, startPanX: camPanXRef.current, startPanY: camPanYRef.current });
       }
     };
     const onMove = (e) => {
@@ -14154,10 +14175,11 @@ window.App = function App() {
           if (な.始めた && _なぞってトリムRef.current) _なぞってトリムRef.current(な, e.clientX, e.clientY);
           return;
         } }
+      // 左ボタンのパン待ち（作図中・調和の決まりのソリッド）: 5px より動いたらパンを始める。この押下の後の click は選ばない・点を打たない
       const _待ち = _作図中のパン待ちRef.current;
-      if (_待ち && _3d作図中Ref.current && !cabDragStore.get().panning
+      if (_待ち && (_3d作図中Ref.current || _調和の動かし方か()) && !cabDragStore.get().panning
           && (Math.abs(e.clientX - _待ち.startX) > 5 || Math.abs(e.clientY - _待ち.startY) > 5)) {
-        _作図中のパン待ちRef.current = null; setPanning(_待ち);
+        _作図中のパン待ちRef.current = null; _左で動かした = true; setPanning(_待ち);
       }
       if (_3d作図中Ref.current && !cabDragStore.get().orbiting && !cabDragStore.get().panning) return;
       const _orb = cabDragStore.get().orbiting; // 入れ物から毎回読む（閉包に値を持たない）
@@ -25158,6 +25180,9 @@ window.App = function App() {
   // タイムラインの入力の止め方は設定窓・ブラウザと同じ1つ（src/fusionCommandDialog.jsx の use部品の止め方・2026-12-13）
   const _タイムラインRef = useRef(null);
   const _タイムラインの止め方 = use部品の止め方(_タイムラインRef);
+  // 3次元図の下の帯（ナビゲーションバー）も同じ止め方（図で始めたドラッグを帯の上で離しても終わる・2026-12-13）
+  const _帯Ref = useRef(null);
+  const _帯の止め方 = use部品の止め方(_帯Ref);
   const _今の選択 = { 面: 選んだ形の面, 建屋: selectedBld, 部品: selBldPart, 範囲: 範囲で選んだ };
   React.useLayoutEffect(() => {
     if (typeof window !== 'undefined' && window.__COMMAND_LIFECYCLE === false) return;
@@ -29330,8 +29355,8 @@ window.App = function App() {
               fit: <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 6V2h4M12 2h4v4M16 12v4h-4M6 16H2v-4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /><rect x="6" y="6" width="6" height="6" fill="none" stroke="currentColor" strokeWidth="1.2" /></svg>,
             };
             const 項 = [
-              { 鍵: 'orbit', 名: '回す', 説: '回す（オービット）：押している間は、左ドラッグで図を回します。Esc かもう一度押すと戻ります。Shift＋中ボタンでも回せます' },
-              { 鍵: 'pan', 名: '動かす', 説: '動かす（パン）：押している間は、左ドラッグで図を動かします。Esc かもう一度押すと戻ります。中ボタンでも動かせます' },
+              { 鍵: 'orbit', 名: '回す', 説: '回す（オービット）：押している間は、左ドラッグで図を回します。Esc かもう一度押すと戻ります。中ボタン・Ctrl＋左ドラッグでも回せます' },
+              { 鍵: 'pan', 名: '動かす', 説: '動かす（パン）：押している間は、左ドラッグで図を動かします。Esc かもう一度押すと戻ります。道具を持たなくても、左ドラッグで動かせます' },
               { 鍵: 'zoom', 名: '拡大縮小', 説: '拡大縮小（ズーム）：押している間は、左ドラッグで上へ引くと寄り、下へ引くと引きます。Esc かもう一度押すと戻ります。ホイールでもできます' },
               { 鍵: 'fit', 名: '全体を見る', 説: '全体を見る：今の向きのまま、全体が窓に入る大きさにします。ホイールのダブルクリックでも同じです' },
             ];
@@ -29343,8 +29368,9 @@ window.App = function App() {
               }
               視点の道具を選ぶ(視点の道具 === 鍵 ? null : 鍵);
             };
-            return (<div data-cab-navbar data-tool={視点の道具 || ''}
-              onMouseDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()} onWheel={(e) => e.stopPropagation()}
+            return (<div data-cab-navbar data-tool={視点の道具 || ''} ref={_帯Ref}
+              onMouseDown={_帯の止め方.onMouseDown} onMouseUp={_帯の止め方.onMouseUp} onClick={_帯の止め方.onClick} onDoubleClick={_帯の止め方.onDoubleClick}
+              onContextMenu={_帯の止め方.onContextMenu} onMouseMove={_帯の止め方.onMouseMove} onWheel={_帯の止め方.onWheel}
               style={{ position: 'absolute', left: '50%', bottom: 6, transform: 'translateX(-50%)', zIndex: 42, display: 'flex', alignItems: 'center', gap: 2,
                 padding: '2px 4px', background: 'rgba(255,255,255,0.94)', border: '1px solid #CBD5E1', borderRadius: 6,
                 boxShadow: '0 2px 6px rgba(15,23,42,0.12)', userSelect: 'none' }}>
