@@ -149,7 +149,87 @@ function ColorPickPop({ value, onChange, presets, defaultColor, anchor, onClose,
   return (typeof ReactDOM !== 'undefined' && ReactDOM.createPortal && typeof document !== 'undefined') ? ReactDOM.createPortal(中身, document.body) : 中身;
 }
 
-function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, baseMap, importMax, focusReq,
+// ══ 地理院の読み取り結果（緯度経度）を図の形にする・2026-12-13 切り出し（中身は 建物を取り込む の従来のまま）══
+//   広い範囲（docs/WIDE_RANGE_SPEC.md）で、見えている所のタイルだけを読んで図に入れるときも同じこれを使う（形の作り方を2つ持たない）。
+//   r … gsiLoadBuildings の戻り／譲る … gsiMakeYielder の戻り（無ければ譲らない）／onStep(i, n) … 進み具合
+//   返す: { items（図の座標）, 範囲の外, 切り取った, 芯ら }
+async function gsiResultToGrid(r, 譲る, onStep) {
+  if (typeof 譲る !== 'function') 譲る = async () => false;
+  const _範囲の形 = () => { const p = (typeof getSavedFieldPolygon === 'function') ? getSavedFieldPolygon() : null; return p && p.length >= 3 ? p : null; };
+  const _中 = (P, q) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j];
+    if ((a.lat > q.lat) !== (b.lat > q.lat) && q.lng < (b.lng - a.lng) * (q.lat - a.lat) / (b.lat - a.lat) + a.lng) c = !c; } return c; };
+  const _グ = (a) => a.map(q => { const g = geoToGrid(q.lat, q.lng); return { x: g.x, y: g.y }; });
+  // 【範囲の中だけ取り込む・2026-11-28】範囲（フィールドの形）が四角でなくても、その中だけにする。
+  //   建物＝重心が形の中／地面に塗る面（道路・水面）＝少しでも形にかかるもの（はみ出した分は描くときに形で切る）。
+  //   旗 window.__GSI_IMPORT_IN_FIELD = false で従来（図面の四角の中を全部）
+  let 範囲の外 = 0;
+  const _形 = !(typeof window !== 'undefined' && window.__GSI_IMPORT_IN_FIELD === false) ? _範囲の形() : null;
+  const _採る = (it) => {
+    if (!_形) return true;
+    const 点 = it.ring || it.輪 || it.中心線 || [];
+    if (!点.length) return true;
+    if (it.塗る) return 点.some(q => _中(_形, q));
+    let la = 0, lo = 0; for (const q of 点) { la += q.lat; lo += q.lng; }
+    return _中(_形, { lat: la / 点.length, lng: lo / 点.length });
+  };
+  // 【範囲の線をまたぐ建物は描写範囲で切り取る・2026-11-28 ユーザー裁定「描写範囲に従い建物を切り取って表現してくれ」】
+  //   従来は「重心が範囲の中なら形のまま取り込む」ので、範囲の外へはみ出して描かれていた。
+  //   建物の足元の形を描写範囲（範囲の形／四角なら図面の四角＝ cesiumUtils.js の drawAreaPolygonGrid）と重なる部分だけにする。
+  //   重なりが2つに分かれたら2つの建物にする。重なりが無ければ取り込まない。
+  //   旗 window.__GSI_CLIP_BUILDINGS_TO_AREA = false で従来（重心で決めて形は切らない）
+  const _切る = !(typeof window !== 'undefined' && window.__GSI_CLIP_BUILDINGS_TO_AREA === false)
+    && typeof drawAreaPolygonGrid === 'function' && typeof clipPolygonByPolygon === 'function';
+  const _描写範囲 = _切る ? drawAreaPolygonGrid() : null;
+  let 切り取った = 0;
+  const _建物か = (it) => !it.塗る && Array.isArray(it.ring) && it.ring.length >= 3;
+  const _中の = [];
+  if (onStep) onStep(0, r.items.length);
+  let _何件目 = 0;
+  for (const it of r.items) {
+    if (await 譲る() && onStep) onStep(_何件目, r.items.length);
+    _何件目++;
+    if (_切る && _建物か(it)) {
+      const G = _グ(it.ring);
+      // 建物の中庭（穴）も図の座標へ（2026-12-08）。切り取った片には、その片の中に丸ごと入る穴だけ付ける
+      //   （範囲の線をまたぐ穴は扱えないので付けない＝その部分は埋める）
+      const _穴G = Array.isArray(it.穴) ? it.穴.map(_グ).filter(H => H.length >= 3) : [];
+      const _中か = (P, q) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j];
+        if ((a.y > q.y) !== (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
+      const _穴の内 = (片) => _穴G.filter(H => H.every(q => _中か(片, q)));
+      // ★頂点が全部中でも、凹んだ範囲（L字など）では辺がくぼみを横切ることがあるので、必ず重なりを計算する
+      const 片ら = clipPolygonByPolygon(G, _描写範囲);
+      if (!片ら.length) { 範囲の外++; continue; }
+      const _面積 = (P) => { let a = 0; for (let k = 0; k < P.length; k++) { const p = P[k], q = P[(k + 1) % P.length]; a += p.x * q.y - q.x * p.y; } return Math.abs(a / 2); };
+      if (片ら.length === 1 && Math.abs(_面積(片ら[0]) - _面積(G)) <= 1e-6 * Math.max(1, _面積(G))) { _中の.push(Object.assign({}, it, { _G: G, _穴: _穴G })); continue; }
+      切り取った++;
+      片ら.forEach((片, k) => _中の.push(Object.assign({}, it, { _G: 片, _穴: _穴の内(片), key: it.key + (片ら.length > 1 ? '#' + (k + 1) : '#切'),
+        srcAdd: Object.assign({}, it.srcAdd || {}, { 範囲で切った: true }) })));
+      continue;
+    }
+    if (_採る(it)) _中の.push(it); else 範囲の外++;
+  }
+  const items = _中の.map(it => {
+    const 他 = Object.assign({}, it); delete 他.ring; delete 他.中心線;
+    // 【塗る面は中心線＋幅で運ぶ・2026-11-24】輪（ring）を持たないので points も作らない。
+    //   帯は描く側（地面の canvas・平面図）が地面の起伏に乗せて作る。
+    if (it.塗る && Array.isArray(it.中心線)) return Object.assign(他, { 中心線: _グ(it.中心線) });
+    // 【交差点の角は形（輪）で運ぶ・2026-11-27】道路縁の線から取った隅切りの面
+    // 島（穴）も同じ変換でグリッドへ（2026-11-28）
+    if (it.塗る && Array.isArray(it.輪)) return Object.assign(他, { 輪: _グ(it.輪) },
+      Array.isArray(it.穴) && it.穴.length ? { 穴: it.穴.map(_グ) } : {});
+    delete 他._G; delete 他._穴; delete 他.穴;
+    // 建物の中庭（穴）: 範囲で切ったときは切った片の中の穴（_穴）。切らない経路では緯度経度の穴をそのまま図の座標へ
+    const _穴ら = Array.isArray(it._穴) ? it._穴 : (Array.isArray(it.穴) ? it.穴.map(_グ).filter(H => H.length >= 3) : []);
+    return Object.assign(他, { points: it._G || _グ(it.ring || []) }, _穴ら.length ? { 穴: _穴ら } : {});
+  });
+  // 【道路の芯（高さの計算用）・2026-12-04】塗る物ではないので件数・上限には数えず、取り込みの最後に一緒に渡す。
+  //   範囲の外の線も落とさない（範囲にかかる縁の線の面が、範囲の外の中心線の高さを使う）。範囲の外の地面は描く側がデータ無しとして扱う
+  const 芯ら = (Array.isArray(r.道路の芯線) ? r.道路の芯線 : [])
+    .map(it => Object.assign({}, it, { 芯線: _グ(it.芯線) }));
+  return { items, 範囲の外, 切り取った, 芯ら };
+}
+
+function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, demSource, onClose, onBuildings, onRemoveBuildings, onWideRangeStart, baseMap, importMax, focusReq,
                        impColorKinds, impColors, impColorDefaults, onImpColors, onRecolorImported, mapBuildings,
                        focusMarkClear, selectedBldId, showBldBadges, onSelectBld, onHoverBld, onFocusBld, onDeleteBld, impColorPresets }) {
   const boxRef = React.useRef(null);
@@ -634,6 +714,16 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
     if (!b) { setMsg('図面の範囲が決まっていません（先に「3次元範囲を設定」）'); return; }
     if (typeof gsiLoadBuildings !== 'function') { setMsg('ベクトルタイルの読み取りが読み込まれていません'); return; }
     if (typeof geoToGrid !== 'function') { setMsg('座標の変換が読み込まれていません'); return; }
+    // 【範囲が広いとき・2026-12-13】範囲の中を全部は取り込まず、3次元図で見ている所のタイルの建物から順に出す（docs/WIDE_RANGE_SPEC.md）。
+    //   狭い範囲は今まで通り（下へ進む）。旗 window.__WIDE_RANGE = false で使わない
+    if (typeof onWideRangeStart === 'function' && typeof wideRangeIsWide === 'function' && wideRangeIsWide(_範囲の形() || [])) {
+      const w = onWideRangeStart();
+      if (w) {
+        setMsg('範囲が広い（約 ' + Math.round(w.面積km2).toLocaleString() + ' km²・タイル ' + w.タイル.toLocaleString() + ' 枚）ので、全部は取り込まず、'
+          + '3次元図で見ている所の建物から順に出します（寄ると出て、離れると外れます。手で変えた建物は残ります）');
+        return;
+      }
+    }
     // 【進み具合を見せる・2026-11-30】busy に true を入れると表示欄が空になり、タイルの進み具合（onProgress）が
     //   一度も見えていなかった（表示欄は busy があれば busy を出す）。busy に文字を入れる。
     setBusy('建物を取り寄せています…'); setMsg(''); set取り込み確認(null);
@@ -651,74 +741,8 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
       //   以前は { key, ftCode, 種別, points } と**書き写していた**ので、gsiTiles.js が
       //   高さ・色・意図（中心線・幅員区分）を渡すようにしても**ここで落ちていた**。
       //   足したものを書き忘れない形にする（solidModel の _作図の入力 と同じ作法）。
-      const _グ = (a) => a.map(q => { const g = geoToGrid(q.lat, q.lng); return { x: g.x, y: g.y }; });
-      // 【範囲の中だけ取り込む・2026-11-28】範囲（フィールドの形）が四角でなくても、その中だけにする。
-      //   建物＝重心が形の中／地面に塗る面（道路・水面）＝少しでも形にかかるもの（はみ出した分は描くときに形で切る）。
-      //   旗 window.__GSI_IMPORT_IN_FIELD = false で従来（図面の四角の中を全部）
-      let 範囲の外 = 0;
-      const _形 = !(typeof window !== 'undefined' && window.__GSI_IMPORT_IN_FIELD === false) ? _範囲の形() : null;
-      const _採る = (it) => {
-        if (!_形) return true;
-        const 点 = it.ring || it.輪 || it.中心線 || [];
-        if (!点.length) return true;
-        if (it.塗る) return 点.some(q => _中(_形, q));
-        let la = 0, lo = 0; for (const q of 点) { la += q.lat; lo += q.lng; }
-        return _中(_形, { lat: la / 点.length, lng: lo / 点.length });
-      };
-      // 【範囲の線をまたぐ建物は描写範囲で切り取る・2026-11-28 ユーザー裁定「描写範囲に従い建物を切り取って表現してくれ」】
-      //   従来は「重心が範囲の中なら形のまま取り込む」ので、範囲の外へはみ出して描かれていた。
-      //   建物の足元の形を描写範囲（範囲の形／四角なら図面の四角＝ cesiumUtils.js の drawAreaPolygonGrid）と重なる部分だけにする。
-      //   重なりが2つに分かれたら2つの建物にする。重なりが無ければ取り込まない。
-      //   旗 window.__GSI_CLIP_BUILDINGS_TO_AREA = false で従来（重心で決めて形は切らない）
-      const _切る = !(typeof window !== 'undefined' && window.__GSI_CLIP_BUILDINGS_TO_AREA === false)
-        && typeof drawAreaPolygonGrid === 'function' && typeof clipPolygonByPolygon === 'function';
-      const _描写範囲 = _切る ? drawAreaPolygonGrid() : null;
-      let 切り取った = 0;
-      const _建物か = (it) => !it.塗る && Array.isArray(it.ring) && it.ring.length >= 3;
-      const _中の = [];
-      setBusy('形を図面に合わせています… 0/' + r.items.length);
-      let _何件目 = 0;
-      for (const it of r.items) {
-        if (await 譲る()) setBusy('形を図面に合わせています… ' + _何件目 + '/' + r.items.length);
-        _何件目++;
-        if (_切る && _建物か(it)) {
-          const G = _グ(it.ring);
-          // 建物の中庭（穴）も図の座標へ（2026-12-08）。切り取った片には、その片の中に丸ごと入る穴だけ付ける
-          //   （範囲の線をまたぐ穴は扱えないので付けない＝その部分は埋める）
-          const _穴G = Array.isArray(it.穴) ? it.穴.map(_グ).filter(H => H.length >= 3) : [];
-          const _中か = (P, q) => { let c = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const a = P[i], b = P[j];
-            if ((a.y > q.y) !== (b.y > q.y) && q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x) c = !c; } return c; };
-          const _穴の内 = (片) => _穴G.filter(H => H.every(q => _中か(片, q)));
-          // ★頂点が全部中でも、凹んだ範囲（L字など）では辺がくぼみを横切ることがあるので、必ず重なりを計算する
-          const 片ら = clipPolygonByPolygon(G, _描写範囲);
-          if (!片ら.length) { 範囲の外++; continue; }
-          const _面積 = (P) => { let a = 0; for (let k = 0; k < P.length; k++) { const p = P[k], q = P[(k + 1) % P.length]; a += p.x * q.y - q.x * p.y; } return Math.abs(a / 2); };
-          if (片ら.length === 1 && Math.abs(_面積(片ら[0]) - _面積(G)) <= 1e-6 * Math.max(1, _面積(G))) { _中の.push(Object.assign({}, it, { _G: G, _穴: _穴G })); continue; }
-          切り取った++;
-          片ら.forEach((片, k) => _中の.push(Object.assign({}, it, { _G: 片, _穴: _穴の内(片), key: it.key + (片ら.length > 1 ? '#' + (k + 1) : '#切'),
-            srcAdd: Object.assign({}, it.srcAdd || {}, { 範囲で切った: true }) })));
-          continue;
-        }
-        if (_採る(it)) _中の.push(it); else 範囲の外++;
-      }
-      const items = _中の.map(it => {
-        const 他 = Object.assign({}, it); delete 他.ring; delete 他.中心線;
-        // 【塗る面は中心線＋幅で運ぶ・2026-11-24】輪（ring）を持たないので points も作らない。
-        //   帯は描く側（地面の canvas・平面図）が地面の起伏に乗せて作る。
-        if (it.塗る && Array.isArray(it.中心線)) return Object.assign(他, { 中心線: _グ(it.中心線) });
-        // 【交差点の角は形（輪）で運ぶ・2026-11-27】道路縁の線から取った隅切りの面
-        // 島（穴）も同じ変換でグリッドへ（2026-11-28）
-        if (it.塗る && Array.isArray(it.輪)) return Object.assign(他, { 輪: _グ(it.輪) },
-          Array.isArray(it.穴) && it.穴.length ? { 穴: it.穴.map(_グ) } : {});
-        delete 他._G; delete 他._穴; delete 他.穴;
-        // 建物の中庭（穴）: 範囲で切ったときは切った片の中の穴（_穴）。切らない経路では緯度経度の穴をそのまま図の座標へ
-        const _穴ら = Array.isArray(it._穴) ? it._穴 : (Array.isArray(it.穴) ? it.穴.map(_グ).filter(H => H.length >= 3) : []);
-        return Object.assign(他, { points: it._G || _グ(it.ring || []) }, _穴ら.length ? { 穴: _穴ら } : {});
-      });
-      // 【道路の芯（高さの計算用）・2026-12-04】塗る物ではないので件数・上限には数えず、取り込みの最後に一緒に渡す。
-      //   範囲の外の線も落とさない（範囲にかかる縁の線の面が、範囲の外の中心線の高さを使う）。範囲の外の地面は描く側がデータ無しとして扱う
-      const 芯ら = (Array.isArray(r.道路の芯線) ? r.道路の芯線 : [])
-        .map(it => Object.assign({}, it, { 芯線: _グ(it.芯線) }));
+      const _形結果 = await gsiResultToGrid(r, 譲る, (i, n) => setBusy('形を図面に合わせています… ' + i + '/' + n));
+      const { items, 範囲の外, 切り取った, 芯ら } = _形結果;
       const 情報 = { r, 範囲の外, 切り取った, 芯ら };
       // 上限と比べる（1つの種類＝レイヤごと）
       // 検査用の口（製品は使わない）: window.__GSI_IMPORT_MAX_OVERRIDE に数を入れると上限をそれにする

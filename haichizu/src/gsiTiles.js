@@ -2627,12 +2627,19 @@ async function gsiLoadBuildings(bounds, opts) {
     return !!(t.ft && t.ft[c]); });
   const _ズーム列 = [...new Set(Object.values(GSI_IMPORT_LAYERS).map(v => v.ズーム || _既定z))];
   for (const z of _ズーム列) {
+  // 【広い範囲・2026-12-13】opts.層（レイヤ名の列）で読むレイヤを絞る・opts.タイル（{ z: [[x,y],...] }）で読むタイルを決める
+  //   （docs/WIDE_RANGE_SPEC.md。見えている所のタイルの建物だけを読む）。渡さなければ従来（表の全部・範囲の四角の全部）
   const _対象 = new Set(Object.keys(GSI_IMPORT_LAYERS)
-    .filter(k => (GSI_IMPORT_LAYERS[k].ズーム || _既定z) === z));
-  const x0 = Math.floor(gsiLngToTileX(bounds.west, z)), x1 = Math.floor(gsiLngToTileX(bounds.east, z));
-  const y0 = Math.floor(gsiLatToTileY(bounds.north, z)), y1 = Math.floor(gsiLatToTileY(bounds.south, z));
+    .filter(k => (GSI_IMPORT_LAYERS[k].ズーム || _既定z) === z)
+    .filter(k => !Array.isArray(o.層) || o.層.includes(k)));
+  if (!_対象.size) continue;
   const タイル = [];
-  for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) タイル.push([tx, ty]);
+  if (o.タイル && typeof o.タイル === 'object') { for (const t of (o.タイル[z] || [])) タイル.push([t[0], t[1]]); }
+  else {
+    const x0 = Math.floor(gsiLngToTileX(bounds.west, z)), x1 = Math.floor(gsiLngToTileX(bounds.east, z));
+    const y0 = Math.floor(gsiLatToTileY(bounds.north, z)), y1 = Math.floor(gsiLatToTileY(bounds.south, z));
+    for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) タイル.push([tx, ty]);
+  }
   タイル総数 += タイル.length;
   // 【処理している間に次の6枚を取り寄せる・2026-11-30 ユーザー報告「建物を作るのも…時間がかかってしまう」】
   //   従来は「6枚取り寄せる → 6枚処理する」を交互にしていて、処理している間は通信が止まっていた。

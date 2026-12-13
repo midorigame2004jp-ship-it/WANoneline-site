@@ -497,7 +497,7 @@ function bcFloorsOutOfRange(building) {
 //   建屋に属さない独立した立体（タンク・サイロ）も置けるため（Codex監査）。
 //   v1 のデータを読むと bodies は空になる（後方互換）。
 const BC_SCHEMA_VERSION = 2;
-function bcExportBuildings(buildings, bodies, planes, hidden) {
+function bcExportBuildings(buildings, bodies, planes, hidden, extra) {
   const out = {
     version: BC_SCHEMA_VERSION,
     kind: 'wanol_buildings',
@@ -512,6 +512,8 @@ function bcExportBuildings(buildings, bodies, planes, hidden) {
   //   3次元図に出す／出さない（Fusion 360 も図と一緒に保存する）。鍵 → true の表（'bld:<id>' 等）。空なら項目を書かない
   const 表示 = bcNormalizeHidden(hidden);
   if (Object.keys(表示).length) out.hidden = 表示;
+  // 【広い範囲・2026-12-13】見ている所から読み直す図の印と、手で消した取り込み建物の元の印（docs/WIDE_RANGE_SPEC.md 2-4）。無ければ書かない
+  if (extra && extra.wideRange) out.wideRange = extra.wideRange;
   return JSON.stringify(out, null, 2);
 }
 // 目の状態を安全な形に整える（鍵は文字列・値は true だけ。知らない形は落とす）
@@ -2983,7 +2985,8 @@ function bcImportBuildings(jsonText) {
     // 【段U-4】作業平面。無いデータなら空
     const planes = bcNormalizePlanes(data.planes);
     const hidden = bcNormalizeHidden(data.hidden);   // ブラウザの目の状態（無い古いデータは空＝全部出す）
-    return { ok: true, buildings, bodies, planes, hidden };
+    const wideRange = (data.wideRange && typeof data.wideRange === 'object') ? { on: !!data.wideRange.on, 消した: Array.isArray(data.wideRange.消した) ? data.wideRange.消した.map(String) : [] } : null;
+    return { ok: true, buildings, bodies, planes, hidden, wideRange };
   } catch (e) {
     return { ok: false, error: 'jsonの読み込みに失敗: ' + e.message };
   }
