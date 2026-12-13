@@ -1846,7 +1846,8 @@ window.App = function App() {
     if (!terrainDraw || !_terrainFineOn() || typeof terrainFineMesh !== 'function' || typeof terrainStep !== 'function') return null;
     const cols = terrainDraw.cols, rows = terrainDraw.rows;
     let st = terrainStep(terrainDraw, _terrainDiv(true));
-    while (Math.ceil(cols / st) * Math.ceil(rows / st) > 4000000) st++;
+    const _上 = (typeof GSI_FINE_VERTEX_MAX === 'number') ? GSI_FINE_VERTEX_MAX : 4000000;
+    while (Math.ceil(cols / st) * Math.ceil(rows / st) > _上) st++;
     const 粗 = terrainStep(terrainDraw, _terrainDiv());
     return st < 粗 ? st : null;
   };
@@ -2374,7 +2375,9 @@ window.App = function App() {
   const _広い取り消しRef = useRef(false);
   //   on … 見ている所の建物を出し入れしている／消した … 手で消した取り込み建物の元の印（読み直しても出さない）／指紋 … 入れたときの形の指紋（手で変えたかを見る）
   //   入れた … 図に入れたタイル／控え … 読み取ったタイルの建物（図の座標・新しい順に 64 枚まで）／前の鍵 … 前に図にあった取り込み建物の印
-  const 広Ref = useRef({ on: false, 消した: new Set(), 指紋: new Map(), 入れた: new Set(), 控え: new Map(), 棟のタイル: new Map(), 前の鍵: new Set(), 仕事: false, 次: false, 流入中: false, 情報: null });
+  const 広Ref = useRef({ on: false, 消した: new Set(), 指紋: new Map(), 入れた: new Set(), 控え: new Map(), 棟のタイル: new Map(), 前の鍵: new Set(), 仕事: false, 次: false, 流入中: false, 情報: null,
+    棟数: new Map(),   // タイル → 建物（立体にする物）の数（予算は建物で数える・道路や水面は数えない）
+    面: new Map() });  // 段3b: 流し込んだ道路・水面・鉄道の面（鍵 → 入れた物。同じ物のままなら外してよい）
   const bldMouseUpRef = useRef(null);   // mouseupリスナー解除用
   // 【コマンド（設定窓）の1段・段U-3・2026-12-02】{ 前: 開いた時点の控え, 変わった }。
   //   開いている間の変化は積まず、閉じたときに「開いた時点と違えば」1段だけ積む。
@@ -3311,8 +3314,8 @@ window.App = function App() {
       if (未解決.length) _回す(未解決.map(m => m.it), true);
     }
     if (!新.length && !新面.length && !_既存へ.size) {
-      if (新芯.length) { bldCounter.current = c; setGroundAreas(prev => [...prev, ...新芯]); }
-      return { 足した: 0, 重複, 重なり, 交差, 塗り: 0 };
+      if (新芯.length) { bldCounter.current = c; if (静か) { _流入の書き換えRef.current = true; 広Ref.current.流入中 = true; } setGroundAreas(prev => [...prev, ...新芯]); }
+      return { 足した: 0, 重複, 重なり, 交差, 塗り: 0, _新面: 静か ? 新芯 : undefined };
     }
     // 【地面があれば、乗せるか聞く・2026-11-27 ユーザー報告
     //   「地面を作った後、建物を作るにしたときに地面の上に置くか確認がなく地面を無視して配置される」】
@@ -3343,7 +3346,7 @@ window.App = function App() {
     if (新面.length || 新芯.length) setGroundAreas(prev => [...prev, ...新面, ...新芯]);
     if (補正で重なった) console.log('[取り込み] 形が崩れたタンクを円に戻したら同じ円になった ' + 補正で重なった + ' 件は足していません（タイルの境目で2つに切れた同じタンク）');
     if (まとめた) console.log('[取り込み] 同じタンクの切れ端 ' + まとめた + ' 件を、そのタンクの円柱にまとめた（タイルの境目で切れた同じタンク・何も捨てていない）');
-    return { _新: 静か ? 新 : undefined, 足した: 新.length, まとめた, 重複, 重なり, 交差, 塗り: 新面.length, 円に戻した: 新.filter(b => b.blocks[0] && b.blocks[0]._src && b.blocks[0]._src.円に補正).length,
+    return { _新: 静か ? 新 : undefined, _新面: 静か ? 新面.concat(新芯) : undefined, 足した: 新.length, まとめた, 重複, 重なり, 交差, 塗り: 新面.length, 円に戻した: 新.filter(b => b.blocks[0] && b.blocks[0]._src && b.blocks[0]._src.円に補正).length,
       地面に乗せた: 乗せた数, 地面に乗せなかった: 乗せた棟.length - 乗せた数 };
   };
   // 観測（製品は読まない）: 取り込みの入口を検査から呼ぶ（実データの建物〔種類を持たない〕と同じ形の物を入れて色を確かめる）
@@ -3447,6 +3450,13 @@ window.App = function App() {
       return h + '#' + p + '#' + (bl.shape ? JSON.stringify(bl.shape) : '') + '#' + (bl.wallThicknessM != null ? bl.wallThicknessM : '') + '#' + (Array.isArray(bl.穴) ? bl.穴.length : 0);
     }).join('/') + '|' + ((b.floors && b.floors.length) || 0);
   };
+  // 段3b: 道路・水面・鉄道も流し込むか（旗 window.__WIDE_GROUND_LAYERS = false で従来＝建物だけ）
+  const _広の面を流す = () => !(typeof window !== 'undefined' && window.__WIDE_GROUND_LAYERS === false);
+  // 塗る面のレイヤを読むズームの一覧（表の「ズーム」。レイヤが増えても書き足さない）
+  const _広の面のズーム = () => { const z0 = (typeof gsiVectorZoom === 'function') ? gsiVectorZoom() : 15;
+    return [...new Set(Object.values(GSI_IMPORT_LAYERS).filter(v => v && v.塗る).map(v => v.ズーム || z0))]; };
+  // タイルの建物（立体にする物）の数。予算はこれで数える（道路や水面の数で建物が減らないように）。古い控え（数を持たない）は全部の数
+  const _控えの棟数 = (t) => { const W = 広Ref.current; return W.棟数.has(t) ? W.棟数.get(t) : (W.控え.get(t) || []).length; };
   const _広の最小画素 = () => { const v = (typeof window !== 'undefined') ? Number(window.__WIDE_TILE_MIN_PX) : NaN; return Number.isFinite(v) && v > 0 ? v : 200; };
   const _広の上限 = () => { const v = (typeof window !== 'undefined') ? Number(window.__WIDE_TILE_MAX) : NaN; return Number.isFinite(v) && v > 0 ? v : 20; };
   // 図に入れる建物の数の目安（近いタイルから足し、超えたらそれより遠いタイルは入れない）。都心の密な所は1タイルで 2〜3千件ある
@@ -3467,16 +3477,26 @@ window.App = function App() {
       for (const t of 列) for (const n of _隣のタイル(t)) if (!列S.has(n) && !済.has(n)) { 済.add(n); 縁.push(n); }
     }
     const _xy = (t) => t.split('/').slice(1).map(Number);
-    const r = await gsiLoadBuildings(四角, { 層: ['building', 'structurea'], タイル: { [_広z]: [...列, ...縁].map(_xy) }, 縁だけ: { [_広z]: 縁.map(_xy) }, 上限: Infinity });
+    // 【段3b・2026-12-13（docs/WIDE_RANGE_SPEC.md 2-6）】道路・水面・鉄道も同じタイルで取り寄せる（今までは建物だけで、広い範囲では1つも入らなかった）。
+    //   道路などは表のズーム（z16）で読むので、図に入れるタイル（z15）の子のタイルを渡す。周りのタイル（縁だけ）からは読まない
+    //   （塗る面はタイルごとに分かれても塗りがつながるので、つなぐ必要が無い）。旗 window.__WIDE_GROUND_LAYERS = false で従来（建物だけ）
+    const _面も = _広の面を流す();
+    const タイル = { [_広z]: [...列, ...縁].map(_xy) };
+    if (_面も) for (const z of _広の面のズーム()) if (z > _広z) {
+      const k = Math.pow(2, z - _広z), 子 = [];
+      for (const t of 列) { const [x, y] = _xy(t); for (let dy = 0; dy < k; dy++) for (let dx = 0; dx < k; dx++) 子.push([x * k + dx, y * k + dy]); }
+      タイル[z] = 子;
+    }
+    const r = await gsiLoadBuildings(四角, { ...(_面も ? {} : { 層: ['building', 'structurea'] }), タイル, 縁だけ: { [_広z]: 縁.map(_xy) }, 上限: Infinity });
     const g = await gsiResultToGrid(r, (typeof gsiMakeYielder === 'function') ? gsiMakeYielder() : null);
-    for (const t of 列) { W.控え.delete(t); W.控え.set(t, []); }
-    for (const it of g.items) {
+    for (const t of 列) { W.控え.delete(t); W.控え.set(t, []); W.棟数.set(t, 0); }
+    for (const it of (_面も ? g.items.concat(g.芯ら || []) : g.items)) {
       _広の印と番号(it);
       const ts = _棟のタイル(it);
       W.棟のタイル.set(it.key, ts);
-      for (const t of ts) if (列S.has(t) && W.控え.has(t)) W.控え.get(t).push(it);
+      for (const t of ts) if (列S.has(t) && W.控え.has(t)) { W.控え.get(t).push(it); if (!it.塗る) W.棟数.set(t, (W.棟数.get(t) || 0) + 1); }
     }
-    while (W.控え.size > 64) W.控え.delete(W.控え.keys().next().value);
+    while (W.控え.size > 64) { const t = W.控え.keys().next().value; W.控え.delete(t); W.棟数.delete(t); }
     return 列.length;
   };
   // 1回の出し入れ（カメラが止まった後に呼ぶ）。重ねて呼ばれたら、いまの仕事の後にもう1回
@@ -3505,7 +3525,7 @@ window.App = function App() {
       for (let i = 0; i < 候.順.length; i++) {
         const t = 候.順[i];
         if (!W.控え.has(t)) { const 未 = []; for (let j = i; j < 候.順.length && 未.length < 4; j++) if (!W.控え.has(候.順[j])) 未.push(候.順[j]); await 取り寄せる(未); }
-        const n = (W.控え.get(t) || []).length;
+        const n = _控えの棟数(t);
         if (選.鍵.size && 合計 + n > 予算) { 予算で外した = 候.順.length - i; break; }
         選.鍵.add(t); 合計 += n;
       }
@@ -3513,7 +3533,7 @@ window.App = function App() {
       const 残す = new Set(選.鍵); let 残す数 = 合計;
       for (const t of wideRangePickTiles(タイル, 地, 尺, { 最小画素: 最小 / 2, 上限: Math.ceil(上限 * 1.5) }).順) {
         if (残す.has(t) || !W.入れた.has(t)) continue;
-        const n = (W.控え.get(t) || []).length;
+        const n = _控えの棟数(t);
         if (残す数 + n > 予算 * 1.5) break;
         残す.add(t); 残す数 += n;
       }
@@ -3527,11 +3547,23 @@ window.App = function App() {
         if (指 == null || 指 !== _流入の指紋(b)) continue;   // 手で変えた・保存から来た＝外さない
         外す.add(b.id);
       }
+      // 段3b: 道路・水面・鉄道の面も、残さないタイルの物を外す（流し込んだ物のままの面だけ。手で変えた・保存や取り消しから来た面は外さない）
+      const 外す面 = new Set();
+      if (W.面.size) for (const a of (groundAreasRef.current || [])) {
+        if (!a || !a.key || W.面.get(a.key) !== a) continue;
+        const ts = W.棟のタイル.get(a.key) || [_鍵のタイル(a.key)];
+        if (ts.some(t => !t || 残す.has(t))) continue;
+        外す面.add(a.id); W.面.delete(a.key);
+      }
       for (const t of [...W.入れた]) if (!残す.has(t)) W.入れた.delete(t);
       if (外す.size) {
         _流入の書き換えRef.current = true; W.流入中 = true;
         setBuildings(prev => prev.filter(b => !外す.has(b.id)));
         setSolids(prev => Array.isArray(prev) ? prev.filter(o => !o || !外す.has(o.buildingId)) : prev);
+      }
+      if (外す面.size) {
+        _流入の書き換えRef.current = true; W.流入中 = true;
+        setGroundAreas(prev => prev.filter(a => !a || !外す面.has(a.id)));
       }
       // ② 入れる: 選んだタイルでまだ入れていない物
       const 足す = [...選.鍵].filter(t => !W.入れた.has(t));
@@ -3542,12 +3574,13 @@ window.App = function App() {
         if (items.length) {
           const res = importMapBuildings(items, true);
           for (const b of (res && res._新) || []) { const k = _建物の鍵(b); if (k) W.指紋.set(k, _流入の指紋(b)); }
-          入れた数 = (res && res.足した) || 0;
+          for (const a of (res && res._新面) || []) if (a && a.key) W.面.set(a.key, a);
+          入れた数 = ((res && res.足した) || 0) + ((res && res._新面) || []).length;
         }
         for (const t of 足す) W.入れた.add(t);
       }
       W.情報 = { タイル: タイル.length, 見えている: 選.数.見えている, 小さい: 選.数.小さい, 上限で外した: 選.数.上限で外した, 予算で外した, 予算, 選んだ建物: 合計, 入れたタイル: W.入れた.size,
-        今回外した: 外す.size, 今回入れた: 入れた数, 取り寄せた, 控え: W.控え.size, 消した: W.消した.size, ms: Math.round(performance.now() - t0) };
+        今回外した: 外す.size + 外す面.size, 今回入れた: 入れた数, 取り寄せた, 控え: W.控え.size, 消した: W.消した.size, 面: W.面.size, ms: Math.round(performance.now() - t0) };
       if (typeof window !== 'undefined') window.__wideRangeInfo = Object.assign({ on: W.on, 面積km2: +wideRangeAreaKm2(getSavedFieldPolygon() || []).toFixed(1) }, W.情報);
       // 段2: 遠くの建物（図に入れていない所）。入れたタイルが変わったら描き直す（同じ所を2つの段で描かない）
       if (外す.size || 入れた数) { _遠Ref.current.版++; try { _drawSolidsGLRef.current && _drawSolidsGLRef.current(!!cabMovingNowRef.current); } catch (e) { /* 次で */ } }
@@ -3737,7 +3770,7 @@ window.App = function App() {
   useEffect(() => { if (typeof window !== 'undefined') window.__wideRangeForCheckApp = { 広い範囲か: _広い範囲か, 状態: () => { const W = 広Ref.current; return { on: W.on, 仕事: !!W.仕事, 入れた: [...W.入れた], 消した: [...W.消した], 指紋: W.指紋.size, 情報: W.情報 }; },
     一回: () => _広い範囲の一回Ref.current && _広い範囲の一回Ref.current(), 始める: wideRangeStart,
     // 読み取りだけ（図に入れない）。検査が「別々に読んでも一緒に読んでも同じ建物か」を比べる
-    読む: async (列) => { await _広の取り寄せる(列); const m = {}; for (const t of 列) m[t] = (広Ref.current.控え.get(t) || []).map(it => ({ key: it.key, 番: it.固定番 || null,
+    読む: async (列) => { await _広の取り寄せる(列); const m = {}; for (const t of 列) m[t] = (広Ref.current.控え.get(t) || []).map(it => ({ key: it.key, 番: it.固定番 || null, 塗る: !!it.塗る,
       点: (it.points || []).map(q => Math.round(q.x * 100) / 100 + ',' + Math.round(q.y * 100) / 100) })); return m; },
     タイル: () => _広タイル().map(t => t.鍵),
     遠にあるか: (keys) => { const F = _遠Ref.current; return keys.map(k => { const m = /:(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/.exec(String(k || '')); if (!m) return false;

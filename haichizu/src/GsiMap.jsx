@@ -1123,6 +1123,13 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
     //   gridN（歯車の値）はここでは使わない＝表示側（App の terrainToMesh）が使う。
     // 範囲の長い辺（メートル）。点の数は標高データの細かさで割って決める（gsiFetchGridFor）
     const _長m = Math.max((b.east - b.west) * 111320 * Math.cos(((b.north + b.south) / 2) * Math.PI / 180), (b.north - b.south) * 111320);
+    // 【範囲が広いときは、描けない細かさまで取らない・2026-12-13 段3a（docs/WIDE_RANGE_SPEC.md 2-6）】
+    //   範囲全体を 5mメッシュで取ると、12km 四方で 580万点（19秒・最長 1.1秒固まる）、30km 四方で 1,600万点（41秒・最長 2.3秒）だった。
+    //   ところが止まっているときの細かい地面で描けるのは 400万点まで（App の _terrainFineStep が間引く）＝それを超えた分は描かれていなかった。
+    //   広い範囲では、取る点の数を描ける数（GSI_FINE_VERTEX_MAX）までにする（見た目は変わらない）。標高タイルもその細かさで足りるズームで取る。
+    //   寄った所をもっと細かく（5m）するのは段3c。狭い範囲は今まで通り。旗 window.__WIDE_GROUND_COARSE = false で従来（範囲全体を細かく）
+    const _広く粗く = !(typeof window !== 'undefined' && window.__WIDE_GROUND_COARSE === false)
+      && typeof wideRangeIsWide === 'function' && wideRangeIsWide(_範囲の形() || []);
     const 格子 = gsiFetchGridFor(demSource, _長m);
     // 【点の数は縦横で別に・2026-11-30 ユーザー報告「地面を作るのも…時間がかかってしまう」】
     //   従来は長い辺の点の数で正方形に取っていた。横長・縦長の範囲では短い辺の方向に必要より細かく取り、
@@ -1139,7 +1146,15 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
     // 狭い範囲の決まり（最低の点の数＝gsiFetchGridFor の基）は縦横それぞれに当てる＝狭い範囲は従来どおり（正方形）。広い範囲だけ短い辺の点が減る
     const _基 = gsiFetchGridFor(demSource, 0);
     const _数 = (m) => Math.min(格子, Math.max(_基, Math.ceil(m / _間m - 1e-9) + 1));
-    const 格子横 = _縦横 ? _数(_横m) : 格子, 格子縦 = _縦横 ? _数(_縦m) : 格子;
+    let 格子横 = _縦横 ? _数(_横m) : 格子, 格子縦 = _縦横 ? _数(_縦m) : 格子;
+    let _間mの表示 = _間m;
+    // 描くときの間引き（App の _terrainFineStep: 点の数が GSI_FINE_VERTEX_MAX 以下になる一番小さい「何点おき」）と同じ点だけを取る
+    //   ＝取った点の並びが、以前に描いていた点の並びとそのまま同じ（見た目は1点も変わらない）
+    if (_広く粗く && typeof GSI_FINE_VERTEX_MAX === 'number' && 格子横 * 格子縦 > GSI_FINE_VERTEX_MAX) {
+      let st = 1; while (Math.ceil(格子横 / st) * Math.ceil(格子縦 / st) > GSI_FINE_VERTEX_MAX) st++;
+      格子横 = Math.floor((格子横 - 1) / st) + 1; 格子縦 = Math.floor((格子縦 - 1) / st) + 1;
+      _間mの表示 = _間m * st;
+    }
     // 精度の高い順に重ねて読む（dem5a が無い画素は dem から）。
     // 「1種類で1枚でも取れたら打ち切る」にすると、取れなかったタイルの範囲が
     // 丸ごと欠けて平らになる（2026-11-23 ユーザー実機報告）。
@@ -1147,7 +1162,7 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
     const 種類ら = gsiDemKindsFor(demSource);
     const reader = await gsiLoadElevationStack(b, 種類ら, (k, 済, 全, 取れた) => {
       setBusy(k.note + ' ' + 済 + '/' + 全 + ' 枚' + (取れた ? '（取れた ' + 取れた + '）' : ''));
-    });
+    }, _広く粗く ? { 上限画素: 2 * Math.max(格子横, 格子縦) } : undefined);
     if (!reader) {
       setBusy(null);
       setMsg('この範囲の標高データが取れませんでした（海の上か、通信が通っていない可能性）');
@@ -1172,6 +1187,7 @@ function GsiMapPanel({ bldNameMode, bldNameLevels, onTerrain, terrain, gridN, de
       + data.minElevation.toFixed(1) + '〜' + data.maxElevation.toFixed(1) + ' m（高低差 ' + 差.toFixed(1) + ' m）'
       + '／3次元図の 0m ＝ この範囲の陸地の最低標高 ' + data.minElevation.toFixed(1) + ' m（海抜。海は基準に含めない）'
       + '／取り込み ' + 格子横 + '×' + 格子縦 + ' 点（表示の細かさは設定で後から変えられます）'
+      + (_広く粗く && _間mの表示 > _間m + 1e-6 ? '／範囲が広いので、範囲全体は描ける細かさ（約 ' + Math.round(_間mの表示) + 'm 間隔）で取りました' : '')
       + '／タイル ' + 内訳
       + (data._gsi.missing ? '／取れなかった ' + data._gsi.missing + ' 点は 0m（海面）で埋めた' : ''));
     if (typeof onTerrain === 'function') onTerrain(data);

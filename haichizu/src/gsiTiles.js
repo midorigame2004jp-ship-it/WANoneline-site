@@ -39,6 +39,9 @@ const GSI_FETCH_GRID_MAX = 1201;
 const GSI_FETCH_GRID_MAX_FULL = 4001;
 function gsiDemFullRes() { return !(typeof globalThis !== 'undefined' && globalThis.__GSI_DEM_FULL_RES === false); }
 function gsiDemResolutionM(選) { const n = Number(選); return n === 1 ? 1 : (n === 3 ? 10 : 5); }
+// 止まっているときの細かい地面で描ける点の数の上限（App の _terrainFineStep が使う）。広い範囲の〔地面を作る〕はこれを超えて取らない
+//   （取っても描けない＝見た目は変わらない・2026-12-13 段3a）。値を変えるときはここ1か所
+const GSI_FINE_VERTEX_MAX = 4000000;
 function gsiFetchGridFor(選, 長m) {
   const 基 = (Number(選) === 1) ? GSI_FETCH_GRID : 201; // 1=1mメッシュのときだけ細かく
   if (!(長m > 0) || (typeof globalThis !== 'undefined' && globalThis.__GSI_FETCH_BY_METERS === false)) return 基;
@@ -314,11 +317,13 @@ function gsiDemStackHasGap(層, bounds, n) {
   }
   return false;
 }
-async function gsiLoadElevationStack(bounds, kinds, onProgress) {
+// opts.上限画素 … 標高タイルのズームを決める「範囲の長い辺を何画素で覆うか」の上限（広い範囲で粗く取るとき・既定は gsiPickDemZoom の決まり）
+async function gsiLoadElevationStack(bounds, kinds, onProgress, opts) {
   const 層 = [];
   const 全体 = [];
+  const _上限画素 = opts && Number.isFinite(opts.上限画素) && opts.上限画素 > 0 ? opts.上限画素 : undefined;
   for (const k of (kinds || GSI_DEM_KINDS)) {
-    const z = gsiPickDemZoom(bounds, k.maxZ);
+    const z = gsiPickDemZoom(bounds, k.maxZ, _上限画素);
     const r = await gsiLoadElevationReader(bounds, z, k.kind, (済, 全, 取れた) => {
       if (typeof onProgress === 'function') onProgress(k, 済, 全, 取れた);
     });
@@ -406,7 +411,7 @@ function gsiBuildElevationGrid(bounds, cols, rows, reader, opts) {
 }
 
 // 範囲の大きさから、標高タイルのズームを決める（細かすぎても取る枚数が増えるだけ）
-function gsiPickDemZoom(bounds, kindMaxZ) {
+function gsiPickDemZoom(bounds, kindMaxZ, 上限画素の指定) {
   const lat = (bounds.north + bounds.south) / 2;
   const 幅m = Math.abs(bounds.east - bounds.west) * 111320 * Math.cos(lat * Math.PI / 180);
   const 高m = Math.abs(bounds.north - bounds.south) * 111320;
@@ -415,7 +420,8 @@ function gsiPickDemZoom(bounds, kindMaxZ) {
   let z = kindMaxZ;
   // 【範囲によらずいちばん細かいズーム・2026-11-30】1,400画素までだと約5.6kmを超えると5mメッシュのズームから外れ、
   //   10mメッシュに落ちていた（広い範囲で地形が粗くなった）。6,000画素（5mメッシュで約24km）まではいちばん細かいズームで取る
-  const 上限画素 = gsiDemFullRes() ? 6000 : 1400;
+  // 上限画素の指定 … 広い範囲で地面を粗く取るとき（段3a・docs/WIDE_RANGE_SPEC.md 2-6）。取る点の間隔に見合うズームで足りる
+  const 上限画素 = Number.isFinite(上限画素の指定) && 上限画素の指定 > 0 ? 上限画素の指定 : (gsiDemFullRes() ? 6000 : 1400);
   while (z > 1) {
     const mpp = gsiMetersPerPixel(lat, z);
     if (長辺 / mpp <= 上限画素) break; // 取るタイルが増えすぎない所で止める
