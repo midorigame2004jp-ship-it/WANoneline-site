@@ -29387,7 +29387,7 @@ window.App = function App() {
               : 種 === 'plane'
               ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4.5h10l-2 7H2z" fill="rgba(245,158,11,0.2)" stroke="#D97706" strokeWidth="1.3" /></svg>
               : <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5-2.5 5 2.5v5.5l-5 2.5-5-2.5z" fill="rgba(234,88,12,0.18)" stroke="#EA580C" strokeWidth="1.3" /><path d="M8 3.5v6M3 6l5 3 5-3" stroke="#EA580C" strokeWidth="1" fill="none" /></svg>;
-            const 選 = (it) => it.種 === 'feature' ? selectedBld === it.id
+            const 選 = (it) => it.種 === 'feature' ? (_選び足しか() ? 選んでいるか('bld', it.id) : selectedBld === it.id)
               : it.種 === 'sketch' ? (bldEditMode && いまのスケッチId === it.id) : !!(構築面の作成 && 構築面の作成.編集 === it.id);
             return (<div data-fusion-timeline ref={_タイムラインRef} onMouseDown={_タイムラインの止め方.onMouseDown} onMouseUp={_タイムラインの止め方.onMouseUp} onClick={_タイムラインの止め方.onClick} onDoubleClick={_タイムラインの止め方.onDoubleClick} onContextMenu={_タイムラインの止め方.onContextMenu} onMouseMove={_タイムラインの止め方.onMouseMove} onWheel={_タイムラインの止め方.onWheel}
               style={{ position: 'absolute', left: 8, bottom: 30, zIndex: 41, display: 'flex', alignItems: 'center', gap: 2, padding: '2px 6px',
@@ -29396,7 +29396,7 @@ window.App = function App() {
               <span style={{ fontSize: 10, color: '#64748B', marginRight: 4, whiteSpace: 'nowrap' }}>タイムライン</span>
               {項.map(it => (<button key={it.鍵} data-timeline-item={it.鍵} data-timeline-kind={it.種} data-selected={選(it) ? '1' : '0'}
                 title={it.名 + '（ダブルクリックで直す・右クリックで編集／削除）'}
-                onClick={(e) => { e.stopPropagation(); if (it.種 === 'feature' && !bldEditMode) _selectBuilding(it.id, 'cab'); }}
+                onClick={(e) => { e.stopPropagation(); if (it.種 === 'feature' && !bldEditMode) 選びを変える({ kind: 'bld', id: it.id }, e, () => _selectBuilding(it.id, 'cab')); }}
                 onDoubleClick={(e) => { e.stopPropagation(); タイムラインの動き(it, 'edit'); }}
                 onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); if (!cabRef.current) return;
                   const r = cabRef.current.getBoundingClientRect();
