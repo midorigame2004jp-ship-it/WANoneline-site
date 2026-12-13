@@ -61,6 +61,13 @@
     if (r.k === '声' || r.k === 'メモ') 最後の声 = r;
   };
   const パネルの中 = (el) => !!(el && ((パネル && パネル.contains(el)) || (ボタン && ボタン.contains(el))));
+  // 【画面の状態を残す・2026-12-12 ユーザー指示「ある操作をした後ある操作をしたらうまくいかない…全体として整理できるようにしろ」】
+  //   3次元図が名乗る状態（docs/UI_OPERATION_TREE.md §1 の記号。App.jsx の 画面の状態）を、変わったときだけ1行（k:'状態'）書く。
+  //   操作の直後は画面の処理が済んでから見る（押す・離す・キーなどの受け手より先に聞いているため）。名乗る口が無ければ何もしない
+  let 最後の状態 = null, 状態の予約 = null;
+  const 状態の名 = () => { try { return typeof window.__uiStateName === 'function' ? String(window.__uiStateName()) : null; } catch (_) { return null; } };
+  const 状態を見る = () => { 状態の予約 = null; const s = 状態の名(); if (s && s !== 最後の状態) { 最後の状態 = s; 足す({ k: '状態', s }); } };
+  const 状態を後で見る = () => { if (状態の予約) clearTimeout(状態の予約); 状態の予約 = setTimeout(状態を見る, 60); };
 
   // ── 枠（iframe）の中の操作 ──
   // 枠の中の要素なら、その枠の要素（親の画面にある iframe）を返す
@@ -172,6 +179,7 @@
     const [ox, oy] = ずれ(e);
     足す({ k: '押す', x: 位置(e.clientX + ox), y: 位置(e.clientY + oy), b: e.button, m: 修飾(e), 種: e.pointerType,
       部品: 部品の説明(e.target), 窓: 窓の説明(e.target), cam: カメラ() });
+    状態を後で見る();
   }
   function 動いた(e) {
     const [ox, oy] = ずれ(e);
@@ -189,6 +197,7 @@
     const [ox, oy] = ずれ(e);
     足す({ k: '離す', x: 位置(e.clientX + ox), y: 位置(e.clientY + oy), b: e.button, m: 修飾(e),
       部品: 部品の説明(e.target), 窓: 窓の説明(e.target), cam: カメラ() });
+    状態を後で見る();
   }
   function 取り消された() { if (押している) { 押している = false; 足す({ k: '押下の取り消し' }); } }
   function ホイール(e) {
@@ -205,6 +214,7 @@
     if (e.repeat) return;
     const 欄 = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
     足す({ k: 'キー', key: e.key, code: e.code, m: 修飾(e), 部品: 欄 ? 部品の説明(e.target) : undefined, 窓: 欄 ? 窓の説明(e.target) : undefined });
+    状態を後で見る();
   }
   function 値が変わった(e) {
     if (パネルの中(e.target)) return;
@@ -220,11 +230,13 @@
     if (パネルの中(e.target)) return;
     const [ox, oy] = ずれ(e);
     足す({ k: '右メニュー', x: 位置(e.clientX + ox), y: 位置(e.clientY + oy), 窓: 窓の説明(e.target) });
+    状態を後で見る();
   }
   function 二度押し(e) {
     if (パネルの中(e.target)) return;
     const [ox, oy] = ずれ(e);
     足す({ k: 'ダブルクリック', x: 位置(e.clientX + ox), y: 位置(e.clientY + oy), 部品: 部品の説明(e.target), 窓: 窓の説明(e.target) });
+    状態を後で見る();
   }
   function 大きさ() { 足す({ k: '画面の大きさ', w: innerWidth, h: innerHeight }); }
   function エラー(e) { 足す({ k: 'エラー', 文: String((e && (e.message || (e.reason && (e.reason.message || e.reason)))) || e).slice(0, 500) }); }
@@ -358,6 +370,7 @@
       }
     }
     状態 = '記録中';
+    最後の状態 = null; 状態を見る();   // 始めたときの画面の状態を1行目に
     聞き始める();
     声を始める();
     時計 = setInterval(() => { 枠を探す(); 描く(); }, 500);   // 後から開いた枠（配電盤エディタなど）にも付ける

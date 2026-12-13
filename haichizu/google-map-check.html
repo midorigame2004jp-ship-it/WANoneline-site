@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Google 地図の確認（デモ）</title>
+<!--
+  Google 地図の確認（デモ）・2026-12-12
+  ユーザーの言葉:「配置図の中にウインドウを新たに作って表示できるか確かめられるデモ機を作ってくれよ。後日会社のパソコンで確認するから」
+  目的: 会社のパソコンで、Cesium の代わりに考えている Google の地図（仕様書 17.2「地図の行き先」ア・イ）が使えるかを確かめる。
+    1. 通信の確認   … Google ほかの通信先に届くか（鍵なしで押せる）
+    2. 鍵          … Google Maps Platform の鍵・Cesium ion の鍵を、この PC のこのブラウザだけに保存する（GitHub・公開物には入らない）
+    3. ア          … Google の 3D 地図の部品（Maps JavaScript API の Map3DElement）をそのまま置く
+    4. イ          … Google の 3D タイル（Map Tiles API）を three.js で自分で描く。地図を半透明にして、地下の箱が透けるかを見る
+  部品: vendor/google-3dtiles（three・3d-tiles-renderer ほか。MIT・Apache-2.0・BSD。LICENSES.txt）
+  これは確かめるためのデモで、図面の中身には触らない。半透明の表示が Google の規約で許されるかは別に確かめる（仕様書 17.2）。
+-->
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.5 "Segoe UI", "Yu Gothic UI", Meiryo, sans-serif; color: #0F172A; background: #F8FAFC; }
+  main { padding: 10px 12px 40px; max-width: 980px; }
+  h2 { font-size: 14px; margin: 16px 0 6px; padding-bottom: 3px; border-bottom: 1px solid #CBD5E1; }
+  p.note { margin: 4px 0; color: #475569; font-size: 12px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { border: 1px solid #CBD5E1; padding: 3px 6px; text-align: left; vertical-align: top; }
+  th { background: #E2E8F0; }
+  td.ok { color: #166534; font-weight: 600; }
+  td.ng { color: #B91C1C; font-weight: 600; }
+  td.maybe { color: #A16207; font-weight: 600; }
+  button { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 4px; border: 1px solid #2563EB; background: #2563EB; color: #FFF; cursor: pointer; }
+  button.sub { background: #FFF; color: #1E293B; border-color: #94A3B8; }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=password], input[type=text], input[type=number] { font: inherit; font-size: 12px; padding: 2px 6px; border: 1px solid #94A3B8; border-radius: 4px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+  .view { position: relative; width: 100%; height: 380px; background: #0F172A; border: 1px solid #334155; border-radius: 4px; overflow: hidden; }
+  .view > .msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #94A3B8; text-align: center; padding: 20px; white-space: pre-wrap; }
+  .attr { position: absolute; left: 0; right: 0; bottom: 0; padding: 2px 8px; font-size: 12px; color: #FFF; background: rgba(0,0,0,.55); pointer-events: none; }
+  #log { font: 11px/1.45 Consolas, monospace; background: #0F172A; color: #E2E8F0; padding: 6px 8px; border-radius: 4px; height: 160px; overflow: auto; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <p class="note">会社のパソコンで、Google の地図が使えるかを確かめる画面です。上から順に押してください。最後に「結果をコピー」で全部の結果を写せます。</p>
+
+  <h2>1. 通信の確認（鍵なしで押せます）</h2>
+  <div class="row"><button id="btnNet">通信先を調べる</button><span class="note" id="netNote"></span></div>
+  <table id="netTable">
+    <thead><tr><th>通信先</th><th>何に使うか</th><th>結果</th><th>中身</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p class="note">「届いた（Google の返事）」は、Google のサーバーが答えたことを中身で確かめた状態です。「届いた（中身は読めない）」は通信は通ったが、会社の中継の案内ページが返った可能性も残ります。</p>
+
+  <h2>2. 鍵（この PC のこのブラウザだけに保存）</h2>
+  <div class="row">
+    <label>Google Maps Platform の鍵 <input id="gKey" type="password" autocomplete="off" size="40"></label>
+    <button id="gKeySave">保存</button><button class="sub" id="gKeyDel">消す</button><span id="gKeyState" class="note"></span>
+  </div>
+  <div class="row">
+    <label>Cesium ion の鍵（今の CesiumJS 3D 用） <input id="iKey" type="password" autocomplete="off" size="40"></label>
+    <button id="iKeySave">保存</button><button class="sub" id="iKeyDel">消す</button><span id="iKeyState" class="note"></span>
+  </div>
+  <p class="note">鍵はこのブラウザの中（localStorage）だけに残り、GitHub や公開物には入りません。Google の鍵は、Google Cloud の画面で「使ってよいサイト（HTTP リファラー）」と「使ってよい API（Maps JavaScript API・Map Tiles API）」を絞っておいてください。</p>
+
+  <h2>3. ア: Google の 3D 地図の部品をそのまま置く（Maps JavaScript API）</h2>
+  <div class="row">
+    <label>緯度 <input id="lat" type="number" step="0.000001" value="35.681236" style="width:110px"></label>
+    <label>経度 <input id="lng" type="number" step="0.000001" value="139.767125" style="width:110px"></label>
+    <button id="btnA">ア を表示</button>
+    <label>地図の濃さ <input id="opA" type="range" min="0" max="100" value="100"></label><span id="opAv" class="note">100%</span>
+  </div>
+  <div class="view" id="viewA"><div class="msg">「ア を表示」を押すと、ここに Google の 3D 地図が出ます</div></div>
+  <p class="note">濃さは画面ごと薄くするだけ（地図の部品の中の物を透かす指定は無い）。赤い立体は「建物に隠れた部分も描く」指定（drawsOccludedSegments）で、隠れた所が見えるかを見ます。</p>
+
+  <h2>4. イ: Google の 3D タイルを自分で描く（Map Tiles API ＋ three.js）</h2>
+  <div class="row">
+    <button id="btnB">イ を表示</button>
+    <label>地図の濃さ <input id="opB" type="range" min="0" max="100" value="100"></label><span id="opBv" class="note">100%</span>
+    <span class="note">赤い箱＝地下 5〜25m・黄の箱＝地上（どちらも 20m 角）</span>
+  </div>
+  <div class="view" id="viewB"><div class="msg">「イ を表示」を押すと、ここに Google の 3D タイルが出ます</div></div>
+  <p class="note">濃さを下げると地図の面が半透明になり、地下の赤い箱が透けて見えれば「半透明」はこの道でできます。マウス: 左ドラッグで移動・右ドラッグで回転・ホイールで寄る。</p>
+
+  <h2>5. 記録</h2>
+  <div class="row"><button id="btnCopy">結果をコピー</button><span id="copyNote" class="note"></span></div>
+  <div id="log"></div>
+</main>
+
+<script type="module">
+const G_KEY = 'wanoneline.googleMapsKey';
+const ION_KEY = 'wanoneline.cesiumIonToken';   // src/cesiumUtils.js と同じ名前（CesiumJS 3D がこれを読む）
+const $ = (id) => document.getElementById(id);
+const lines = [];
+function log(msg) {
+  const t = new Date().toLocaleTimeString('ja-JP');
+  const s = `[${t}] ${msg}`;
+  lines.push(s);
+  const el = $('log'); el.textContent += s + '\n'; el.scrollTop = el.scrollHeight;
+  console.log('[Google地図の確認] ' + msg);
+}
+const store = {
+  get(k) { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
+  set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
+  del(k) { try { localStorage.removeItem(k); } catch {} },
+};
+// 鍵は記録に出さない（末尾4文字だけ）
+const mask = (k) => k ? `保存済み（…${k.slice(-4)}）` : '未保存';
+
+// ---------- 1. 通信の確認 ----------
+// how: 'json' = CORS で中身を読み、Google（など）の返事かを中身で確かめる。読めないときは no-cors で通るかだけ見る
+const PROBES = [
+  { host: 'maps.googleapis.com', use: 'ア（Maps JavaScript API の本体）', url: 'https://maps.googleapis.com/maps/api/js?callback=Function.prototype&v=beta', how: 'script' },
+  { host: 'maps.gstatic.com', use: 'ア（地図の部品が読む画像など）', url: 'https://maps.gstatic.com/mapfiles/api-3/images/spotlight-poi3.png', how: 'image' },
+  { host: 'tile.googleapis.com', use: 'イ（Map Tiles API の 3D タイル）', url: 'https://tile.googleapis.com/v1/3dtiles/root.json', how: 'json', expect: /error|API key|PERMISSION|INVALID|denied|key/i },
+  { host: 'mt1.google.com', use: '今の CesiumJS 2D の衛星写真（公開前にやめる）', url: 'https://mt1.google.com/vt/lyrs=s&x=0&y=0&z=0', how: 'image' },
+  { host: 'api.cesium.com', use: '今の CesiumJS 3D（Cesium ion の窓口）', url: 'https://api.cesium.com/v1/assets/1/endpoint', how: 'json', expect: /token|Invalid|code|message/i },
+  { host: 'cesium.com', use: '今の CesiumJS の本体', url: 'https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css', how: 'nocors' },
+  { host: 'cyberjapandata.gsi.go.jp', use: '国土地理院の地図（比べる用）', url: 'https://cyberjapandata.gsi.go.jp/xyz/std/0/0/0.png', how: 'image' },
+];
+function withTimeout(p, ms) {
+  return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`時間切れ（${ms / 1000}秒）`)), ms))]);
+}
+async function probe(pr) {
+  const bust = (pr.url.includes('?') ? '&' : '?') + '_t=' + Date.now();
+  const url = pr.url + bust;
+  const t0 = performance.now();
+  const ms = () => Math.round(performance.now() - t0) + 'ms';
+  try {
+    if (pr.how === 'image') {
+      await withTimeout(new Promise((res, rej) => { const im = new Image(); im.onload = () => res(); im.onerror = () => rej(new Error('画像を読めない')); im.src = url; }), 10000);
+      return { cls: 'ok', text: '届いた（画像を読めた）', detail: ms() };
+    }
+    if (pr.how === 'script') {
+      // 本体の script を読むだけ（鍵なしでも本体は返る。動かすのは「ア を表示」）
+      await withTimeout(new Promise((res, rej) => { const s = document.createElement('script'); s.onload = () => { s.remove(); res(); }; s.onerror = () => { s.remove(); rej(new Error('読めない')); }; s.src = url.replace('callback=Function.prototype', 'callback=__gmProbeCb'); window.__gmProbeCb = () => {}; document.head.appendChild(s); }), 10000);
+      return { cls: 'ok', text: '届いた（本体を読めた）', detail: ms() };
+    }
+    if (pr.how === 'json') {
+      try {
+        const r = await withTimeout(fetch(url, { cache: 'no-store' }), 10000);
+        const body = (await r.text()).slice(0, 300);
+        const looks = pr.expect ? pr.expect.test(body) : true;
+        return looks
+          ? { cls: 'ok', text: `届いた（${pr.host.includes('google') ? 'Google' : '相手'}の返事 ${r.status}）`, detail: ms() + ' ' + body.replace(/\s+/g, ' ').slice(0, 120) }
+          : { cls: 'maybe', text: `届いたが中身が違う（${r.status}）`, detail: ms() + ' 会社の中継の案内ページかもしれない: ' + body.replace(/\s+/g, ' ').slice(0, 120) };
+      } catch (e) {
+        // CORS で読めない・止められた。no-cors で通るかだけ見る
+        await withTimeout(fetch(url, { mode: 'no-cors', cache: 'no-store' }), 10000);
+        return { cls: 'maybe', text: '届いた（中身は読めない）', detail: ms() + ' ' + e.message };
+      }
+    }
+    await withTimeout(fetch(url, { mode: 'no-cors', cache: 'no-store' }), 10000);
+    return { cls: 'maybe', text: '届いた（中身は読めない）', detail: ms() };
+  } catch (e) {
+    return { cls: 'ng', text: '止められた／届かない', detail: ms() + ' ' + (e && e.message || e) };
+  }
+}
+$('btnNet').onclick = async () => {
+  $('btnNet').disabled = true;
+  const tb = $('netTable').tBodies[0]; tb.innerHTML = '';
+  log(`通信の確認を始める（${navigator.userAgent}）`);
+  for (const pr of PROBES) {
+    const tr = tb.insertRow();
+    tr.innerHTML = `<td>${pr.host}</td><td>${pr.use}</td><td>調べ中…</td><td></td>`;
+    const r = await probe(pr);
+    tr.cells[2].textContent = r.text; tr.cells[2].className = r.cls; tr.cells[3].textContent = r.detail;
+    log(`通信 ${pr.host}: ${r.text} ${r.detail}`);
+  }
+  $('btnNet').disabled = false;
+};
+
+// ---------- 2. 鍵 ----------
+function showKeys() {
+  $('gKeyState').textContent = mask(store.get(G_KEY));
+  $('iKeyState').textContent = mask(store.get(ION_KEY)) + (store.get(ION_KEY) ? '・CesiumJS 3D は配置図を読み直すと使う' : '');
+}
+$('gKeySave').onclick = () => { const v = $('gKey').value.trim(); if (!v) return; store.set(G_KEY, v); $('gKey').value = ''; log('Google の鍵を保存した ' + mask(v)); showKeys(); };
+$('gKeyDel').onclick = () => { store.del(G_KEY); log('Google の鍵を消した'); showKeys(); };
+$('iKeySave').onclick = () => { const v = $('iKey').value.trim(); if (!v) return; store.set(ION_KEY, v); $('iKey').value = ''; log('Cesium ion の鍵を保存した ' + mask(v)); showKeys(); };
+$('iKeyDel').onclick = () => { store.del(ION_KEY); log('Cesium ion の鍵を消した'); showKeys(); };
+showKeys();
+const needKey = (view) => {
+  const k = store.get(G_KEY);
+  if (!k) { view.querySelector('.msg').textContent = '先に「2. 鍵」で Google Maps Platform の鍵を保存してください'; log('鍵が無いので表示しない'); }
+  return k;
+};
+const center = () => ({ lat: Number($('lat').value), lng: Number($('lng').value) });
+
+// ---------- 3. ア ----------
+let mapsLoading = null;
+function loadMapsApi(key) {
+  if (window.google?.maps?.importLibrary) return Promise.resolve();
+  if (mapsLoading) return mapsLoading;
+  mapsLoading = new Promise((res, rej) => {
+    window.gm_authFailure = () => {
+      log('ア: Google が鍵を受け付けなかった（gm_authFailure）。鍵・使ってよいサイト・使ってよい API・支払いの設定を確かめる');
+      const v = $('viewA'); v.querySelectorAll('gmp-map-3d').forEach(e => e.remove());
+      v.querySelector('.msg').textContent = 'Google が鍵を受け付けませんでした\n鍵・使ってよいサイト（HTTP リファラー）・Maps JavaScript API の有効化・支払いの設定を確かめてください';
+    };
+    window.__gmReady = () => res();
+    const s = document.createElement('script');
+    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=beta&loading=async&callback=__gmReady&language=ja&region=JP`;
+    s.onerror = () => rej(new Error('Maps JavaScript API の本体を読めない（通信が止められている？）'));
+    document.head.appendChild(s);
+  });
+  return mapsLoading;
+}
+$('btnA').onclick = async () => {
+  const view = $('viewA'); const key = needKey(view); if (!key) return;
+  view.querySelector('.msg').textContent = '読み込み中…';
+  try {
+    log('ア: Maps JavaScript API を読む');
+    await withTimeout(loadMapsApi(key), 20000);
+    const lib = await google.maps.importLibrary('maps3d');
+    const { Map3DElement, Polygon3DElement } = lib;
+    const c = center();
+    view.querySelectorAll('gmp-map-3d').forEach(e => e.remove());
+    const opts = { center: { ...c, altitude: 0 }, range: 900, tilt: 60, heading: 0 };
+    let map;
+    try { map = new Map3DElement({ ...opts, mode: lib.MapMode ? lib.MapMode.HYBRID : 'HYBRID' }); }
+    catch { map = new Map3DElement(opts); }
+    map.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;';
+    view.appendChild(map);
+    view.querySelector('.msg').textContent = '';
+    try {
+      const d = 0.0002;
+      const poly = new Polygon3DElement({ strokeColor: '#FF0000', strokeWidth: 3, fillColor: 'rgba(255,0,0,0.45)',
+        altitudeMode: 'RELATIVE_TO_GROUND', extruded: true, drawsOccludedSegments: true });
+      poly.outerCoordinates = [[-d, -d], [d, -d], [d, d], [-d, d], [-d, -d]].map(([a, b]) => ({ lat: c.lat + a, lng: c.lng + b, altitude: 30 }));
+      map.append(poly);
+      log('ア: 赤い立体（隠れた所も描く指定）を置いた');
+    } catch (e) { log('ア: 赤い立体を置けない: ' + e.message); }
+    map.style.opacity = $('opA').value / 100;
+    log(`ア: 地図の部品を置いた（${c.lat}, ${c.lng}）。地図が出たか・動かせるかを目で確かめる（鍵が断られたときはこの後に記録が出る）`);
+  } catch (e) {
+    view.querySelector('.msg').textContent = 'ア を表示できません\n' + e.message;
+    log('ア: 失敗 ' + e.message);
+  }
+};
+$('opA').oninput = () => {
+  $('opAv').textContent = $('opA').value + '%';
+  const m = $('viewA').querySelector('gmp-map-3d'); if (m) m.style.opacity = $('opA').value / 100;
+};
+
+// ---------- 4. イ ----------
+let B = null;
+function applyOpacity(root, op) {
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const ms = Array.isArray(o.material) ? o.material : [o.material];
+    for (const m of ms) { m.transparent = op < 1; m.opacity = op; m.depthWrite = op >= 1; m.needsUpdate = true; }
+  });
+}
+$('btnB').onclick = async () => {
+  const view = $('viewB'); const key = needKey(view); if (!key) return;
+  view.querySelector('.msg').textContent = '読み込み中…';
+  try {
+    log('イ: three.js と 3D タイルの部品を読む');
+    const L = await import('./vendor/google-3dtiles/tiles-bundle.js');
+    const { THREE, TilesRenderer, EnvironmentControls, GoogleCloudAuthPlugin, GLTFExtensionsPlugin, ReorientationPlugin, DRACOLoader } = L;
+    if (B) { B.stop(); B = null; }
+    view.querySelectorAll('canvas,.attr').forEach(e => e.remove());
+    const w = view.clientWidth, h = view.clientHeight;
+    const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    renderer.setSize(w, h);
+    renderer.setClearColor(0x87CEEB);
+    view.appendChild(renderer.domElement);
+    const scene = new THREE.Scene();
+    scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+    const camera = new THREE.PerspectiveCamera(60, w / h, 1, 1e7);
+    camera.position.set(0, 400, 600);
+    camera.lookAt(0, 0, 0);
+
+    const c = center();
+    const tiles = new TilesRenderer();
+    tiles.registerPlugin(new GoogleCloudAuthPlugin({ apiToken: key, autoRefreshToken: true }));
+    const draco = new DRACOLoader().setDecoderPath(new URL('./vendor/google-3dtiles/draco/', location.href).href);
+    tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco }));
+    tiles.registerPlugin(new ReorientationPlugin({ lat: c.lat * Math.PI / 180, lon: c.lng * Math.PI / 180, height: 0, recenter: true }));
+    tiles.setCamera(camera);
+    tiles.setResolutionFromRenderer(camera, renderer);
+    scene.add(tiles.group);
+    let opacity = $('opB').value / 100;
+    let loaded = 0, failed = 0;
+    tiles.addEventListener('load-model', ({ scene: s }) => { loaded++; applyOpacity(s, opacity); });
+    tiles.addEventListener('load-error', ({ error, url }) => {
+      failed++;
+      const m = String(error?.message || error);
+      if (failed <= 5) log('イ: タイルを読めない ' + m + ' ' + String(url || '').split('?')[0]);
+      // 1枚も来ないうちに断られた＝鍵・API の有効化・支払い・通信のどれか。画面にも出す
+      if (loaded === 0 && failed === 1) view.querySelector('.msg').textContent = 'Google の 3D タイルを読めません\n' + m
+        + '\n（400・403 は鍵・Map Tiles API の有効化・支払いの設定、通信エラーは会社の通信の制限を疑う）';
+    });
+    tiles.addEventListener('load-tile-set', () => log('イ: 3D タイルの目次（root.json）を読めた＝鍵と通信は通っている'));
+
+    // 地下と地上に 20m 角の箱（建物・ケーブルの代わり）。地面の高さはタイルの中心を原点にしているので目安
+    const box = (color, y) => { const m = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20), new THREE.MeshBasicMaterial({ color })); m.position.set(0, y, 0); scene.add(m); };
+    box(0xFF0000, -15); box(0xFFD400, 30);
+
+    const controls = new EnvironmentControls(scene, camera, renderer.domElement, tiles);
+    controls.enableDamping = true;
+
+    const attr = document.createElement('div'); attr.className = 'attr'; view.appendChild(attr);
+    view.querySelector('.msg').textContent = '';
+    let running = true, lastAttr = '', frame = 0, reported = false;
+    const loop = () => {
+      if (!running) return;
+      controls.update();
+      camera.updateMatrixWorld();
+      tiles.update();
+      renderer.render(scene, camera);
+      if (++frame % 30 === 0) {
+        // 出典（Google の決まり: 読める大きさで地図の上に出す）
+        const a = tiles.getAttributions().filter(x => x.type === 'string').map(x => x.value).join(' / ');
+        const text = 'Google' + (a ? ' ・ ' + a : '');
+        if (text !== lastAttr) { attr.textContent = text; lastAttr = text; }
+        if (!reported && loaded > 0 && frame > 300) { reported = true; log(`イ: タイル ${loaded} 枚を描いた（失敗 ${failed}）。地図が出たか・濃さで赤い箱が透けるかを目で確かめる`); }
+      }
+      requestAnimationFrame(loop);
+    };
+    loop();
+    B = {
+      stop() { running = false; tiles.dispose(); renderer.dispose(); },
+      setOpacity(v) { opacity = v; applyOpacity(tiles.group, v); },
+    };
+    log(`イ: 表示を始めた（${c.lat}, ${c.lng}）`);
+  } catch (e) {
+    view.querySelector('.msg').textContent = 'イ を表示できません\n' + e.message;
+    log('イ: 失敗 ' + e.message);
+  }
+};
+$('opB').oninput = () => { $('opBv').textContent = $('opB').value + '%'; if (B) B.setOpacity($('opB').value / 100); };
+
+// ---------- 5. 記録 ----------
+$('btnCopy').onclick = async () => {
+  const head = [`Google 地図の確認（デモ） ${new Date().toLocaleString('ja-JP')}`, `ブラウザ: ${navigator.userAgent}`,
+    `Google の鍵: ${mask(store.get(G_KEY))} / Cesium ion の鍵: ${mask(store.get(ION_KEY))}`];
+  const text = head.concat(lines).join('\n');
+  try { await navigator.clipboard.writeText(text); $('copyNote').textContent = 'コピーしました（鍵そのものは入っていません）'; }
+  catch { $('copyNote').textContent = 'コピーできないので下の記録を選んで写してください'; }
+};
+log('この画面を開いた。1 → 2 → 3・4 の順に押す');
+</script>
+</body>
+</html>

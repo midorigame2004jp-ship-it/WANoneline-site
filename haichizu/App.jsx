@@ -4313,7 +4313,11 @@ window.App = function App() {
   //   カーソルに当てた面が光る・クリックで面を選ぶ（押し出しの前に選んでおける）のは Fusion と同じなので残す。
   //   旗 window.__SKETCH_FINISHED_INERT = false で従来（終了後も選んだまま・矢印が出てつまめる）＝陽性対照
   const _終えたら触れないか = () => _Fusionの入口か() && !(typeof window !== 'undefined' && window.__SKETCH_FINISHED_INERT === false);
-  const 終えて操作の前か = () => !!(sketchFinished && !sweepMode && _終えたら触れないか()
+  // 【描いている途中も同じ・2026-12-12 ユーザー裁定「fusion360と同じにする」】Fusion はスケッチの中でも輪を閉じただけでは面を選ばず、
+  //   矢印は〔押し出し〕などの設定窓の中だけ。スケッチの面をつまんでも押し出しは始まらない（2026-10-13 の「面をつまんでプル」を上書き）。
+  //   旗 window.__SKETCH_INERT_BEFORE_OP = false で従来（描いている途中は面が選ばれ矢印が出てつまめる＝終えた後だけ触れない）
+  const _描く途中も触れないか = () => !(typeof window !== 'undefined' && window.__SKETCH_INERT_BEFORE_OP === false);
+  const 終えて操作の前か = () => !!((sketchFinished || _描く途中も触れないか()) && !sweepMode && _終えたら触れないか()
     && _複数の線か() && _スケッチの終了で残すか());   // 2つの述語は少し下で定義（呼ぶのは描画の後半・ハンドラなので順は問題ない）
   const _終えて操作の前Ref = useRef(false);
   // 【スケッチのタブの〔多角形〕はスケッチの中で描く・2026-12-11 ユーザー報告「多角形を作った後スケッチを終了するボタンを押した時、
@@ -4549,10 +4553,6 @@ window.App = function App() {
   }, [作業平面]);
   useEffect(() => { _3d作図中Ref.current = _3d作図中;
     if (_applyCabCursorRef.current) _applyCabCursorRef.current(); }, [_3d作図中]);
-  // 終えて操作の前か をカーソルの書き手（_applyCabCursor）へ渡す（作図中の十字ではなく矢印にする・2026-12-12）
-  { const _終 = 終えて操作の前か();
-    useEffect(() => { _終えて操作の前Ref.current = _終;
-      if (_applyCabCursorRef.current) _applyCabCursorRef.current(); }, [_終]); }
   // 【検査の観測口・2026-10-13】カメラを回しても打った点が動かないことを見る。
   //   点は作業平面の上の2D座標なので、向きを変えても値は変わらないのが正。
   //   【refではなく依存配列で配る】毎回の値を読みたいので、この3つが変わるたび張り替える
@@ -4581,6 +4581,10 @@ window.App = function App() {
       面3D: 輪郭は面か && (sketchSolids[0] || {}).faces
         ? sketchSolids[0].faces[0].vertices.map(q => ({ x: +q.x.toFixed(3), y: +q.y.toFixed(3), z: +q.z.toFixed(3) })) : null,
       点: (polyPoints || []).map(p => ({ x: +p.x.toFixed(3), y: +p.y.toFixed(3) })),
+      // 【2026-12-12】輪を閉じても面を選ばなくなった（ご裁定 1.1）ので、閉じた形は 点（選んだ面）ではなく線の一覧に入る。
+      //   検査が閉じた形を読むための、最後に閉じた線（点と膨らみ。無ければ null）
+      最後の輪: (() => { const c = [...(sketchCurves || [])].reverse().find(x => x && x.閉); return c ? {
+        点: c.点.map(p => ({ x: +p.x.toFixed(3), y: +p.y.toFixed(3) })), 膨らみ: c.点.map(p => (Number.isFinite(p.b) ? +p.b.toFixed(6) : 0)) } : null; })(),
       // 【段1-b】頂点ごとの膨らみ（無ければ 0）・展開した形の点の数・面になるか・3点円弧の控え・道具
       膨らみ: (polyPoints || []).map(p => (Number.isFinite(p.b) ? +p.b.toFixed(6) : 0)),
       形の点数: 輪郭の点列.length, 面か: 輪郭は面か,
@@ -4772,7 +4776,7 @@ window.App = function App() {
       return { 基準, 弧, 字, 角: 寸.角 };
     })();
     // 終えて押し出しなどを押す前は、選んだ面の頂点の丸と番号を出さない（スケッチの点は描いている間だけ・Fusion と同じ・2026-12-12）
-    const 点ら = 終えて操作の前か() ? [] : (polyPoints || []).map(写像);
+    const 点ら = (終えて操作の前か() && sketchDone) ? [] : (polyPoints || []).map(写像);
     const 通ら = (sweepMode === 'path' && sweepWay) ? sweepWay.map(写像) : [];
     // ゴム紐は「次のクリックの行き先」にだけ伸ばす（輪郭と通りの両方へ出さない）
     // 【段1-b・円弧】輪郭は円弧ごと展開して描く。ゴム紐は道具ごとの下見で、クリックと同じ 区間の膨らみ を読む
@@ -5225,8 +5229,12 @@ window.App = function App() {
   //     末尾の区間が円弧（1つ手前の頂点に b）か、末尾自身が閉じる円弧を持つなら落とさない
   //     （円弧の終点は意図して打った点。落とすと手前の膨らみが弦の違う区間に乗り移る・advisor 指摘）
   const _円弧か = (p) => !!(p && Number.isFinite(p.b) && Math.abs(p.b) >= 1e-9);
-  const 輪郭を完成させる = (区間, 点ら上書き) => {
+  const 輪郭を完成させる = (区間, 点ら上書き, 指定) => {
     setArc3Pending(null);
+    // 【輪を閉じても面を選ばない・2026-12-12 ユーザー裁定「fusion360と同じにする」】閉じた所は薄い青の面になるだけで、道具（線など）はそのまま。
+    //   面を使うのは〔押し出し〕などを押したとき（見えている面が1つならそれを使う）か、Esc で道具を抜けて面をクリックしたとき。
+    //   押し出しなど・オフセットのように「閉じてすぐその面を使う」呼び出しだけ {選ぶ:true} を渡す
+    const 選ばない = !(指定 && 指定.選ぶ) && 終えて操作の前か();
     const 閉b = (区間 && _円弧か(区間)) ? 区間.b : 0;
     const 末尾は打ち込み = _末尾は打ち込みRef.current
       && !(typeof window !== 'undefined' && window.__SKETCH_TYPED_KEEPS_SHORT === false);
@@ -5244,6 +5252,11 @@ window.App = function App() {
       // ほかの線と交わって輪が分かれたら、どの面を使うかは選んでもらう（Fusion と同じ）
       const 面ら = (typeof sketchProfilesOf === 'function') ? sketchProfilesOf(次の線ら) : [];
       const 鍵 = (typeof sketchProfileKey === 'function') ? sketchProfileKey(線.点) : '';
+      if (選ばない) {   // 道具はそのまま（面を選ぶ状態にしない）
+        setPolyPoints([]); setSketchDone(false); setSketchSelecting(false);
+        _作図の案内('輪を閉じました（薄い青が面）。続けて描くか、〔押し出し〕(E)などで立体にします（面が2つ以上なら面をクリック）');
+        return;
+      }
       if (面ら.length > 1 && !面ら.some(f => f.鍵 === 鍵)) {
         setPolyPoints([]); setSketchDone(false); setSketchSelecting(true);
         _作図の案内('線で分かれた面ができました。使う面をクリックして選んでください');
@@ -22716,7 +22729,7 @@ window.App = function App() {
     }
     if (sweepProfile === 'draw' && bldDrawMode === 'sweep' && !sketchDone) {
       if (!輪郭は面か) return;
-      輪郭を完成させる();
+      輪郭を完成させる(null, null, { 選ぶ: true });
       setSweepMode(k); if (k === 'revolve') setRevolveAxis(null);
       return;
     }
@@ -22727,16 +22740,24 @@ window.App = function App() {
     if (typeof window !== 'undefined' && window.__SKETCH_OFFSET === false) return { 可: false, 段: '段1-c', まだ: true, 理由: '段1-c で入ります' };
     if (!bldEditMode || bldDrawMode !== 'sweep' || sweepProfile !== 'draw') return { 可: false, 理由: '「スケッチを作成」で輪郭を描くと使えます' };
     if (sweepMode) return { 可: false, 理由: '押し出しなどの設定窓を閉じてから使います' };
-    if (!sketchDone && !輪郭は面か) return { 可: false, 理由: '輪郭を閉じてから使います（始点をクリック）' };
+    // 【輪を閉じても面を選ばない・2026-12-12】面が1つだけなら押し出しと同じくその面を使う。2つ以上なら面を選んでから
+    const 面が1つ = _複数の線か() && (スケッチの面ら || []).length === 1;
+    if (!sketchDone && !輪郭は面か && !面が1つ) return { 可: false, 理由: (スケッチの面ら || []).length > 1
+      ? '面が2つ以上あります。Esc で道具を抜けて、ずらす面をクリックしてから押してください' : '輪郭を閉じてから使います（始点をクリック）' };
     return { 可: true, 理由: '' };
   };
   const 輪郭オフセットを始める = () => {
     if (!輪郭オフセットが押せるか().可) return;
-    if (!sketchDone) 輪郭を完成させる();   // 閉じられる輪郭を描いている途中なら先に閉じる（押し出しと同じ）
+    let 元点 = polyPoints || [];
+    if (!sketchDone) {
+      if (輪郭は面か) 輪郭を完成させる(null, null, { 選ぶ: true });   // 閉じられる輪郭を描いている途中なら先に閉じる（押し出しと同じ）
+      else if (_複数の線か() && (スケッチの面ら || []).length === 1) {   // 面が1つだけ：その面を使う
+        元点 = スケッチの面ら[0].点.map(_点を写す); setPolyPoints(元点); setSketchDone(true); }
+    }
     if (ppSessRef.current) プレスプルを終える('ok');
     set構築面の作成(null);
     set輪郭オフセット({ 番号: ++輪郭オフセットの番号Ref.current, 距離m: 1,
-      元: (polyPoints || []).map(p => Object.assign({ x: p.x, y: p.y }, (Number.isFinite(p.b) && p.b) ? { b: p.b } : {})) });
+      元: 元点.map(p => Object.assign({ x: p.x, y: p.y }, (Number.isFinite(p.b) && p.b) ? { b: p.b } : {})) });
   };
   //   OK＝輪郭をずらした形に置き換える（閉じたまま。続けて押し出しなどへ）
   const 輪郭オフセットを決める = () => {
@@ -23162,6 +23183,34 @@ window.App = function App() {
     _取り込みでない建物Ref.current = { src: buildings, 取: _bldCanvasIdsAll, 列 };
     return 列;
   };
+  // ════ いまの状態の名前・2026-12-12 ユーザー指示「樹形図として操作を考え…全体として整理できるようにしろ」════
+  //   docs/UI_OPERATION_TREE.md §1 の記号（A・B・C・D・E・F・G・H）を返す。操作の記録〔● 記録〕の各行と検査が読む。
+  //   判断はここ1つ（記号の意味は文書が正）。製品の動きはこれを読まない（観測専用）
+  const 画面の状態 = () => {
+    if (図のスケッチの小窓) return 'G';
+    if (構築面の作成) return 構築面の元を選んでいるか() ? 'F-平:元を選ぶ' : 'F-平';
+    if (輪郭オフセットの窓を出すか()) return 'F-オ';
+    if (プレスプルの窓を出すか()) return 'F-プ';
+    const 編 = _スケッチ編集Ref.current ? 'H:' : '';
+    if (!bldEditMode) return selectedBld ? 'A-選:建屋' : (selBldPart ? 'A-選:' + (selBldPart.kind || '部品') : 'A');
+    if (面を選んでいる最中か() && 作業平面 && 作業平面.作図を抜ける) return 'B';
+    const 名 = { twist: '押', revolve: '回', path: 'ス', helix: 'ら' };
+    if (sweepMode) return 編 + 'F-' + (名[sweepMode] || sweepMode) + ((sweepProfile === 'draw' && !sketchDone) ? ':面待ち' : '');
+    if (有効な保留の操作()) return 編 + 'E:' + (名[有効な保留の操作()] || '');
+    if (bldDrawMode !== 'sweep' || sweepProfile !== 'draw') return 編 + 'C:' + (bldDrawMode === 'sweep' ? '断面の型' : bldDrawMode);
+    if (sketchFinished && _スケッチの終了で残すか()) return 編 + (sketchDone ? 'A-選:スケッチの面' : 'A:終えたスケッチ');
+    if (sketchSelecting || !_複数の線か()) return 編 + (sketchDone ? 'D-選' : 'D');
+    const 修 = 修正の道具中(); if (修) return 編 + 'C-修正:' + 修;
+    if (sketchDone) return 編 + 'D-選:閉じた直後';
+    const 道 = 多角形の道具中() ? '多角形' : (形の道具() || sketchSegTool || 'line');
+    return 編 + ((polyPoints || []).length ? 'C-途中:' : 'C:') + 道;
+  };
+  if (typeof window !== 'undefined') window.__uiStateName = 画面の状態;
+  // 終えて操作の前か をカーソルの書き手（_applyCabCursor）へ渡す（作図中の十字ではなく矢印にする・2026-12-12）。描画中に 次のクリックの行き先（とそれが呼ぶ 修正の道具中 など）を呼ぶので、それらの定義より後＝ここに置く
+  { const _先 = 終えて操作の前か() ? 次のクリックの行き先() : 'x';
+    const _終 = _先 === '面を選ぶ' || _先 == null;   // 描く道具（線・トリムなど）が生きている間は十字のまま
+    useEffect(() => { _終えて操作の前Ref.current = _終;
+      if (_applyCabCursorRef.current) _applyCabCursorRef.current(); }, [_終]); }
   const ブラウザの入力 = () => {
     const 目 = (鍵) => () => 見せる切替(鍵);
     // 【平面を選ぶ最中はブラウザの行を押しても選べる・段U-5・2026-12-07】Fusion 360 と同じく、〔スケッチを作成〕の面選び・
@@ -23183,7 +23232,12 @@ window.App = function App() {
       選: !!(selBldPart && selBldPart.kind === 'body' && selBldPart.id === b.id) }));
     // 取り込んだ建物（国土地理院など・数千件になる）は1行にまとめる（1件ずつ並べると行が数千になり、作り直すたびに重い）
     //   取り込んでいない建物の顔ぶれは建物の列が変わったときだけ探し直す（全部の建物を毎コマ見ていた・2026-12-12・旗は _スケッチの棟 と同じ）
-    const 建屋 = _取り込みでない建物().map(b => ({ 鍵: 'bld:' + b.id, 名: b.label || b.id,
+    // 【作りかけの建屋は OK まで出さない・2026-12-12 ユーザー裁定「隠すかどうかもfusion360と同じにする」】Fusion は設定窓の間は下見だけで、
+    //   ブラウザには OK を押してから出る。〔押し出し〕などを押すと OK の前に建屋がいったん作られる（キャンセルで消える）ので、その間は数えない。
+    //   建屋のスケッチを直している間（もうある建屋）は出す。旗 window.__BROWSER_HIDES_MAKING_BLD = false で従来
+    const 作りかけ = (sweepMode && _作った物Ref.current && !_スケッチ編集Ref.current
+      && !(typeof window !== 'undefined' && window.__BROWSER_HIDES_MAKING_BLD === false)) ? _作った物Ref.current : null;
+    const 建屋 = _取り込みでない建物().filter(b => !作りかけ || b.id !== 作りかけ).map(b => ({ 鍵: 'bld:' + b.id, 名: b.label || b.id,
       見える: 見せるか('bld:' + b.id), 目: 目('bld:' + b.id),
       押す: () => _selectBuilding(b.id, 'cab'), 選: selectedBld === b.id }));
     if (_bldCanvasIdsAll.size) 建屋.push({ 鍵: 'imported:bld', 名: '取り込んだ建物（' + _bldCanvasIdsAll.size.toLocaleString() + '件）',
@@ -23260,6 +23314,10 @@ window.App = function App() {
     { const 形 = 形の道具(); if (形 && !sketchDone) { const 控 = 有効な形の控え();
       return { 文: 形 === 'rect' ? (控 ? '対角の角をクリックすると長方形の輪郭ができます' : '長方形の1つ目の角をクリックします（対角の2点で描きます）')
         : (控 ? '円の上の点をクリックすると円の輪郭ができます（中心からの距離が半径）' : '円の中心をクリックします'), 印 }; } }
+    // 【輪を閉じた後（面は選ばない）・2026-12-12 ご裁定 1.1】線の道具はそのままで、閉じた所は薄い青の面。次にすることを挙げる（印 face）
+    if (!sketchDone && _複数の線か() && !(polyPoints || []).length && (スケッチの面ら || []).length && 終えて操作の前か())
+      return { 文: '線で囲まれた所が面（薄い青）です。立体にするには〔ソリッド〕タブの〔押し出し〕(E キー)・〔回転〕・〔スイープ〕・〔らせん〕'
+        + ((スケッチの面ら || []).length > 1 ? '（押した後に使う面をクリック）' : '') + '。続けて描くこともできます', 印: 'face' };
     if (!sketchDone) return { 文: '図をクリックして輪郭の点を置きます。' + 画面語.手順.輪郭を閉じる
       + (_描きかけも面にするか() ? '。線で囲まれた所はその場で面になります（薄い青）。立体にするには〔押し出し〕(E)などを押して面をクリック'
         : _複数の線か() ? '。Esc で線を終えて面を選びます' : '') + '。右クリックで描き直し', 印 };
@@ -24699,6 +24757,9 @@ window.App = function App() {
         {selected.size > 0 && <span style={{ color: "#3B82F6" }}>{selected.size}個選択</span>}
         {currentSSE != null && <span style={{ color: "#A3E635" }}>SSE: {currentSSE.toFixed(1)}</span>}
         <span>単結で範囲選択→一括配置 / 右クリック=ルート選択</span>
+        {/* 部品のライセンス（2026-12-12 ユーザー指示「ライセンスも右下に表示しろ。必要な分だけ」）。中身は tools/make-licenses.mjs が作る licenses.html */}
+        <a data-app-licenses="1" href="licenses.html" target="_blank" rel="noopener"
+          style={{ marginLeft: "auto", color: "#94A3B8", textDecoration: "none" }} title="この画面で使っている部品とライセンス">ⓘ ライセンス</a>
       </div>
 
       {/* 単線結線図ウィンドウ */}
@@ -28209,7 +28270,7 @@ window.App = function App() {
                     onMouseLeave={_役 === 'pick' ? (() => set面候補(p => (p && p.key === _候補鍵) ? null : p))
                       : (_bldNameUnifiedOn() && !_cabAlwaysGPU() ? (() => _cabHoverBld(null)) : undefined)}
                     style={{ pointerEvents: _面が入力を受けるか(solid),
-                      cursor: (solid && solid._sketch && sketchDone && 終えて操作の前か()) ? 'default'
+                      cursor: (solid && solid._sketch && sketchDone && 終えて操作の前か()) ? (_面の押しは描くか() ? 'crosshair' : 'default')
                         : (solid && solid._sketch && sketchDone) ? (_面の押しは描くか() ? 'crosshair' : 'move')
                         : _役 === 'pick' ? 'cell'
                         : (_3d作図中 ? 'crosshair' : 'pointer') }}

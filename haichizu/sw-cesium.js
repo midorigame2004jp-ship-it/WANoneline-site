@@ -20,7 +20,6 @@ const STATIC_URLS = [
 // ※ api.cesium.com はキャッシュしない（短命トークンを含むためF5で期限切れになる）
 const TILE_PATTERNS = [
   /assets\.cesium\.com/,         // Cesium Ion タイル・地形
-  /tile\.googleapis\.com/,        // Google 3D Tiles
   /\.quantized-mesh/,             // 地形データ
   /\.b3dm/,                       // Batched 3D Model
   /\.pnts/,                       // Point Cloud
@@ -29,8 +28,30 @@ const TILE_PATTERNS = [
   /\.terrain/,                    // 地形
 ];
 
+// 【Google の地図は貯めない・2026-12-12 ユーザー指示「消したうえで残らないようにしろ」】
+//   Google の地図の中身（3D タイル・衛星写真）は、規約で許された範囲を超えてブラウザに貯めてはいけない。
+//   以前は tile.googleapis.com を最大2000件、再読み込みしても消えない貯め（Cache Storage）に入れていた。
+//   Google の通信先は貯めない（.glb の決まりより先に見る）。前の版が貯めた分は、この版が動き始めたとき（activate）に消す。
+const NEVER_STORE = /^https?:\/\/([^/]+\.)?(googleapis\.com|google\.com|gstatic\.com|ggpht\.com)(\/|:|$)/;
+function isNeverStore(url) {
+  return NEVER_STORE.test(url);
+}
+
 function isTileRequest(url) {
+  if (isNeverStore(url)) return false;
   return TILE_PATTERNS.some(p => p.test(url));
+}
+
+// 前の版が貯めた Google の中身を消す（どの貯めに入っていても）
+async function purgeNeverStore() {
+  let n = 0;
+  for (const name of await caches.keys()) {
+    const cache = await caches.open(name);
+    for (const req of await cache.keys()) {
+      if (isNeverStore(req.url)) { await cache.delete(req); n++; }
+    }
+  }
+  if (n) console.log(`[SW] Google の地図の貯めを ${n} 件消した`);
 }
 
 function isStaticAsset(url) {
@@ -58,7 +79,7 @@ self.addEventListener('activate', (event) => {
         keys.filter(k => k !== STATIC_CACHE && k !== TILE_CACHE && k !== CACHE_VERSION)
             .map(k => caches.delete(k))
       )
-    ).then(() => {
+    ).then(() => purgeNeverStore()).then(() => {
       console.log('[SW] アクティブ化完了');
       return self.clients.claim();
     })
