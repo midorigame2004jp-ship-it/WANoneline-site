@@ -119,7 +119,7 @@ function FusionBrowser({ c }) {
                 onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== it.名) it.名前を変える(v); set名前直し(null); }}
                 style={{ flex: 1, minWidth: 0, fontSize: 11, padding: '0 2px', border: '1px solid #2563EB', borderRadius: 2 }} />) :
               <span data-browser-name={it.鍵} data-pickable={it.押す ? '1' : '0'}
-                onClick={it.押す ? ((e) => { e.stopPropagation(); it.押す(); }) : undefined}
+                onClick={it.押す ? ((e) => { e.stopPropagation(); it.押す(e); }) : undefined}
                 onDoubleClick={it.編集 ? ((e) => { e.stopPropagation(); it.編集(); })
                   : it.名前を変える ? ((e) => { e.stopPropagation(); set名前直し(it.鍵); }) : undefined}
                 style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',

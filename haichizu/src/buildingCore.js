@@ -516,6 +516,8 @@ function bcExportBuildings(buildings, bodies, planes, hidden, sketches, extra) {
   if (Object.keys(表示).length) out.hidden = 表示;
   // 【広い範囲・2026-12-13】見ている所から読み直す図の印と、手で消した取り込み建物の元の印（docs/WIDE_RANGE_SPEC.md 2-4）。無ければ書かない
   if (extra && extra.wideRange) out.wideRange = extra.wideRange;
+  // 【タイムラインの並び・2026-12-13 段3 土台5（差27）】作った順の物の鍵（sk:・bld:・plane:）。無ければ書かない
+  if (extra && Array.isArray(extra.timeline) && extra.timeline.length) out.timeline = extra.timeline.map(String);
   return JSON.stringify(out, null, 2);
 }
 // しまったスケッチを安全な形に整える（id・線の点が数として読める物だけ。読み込み全体は失敗させない）
@@ -3003,7 +3005,8 @@ function bcImportBuildings(jsonText) {
     const hidden = bcNormalizeHidden(data.hidden);   // ブラウザの目の状態（無い古いデータは空＝全部出す）
     const sketches = bcNormalizeSketches(data.sketches);   // しまったスケッチ（無い古いデータは空）
     const wideRange = (data.wideRange && typeof data.wideRange === 'object') ? { on: !!data.wideRange.on, 消した: Array.isArray(data.wideRange.消した) ? data.wideRange.消した.map(String) : [] } : null;
-    return { ok: true, buildings, bodies, planes, hidden, sketches, wideRange };
+    const timeline = Array.isArray(data.timeline) ? data.timeline.map(String) : null;   // タイムラインの並び（無い古いデータは null）
+    return { ok: true, buildings, bodies, planes, hidden, sketches, wideRange, timeline };
   } catch (e) {
     return { ok: false, error: 'jsonの読み込みに失敗: ' + e.message };
   }
