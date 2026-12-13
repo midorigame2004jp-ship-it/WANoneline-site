@@ -1330,6 +1330,39 @@ function sketchProfileKey(点) {
     const s = seq.slice(i).concat(seq.slice(0, i)).join(';'); if (best == null || s < best) best = s; }
   return best;
 }
+// ════ 選んだ面（sketchProfilesOf の面）を1つの外形に合わせる・2026-12-13 段3 土台4（差23）════
+//   Fusion の押し出しは面（プロファイル）をいくつでも選べ、隣り合う面は1つの形になる（円を半分ずつ重ねて片方の円の範囲を選ぶ、など）。
+//   線を切ってできた面は同じ頂点を共有する反時計回りの折れ線なので、向きが逆の同じ辺（共有する辺）を打ち消し、残った辺をたどって輪にする。
+//   戻り: { 輪ら: [点列…] }。輪ら が1つのときだけ1つの外形。2つ以上（離れた面・穴のできる面）や、1点だけで触れる面は 理由 を付けて返す
+function sketchProfilesUnion(面ら, opts) {
+  const EPS = (opts && opts.eps) || 1e-3;
+  const 列 = (面ら || []).filter(f => f && Array.isArray(f.点) && f.点.length >= 2);
+  if (!列.length) return { 輪ら: [] };
+  if (列.length === 1) return { 輪ら: [列[0].点] };
+  const 鍵 = (p) => Math.round(p.x / EPS) + ',' + Math.round(p.y / EPS);
+  const 辺ら = [];
+  for (const f of 列) {
+    const 弧あり = f.点.some(q => Number.isFinite(q.b) && Math.abs(q.b) >= 1e-9);
+    const P = 弧あり ? sketchExpand(f.点, { closed: true }) : f.点;
+    let A = 0; for (let i = 0; i < P.length; i++) { const a = P[i], b = P[(i + 1) % P.length]; A += a.x * b.y - b.x * a.y; }
+    const Q = A < 0 ? P.slice().reverse() : P;
+    for (let i = 0; i < Q.length; i++) { const u = Q[i], v = Q[(i + 1) % Q.length]; if (鍵(u) === 鍵(v)) continue; 辺ら.push({ u: { x: u.x, y: u.y }, v: { x: v.x, y: v.y } }); }
+  }
+  const 有 = new Set(辺ら.map(e => 鍵(e.u) + '>' + 鍵(e.v)));
+  const 残 = 辺ら.filter(e => !有.has(鍵(e.v) + '>' + 鍵(e.u)));
+  const 出 = new Map();
+  for (const e of 残) { const k = 鍵(e.u); if (!出.has(k)) 出.set(k, []); 出.get(k).push(e); }
+  for (const l of 出.values()) if (l.length > 1) return { 輪ら: null, 理由: '面が1点だけで触れている' };
+  const 使 = new Set(), 輪ら = [];
+  for (const e0 of 残) {
+    if (使.has(e0)) continue;
+    const 輪 = []; let e = e0, n = 0;
+    while (e && !使.has(e) && n++ < 200000) { 使.add(e); 輪.push(e.u); const l = 出.get(鍵(e.v)); e = l && l[0]; }
+    if (輪.length >= 3) 輪ら.push(輪);
+  }
+  if (輪ら.length > 1) return { 輪ら, 理由: '離れた面か、穴のできる面' };
+  return { 輪ら };
+}
 // その点を含む面（小さい方が先）。無ければ null
 function sketchProfileAt(面ら, p) {
   if (!p || !Array.isArray(面ら)) return null;
