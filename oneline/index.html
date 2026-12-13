@@ -8,5 +8,10 @@
 </head>
 <body>
   <div id="root"></div>
+  <!-- 部品のライセンス（2026-12-12 ユーザー指示「ライセンスも右下に表示しろ。必要な分だけ」）。
+       中身は tools/make-licenses.mjs が作る public/licenses.html。右下の凡例の下の空き（スクロールバーの内側）に小さく置く -->
+  <a id="appLicensesLink" href="licenses.html" target="_blank" rel="noopener" title="この画面で使っている部品とライセンス"
+     style="position:fixed;right:22px;bottom:18px;z-index:40;font:11px/1.4 'Segoe UI','Yu Gothic UI',Meiryo,sans-serif;color:#64748B;background:rgba(255,255,255,.85);padding:1px 6px;border-radius:3px;text-decoration:none">ⓘ ライセンス</a>
+  <style>@media print { #appLicensesLink { display: none; } }</style>
 </body>
 </html>
