@@ -16898,6 +16898,22 @@ window.App = function App() {
     if (!Object.keys(隠す).some(k => k.startsWith('body:'))) return csgSolids;
     return (csgSolids || []).filter(s2 => !s2 || 見せるか('body:' + s2.id));
   }, [csgSolids, 隠す]);
+  // 【ブラウザの目で隠した建屋の名前は3次元図に出さない・2026-12-14 ユーザー指摘「隠した取り込み建物の名前が三次元図に残る　ダメだろ」】
+  //   名前の付け根の列（_cabBldNameGeo）は建物ぜんぶで作っていて、絵（solidsShown）だけが目の鍵で絞られていた＝隠した建物の名前だけ残った。
+  //   3次元図の名前はこの列だけを読む（重なりの判定・升・山の付け根も同じ列＝隠した名前が場所を取らない）。平面図の名前は従来どおり（目は3次元図だけ）。
+  //   隠す物が無ければ元の列そのものを返す（升・段の表の使い回しが効く）。旗 window.__CAB_NAMES_SKIP_HIDDEN === false で従来（全部の建物の名前）
+  const _cabNameShownRef = useRef({ L: null, 隠す: null, ids: null, out: null });
+  const _cabBldNameGeoShown = () => {
+    const L = _cabBldNameGeo();
+    if (typeof window !== 'undefined' && window.__CAB_NAMES_SKIP_HIDDEN === false) return L;
+    if (!_取込を隠す && !Object.keys(隠す).some(k => k.startsWith('bld:'))) return L;
+    const c = _cabNameShownRef.current;
+    if (c.L === L && c.隠す === 隠す && c.ids === _bldCanvasIdsAll && c.out) return c.out;
+    const out = L.filter(g => 建屋を見せるか(g.bid));
+    _cabNameShownRef.current = { L, 隠す, ids: _bldCanvasIdsAll, out };
+    return out;
+  };
+  if (typeof window !== 'undefined') window.__cabBldNameGeoShownForCheck = () => _cabBldNameGeoShown();   // 検査用（製品は読まない）
   const _bldById = useMemo(() => new Map((buildings || []).map(b => [b.id, b])), [buildings]);
   // 【並び順を保つ】部品の建物のうち、絵の建物より前に作ったもの（手で作った建物など）は絵の下に、後ろのもの（選んだ取り込み建物など）は絵の上に描く。
   //   全部を絵の上にすると、断面図・側面図で手で作った建物が取り込んだ建物の上に重なって色が変わる（検査で見つけた）
@@ -30662,7 +30678,8 @@ window.App = function App() {
             })()}
             {/* 【2026-09-22】選んでいる建屋の寸法（2Dビューと同じ _bldDimLabels で作る）。
                 高さの投影は proj が「グリッドpx」で受けるので _bldZPx でメートルから直してから渡す */}
-            {寸法を出す建屋() && (() => {
+            {/* 目で隠した建屋の寸法も3次元図には出さない（名前と同じ・2026-12-14。旗 __CAB_NAMES_SKIP_HIDDEN === false で従来） */}
+            {寸法を出す建屋() && ((typeof window !== 'undefined' && window.__CAB_NAMES_SKIP_HIDDEN === false) || 建屋を見せるか(selectedBld)) && (() => {
               // 【外形は ブロックの外形 1つから・2026-11-20】points を床の輪郭として直に読まない
               const _bs = flatBlocks.filter(b => b.buildingId === selectedBld)
                 .map((b, i) => ブロックの外形(b, i));
@@ -32123,7 +32140,7 @@ window.App = function App() {
             <StoreScope store={cabOccStore} render={() => <StoreScope store={nameFadeStore} render={() => <StoreScope store={hovBldStore} render={({ id: _hovBldIdNow }) => _描き控え('cabBldNames', (() => {
               // 入力が同じなら前回の部品を使う（_描き控え）。カメラ・窓の大きさ・建物名の元の形・出し方・マウスの下・選択・隠れの版・山・動かしているか・入力を受けるか
               const _bx = _cabBoxSize();
-              return [_camNow().join(','), cabSvgScale, _bx.w, _bx.h, _cabBldNameGeo(),
+              return [_camNow().join(','), cabSvgScale, _bx.w, _bx.h, _cabBldNameGeoShown(),
                 uiSettingValue(uiSettings, 'bldNameShow'), _hovBldIdNow, selectedBld, cabOccStore.get(), _cabHillActive(),
                 !!(typeof window !== 'undefined' && window.__cabMoving), _cabOccReady(), 置いた物が入力を受けるか(), _bldNameUnifiedOn(), _名前の出入りの数('cab'),
                 _cabNamesHiddenByOrbit()];
@@ -32157,7 +32174,7 @@ window.App = function App() {
                 //   出ている名前を建物に付いて動かすだけにする（位置を写し直すだけ）。止まったら毎回選び直す（今までと同じ）。
                 //   条件（出し方・当てた建物・選んだ建物・縮尺・建物の数）が変わったらすぐ選び直す。旗 window.__CAB_NAME_PICK_THROTTLE = false で従来
                 const _控N = _名前の選び控えRef.current;
-                const _条件N = [_mode, _hovBldIdNow, selectedBld, Math.round(_csc * 1000), _cabBldNameGeo().length, _網 ? 1 : 0, _距 ? 1 : 0, _uni ? 1 : 0].join('|');
+                const _条件N = [_mode, _hovBldIdNow, selectedBld, Math.round(_csc * 1000), _cabBldNameGeoShown().length, _網 ? 1 : 0, _距 ? 1 : 0, _uni ? 1 : 0].join('|');
                 const _間引く = typeof window !== 'undefined' && !!window.__cabMoving && window.__CAB_NAME_PICK_THROTTLE !== false
                   && !!_控N && _控N.条件 === _条件N && performance.now() - _控N.時 < 150;
                 // 【前ふるい・2026-12-07 ユーザー報告「（建物 12,707件で）移動開始が若干重い」】
@@ -32177,7 +32194,7 @@ window.App = function App() {
                 //   升がまるごと画面の中なら、名前を出せない建物（小さい・段がまだ）は位置を求めずに数えるだけにする（前ふるいと同じ数え方）。
                 //   候補の並びは元の並び（建物の列の順）に戻す＝選ばれる名前・数は従来と同じ。旗 window.__CAB_NAME_BUCKETS === false で従来（全部の建物を見る）
                 const _升で = !_間引く && !_dbg && !(typeof window !== 'undefined' && window.__CAB_NAME_BUCKETS === false);
-                const _名L = _間引く ? [] : _cabBldNameGeo();
+                const _名L = _間引く ? [] : _cabBldNameGeoShown();
                 const _候の番 = _升で ? [] : null;
                 const _見る列 = [];   // [番号, 升がまるごと画面の中か]
                 if (_升で) {
@@ -32238,7 +32255,7 @@ window.App = function App() {
                 // 付け根の表は隠れを見るときだけ作る（動かしている間は見ないのに、毎コマ全部の建物で作っていた・2026-12-07・旗は前ふるいと同じ）
                 //   付け根は建物の列の id→付け根の表（_bldNameGeoById・列が変わったときだけ作る）から引く（毎回全部の建物で表を作らない・2026-12-12・旗は升と同じ）
                 const _付け根の表で = _升で;
-                if (!_付け根の表で && !_間引く && _山 && (!_隠れ見ない || !_前)) for (const g of _cabBldNameGeo()) _山の付け根.set(g.bid, g);
+                if (!_付け根の表で && !_間引く && _山 && (!_隠れ見ない || !_前)) for (const g of _cabBldNameGeoShown()) _山の付け根.set(g.bid, g);
                 const _隠れ = _隠れ見ない ? null
                   : (it) => { const b = _cabFrontBldAt(it.q.x, it.q.y); if (b != null && b !== it.id) return true;
                       if (_山) { const g = _付け根の表で ? _bldNameGeoById(it.id) : _山の付け根.get(it.id); if (g && _cabHillHidesPt(g.cx, g.cy, _bldZPx(g.zTop))) return true; }
@@ -32265,7 +32282,9 @@ window.App = function App() {
                 if (typeof pdcNameFadeOn === 'function' && pdcNameFadeOn()) {
                   pdcEnsureNameFadeCss();
                   const _fr = pdcNameFadeTrack(_名前の出入りRef.current.cab, _出, performance.now(), (id) => {
-                    const g = _bldNameGeoById(id); if (!g) return null; const q = proj(g.cx, g.cy, _bldZPx(g.zTop));
+                    const g = _bldNameGeoById(id); if (!g) return null;
+                    if (!(typeof window !== 'undefined' && window.__CAB_NAMES_SKIP_HIDDEN === false) && !建屋を見せるか(id)) return null;   // 隠した建物の名前は消えていく間も出さない
+                    const q = proj(g.cx, g.cy, _bldZPx(g.zTop));
                     if (!(q.x > _vx0 && q.x < _vx1 && q.y > _vy0 && q.y < _vy1)) return null; return { q, x: q.x, y: q.y }; });
                   _描く = _fr.list; if (_fr.残り) _名前の出入りを予約('cab');
                 }
@@ -32310,7 +32329,7 @@ window.App = function App() {
               const _lmPin = _lmAll.show ? _lmAll : pdcLabelMetrics(1, cabSvgScale, true, { pxPerMeter: _ppm });
               const _out = { labels: [], cams: [] };
               let _数 = 0;
-              for (const g of _cabBldNameGeo()) {
+              for (const g of _cabBldNameGeoShown()) {
                 const _sel = selectedBld === g.bid;
                 if (!_lmAll.show && !_sel) continue;
                 const _lm = _sel ? _lmPin : _lmAll;
