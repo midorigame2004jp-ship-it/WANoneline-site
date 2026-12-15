@@ -83,13 +83,21 @@ const BC_WORDS = {
     'plane.offset': 'オフセット平面', 'plane.angle': '角度平面',
     'inspect.measure': '計測', 'inspect.interference': '干渉チェック',
     'insert.drawing': '図面を取り込む',
-    'sk.line': '線', 'sk.rect': '2点矩形', 'sk.circle': '中心と直径の円', 'sk.poly': '多角形',
-    'sk.arc3': '3点円弧', 'sk.arct': '接線円弧', 'sk.spline': 'スプライン',
-    'sk.mirror': 'スケッチのミラー', 'sk.pattern': 'スケッチのパターン', 'sk.profile': '断面の型を挿入',
+    // 【Fusion の名前・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.3】旧「線」「2点矩形」「中心と直径の円」「スケッチのミラー」「スケッチのパターン」。
+    //   組の行（▸ の先に種類が並ぶ）は 'sk.〜Group'。案内文の〔線〕の引用も〔線分〕に直した（検査 bld_ui_vocab の V3）
+    'sk.line': '線分', 'sk.rectGroup': '長方形', 'sk.rect': '2点指定の長方形', 'sk.rect3': '3点指定の長方形', 'sk.rectC': '中心の長方形',
+    'sk.circleGroup': '円', 'sk.circle': '中心と直径で円', 'sk.circle2': '2点円', 'sk.circle3': '3点円', 'sk.circleT2': '2接線円', 'sk.circleT3': '3接線円',
+    'sk.arcGroup': '円弧', 'sk.arc3': '3点円弧', 'sk.arcC': '中心点円弧', 'sk.arct': '接線円弧',
+    'sk.polygonGroup': 'ポリゴン', 'sk.polygonOut': '外接ポリゴン', 'sk.polygonIn': '内接ポリゴン', 'sk.polygonEdge': 'エッジ ポリゴン',
+    'sk.ellipse': '楕円', 'sk.slot': 'スロット', 'sk.spline': 'スプライン', 'sk.conic': '円錐曲線', 'sk.point': '点', 'sk.text': '文字',
+    'sk.mirror': 'ミラー', 'sk.circPattern': '円形状パターン', 'sk.pattern': '矩形状パターン', 'sk.project': '投影/取り込み',
+    'sk.dimension': 'スケッチ寸法', 'sk.poly': '多角形', 'sk.profile': '断面の型を挿入',
     'sk.offset': 'オフセット', 'sk.trim': 'トリム', 'sk.extend': '延長',
     'sk.coincident': '一致', 'sk.hv': '水平/垂直', 'sk.parallel': '平行', 'sk.perpendicular': '直交',
     'sk.fix': '固定', 'sk.measure': '計測',
-    'sketch.finish': '✓ スケッチを終了',
+    // 【2026-12-14】Fusion の名前は「スケッチを終了」。✓ は絵（ボタンが名前の前に描く）。
+    //   名前に ✓ を含めていたので、案内文の〔スケッチを終了〕の引用が語彙表と食い違っていた（検査 bld_ui_vocab の V3・以前から）
+    'sketch.finish': 'スケッチを終了',
   },
   // ── 設定窓（押し出し・回転などを押すと右に出る窓・段U-3・2026-12-02）──
   //   欄の名前（Fusion 360 の並び）。並び・どの欄を出すかの正は src/fusionCommandDialog.jsx の台帳 FUSION_DIALOGS、

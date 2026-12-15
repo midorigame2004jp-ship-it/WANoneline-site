@@ -5062,6 +5062,12 @@ window.App = function App() {
   const [arc3Pending, setArc3Pending] = useState(null);
   // 長方形・円の道具の1点目の控え（長方形＝1つ目の角／円＝中心）。{ 形: 'rect'|'circle', 始: {x,y} }
   const [形の控え, set形の控え] = useState(null);
+  // 【長方形・円の寸法の欄・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.4】1点目を打った後に出る幅・高さ（円は直径）の欄に打った文字。
+  //   { 幅, 高さ, 直径, 焦点: '幅'|'高さ'|'直径' }。打った値は2点目を決める（形の2点目）。中身は「形の2点目」の節
+  const [形の寸法, set形の寸法] = useState(null);
+  // 【スケッチ パレット・方眼・2026-12-14 1.2】パレットを開いているか・方眼を出すか（パレットの〔スケッチ グリッド〕）。見た目だけなので取り消し・保存には入れない
+  const [スケッチの方眼, setスケッチの方眼] = useState(true);
+  const [パレット開, setパレット開] = useState(true);
   // 【スケッチの線の一覧・段1-d・2026-12-09 ユーザー裁定「Fusion と同じ作り」】
   //   スケッチは何本も線を持ち、線で囲まれた所が面（プロファイル）になる。閉じた輪郭も、終えた開いた線も、ここへ入る（描きかけの線も面に数える・下の _描きかけも面にするか）。
   //   引き抜き・回す・オフセットなどが読む「輪郭」（polyPoints＋sketchDone）は、ここから選んだ面（下流は今のまま）。
@@ -5726,7 +5732,7 @@ window.App = function App() {
     { const k = 修正の道具中(); if (k) return 修正の道具[k].行き先; }   // 'トリム' / '延長'
     // 【スケッチを終えた後は描かない・2026-12-11 ユーザー報告「スケッチを終了するボタンを押した時、まだ多角形を作るモードが継続される」】
     //   〔スケッチを終了〕の後も、図をクリックすると次の輪郭の点が入っていた（行き先が '新しい輪郭' のまま）。
-    //   Fusion と同じく、終えた後のクリックは面を選ぶだけ（押し出しなどに使う面を選び直す）。描くには〔線〕などの道具か〔スケッチを編集〕。
+    //   Fusion と同じく、終えた後のクリックは面を選ぶだけ（押し出しなどに使う面を選び直す）。描くには〔線分〕などの道具か〔スケッチを編集〕。
     //   押し出しなどの設定窓が開いている間（回すの軸・沿わせるの通りを除く）は、クリックで何も描かない。
     //   旗 window.__SKETCH_FINISHED_NO_DRAW = false で従来
     if (sketchFinished && _スケッチの終了で残すか() && _複数の線か() && sweepProfile === 'draw'
@@ -5836,7 +5842,7 @@ window.App = function App() {
       const e = sketchExpand(r.点ら, { closed: true }).map(写像); return e.length >= 3 ? e.concat([e[0]]) : null; })();
     // 【形の道具の下見】1点目を控えた後、マウスまでの長方形・円を点線で出す（クリックと同じ 形の点ら を読む）
     const 形控 = 有効な形の控え();
-    const 下見形 = (() => { if (!形控 || !候補) return null; const ps = 形の点ら(形控.形, 形控.始, 候補);
+    const 下見形 = (() => { if (!形控 || !候補) return null; const ps = 形の点ら(形控.形, 形控.始, 形の2点目(形控.形, 形控.始, 候補));
       if (!ps) return null; const e = _展開(ps, true).map(写像); return e.length >= 3 ? e.concat([e[0]]) : null; })();
     const 形の始 = 形控 ? 写像(形控.始) : null;
     // 【閉じる前も半透明の面を出す・2026-12-08 ユーザー指示「半透明の形で見えるようにして」】3次元図の面は閉じてから出す（建物の数で重くならないよう）が、
@@ -6015,6 +6021,9 @@ window.App = function App() {
     //   閉じた輪郭がある時は次の輪郭を始める（線のクリックと同じ）。旗 window.__SKETCH_SHAPE_TOOLS = false で出さない
     rect:    { 名: '▭ 長方形', 説明: '対角の2点で長方形の輪郭を描きます', 形: true,
                使える: () => polyPoints.length === 0 || sketchDone || _描きかけも面にするか() },
+    // 【中心の長方形・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.3】Fusion の〔長方形 ▸ 中心の長方形〕。中心と角の2点（形の点ら で2点指定に直す）
+    rectC:   { 名: '▭ 中心の長方形', 説明: '中心と、角の1点で長方形の輪郭を描きます', 形: true,
+               使える: () => polyPoints.length === 0 || sketchDone || _描きかけも面にするか() },
     circle:  { 名: '◯ 円', 説明: '中心と、円の上の1点で円の輪郭を描きます', 形: true,
                使える: () => polyPoints.length === 0 || sketchDone || _描きかけも面にするか() },
   };
@@ -6097,6 +6106,8 @@ window.App = function App() {
   // 2点から輪郭の頂点を作る（下書きとクリックが同じこれを読む）。作れなければ null
   const 形の点ら = (形, a, b) => {
     if (!a || !b) return null;
+    // 中心の長方形＝中心 a から角 b の反対の角を求め、2点指定と同じ並びにする（並び・面の向きを2点指定と同じにする）
+    if (形 === 'rectC') return 形の点ら('rect', { x: 2 * a.x - b.x, y: 2 * a.y - b.y }, b);
     if (形 === 'rect') {
       if (Math.abs(b.x - a.x) < MINOR * 0.4 || Math.abs(b.y - a.y) < MINOR * 0.4) return null;
       return [{ x: a.x, y: a.y }, { x: b.x, y: a.y }, { x: b.x, y: b.y }, { x: a.x, y: b.y }];
@@ -6105,6 +6116,30 @@ window.App = function App() {
     // 半円2つ（膨らみ 1＝中心角180°）。左→右、右→左 とも面の座標で u→v 回り
     return [{ x: a.x - r, y: a.y, b: 1 }, { x: a.x + r, y: a.y, b: 1 }];
   };
+  // ════ 形の2点目（打った寸法で2点目を決める）・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.4 ════
+  //   Fusion は長方形の1点目を打つと、幅・高さの欄（円は直径）が出て、打てばその寸法になる（打っていない方はマウスのまま）。
+  //   下書き・2点目のクリック・欄の Enter がこの1つを読む（別々に書くと「見えている形と出来る形」が食い違う）。
+  //   打つ値は設定の長さの単位（m・cm・mm）。向きはマウスのいる側。中心の長方形は中心から半分ずつ。
+  //   旗 window.__RECT_DIM_INPUT = false で従来（欄を出さない・マウスの点のまま）
+  const _形の寸法か = () => !(typeof window !== 'undefined' && window.__RECT_DIM_INPUT === false);
+  const _打った長さ = (s) => {   // 打った文字 → 作業平面の長さ（グリッド）。打っていない・0以下なら null
+    const v = _数に読む(s); if (!(Number.isFinite(v) && v > 0)) return null;
+    const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+    return v / ((長さの単位() && 長さの単位().倍) || 1) / mpp;
+  };
+  const 形の2点目 = (形, 始, m) => {
+    const d = 形の寸法;
+    if (!d || !_形の寸法か() || !始 || !m) return m;
+    if (形 === 'circle') {
+      const D = _打った長さ(d.直径); if (D == null) return m;
+      const dx = m.x - 始.x, dy = m.y - 始.y, L = Math.hypot(dx, dy), r = D / 2;
+      return L > 1e-9 ? { x: 始.x + dx / L * r, y: 始.y + dy / L * r } : { x: 始.x + r, y: 始.y };
+    }
+    const 半 = 形 === 'rectC' ? 0.5 : 1;
+    const W = _打った長さ(d.幅), H = _打った長さ(d.高さ);
+    const sx = (m.x - 始.x) < 0 ? -1 : 1, sy = (m.y - 始.y) < 0 ? -1 : 1;
+    return { x: W != null ? 始.x + sx * W * 半 : m.x, y: H != null ? 始.y + sy * H * 半 : m.y };
+  };
   const 形の道具でクリック = (sp, 形) => {
     const 控 = 有効な形の控え();
     if (!控) {
@@ -6112,8 +6147,10 @@ window.App = function App() {
       set形の控え({ 形, 始: { x: sp.x, y: sp.y } });
       return '控えた';
     }
+    sp = 形の2点目(形, 控.始, sp);   // 打った寸法があればその寸法（1.4）
     const 点ら = 形の点ら(形, 控.始, sp);
     if (!点ら) { _作図の案内(形 === 'rect' ? '幅か高さが0です。対角の角をクリックしてください'
+      : 形 === 'rectC' ? '幅か高さが0です。中心から斜めに離れた角をクリックしてください'
       : '半径が0です。中心から離れた点をクリックしてください'); return '作れない'; }
     set形の控え(null);
     _末尾は打ち込みRef.current = true;   // 閉じるときの「始点の近くの末尾点を落とす」（ダブルクリックの残り）を当てない
@@ -6618,7 +6655,26 @@ window.App = function App() {
   };
   useEffect(() => {
     const onKey = (e) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // 【長方形・円の寸法の欄・1.4】1点目の後は、数字・Backspace・Tab（欄を移る）・Enter（その寸法で置く）を欄が受ける。受け口はこの1つ
+      //   （欄に焦点を移さない＝図のクリック・Esc〔道具を抜ける〕は今まで通り）
+      { const 控 = 形の寸法 && _形の寸法か() ? 有効な形の控え() : null;
+        if (控 && !(typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target))) {
+          const 焦 = 形の寸法.焦点, 今 = String(形の寸法[焦] || '');
+          const 字 = e.repeat ? null : _打ち始めの字(e);
+          let 次 = null;
+          if (字) 次 = Object.assign({}, 形の寸法, { [焦]: 今 + 字 });
+          else if (e.key === 'Backspace') 次 = Object.assign({}, 形の寸法, { [焦]: 今.slice(0, -1) });
+          else if (e.key === 'Tab' && !e.repeat) 次 = Object.assign({}, 形の寸法, { 焦点: 控.形 === 'circle' ? '直径' : (焦 === '幅' ? '高さ' : '幅') });
+          else if (e.key === 'Enter' && !e.repeat) {
+            const m = _今のマウス() || { x: 控.始.x + 1, y: 控.始.y + 1 };
+            e.preventDefault(); e.stopPropagation();
+            形の道具でクリック(m, 控.形);
+            return;
+          }
+          if (次) { e.preventDefault(); e.stopPropagation(); set形の寸法(次); return; }
+        } }
+      if (e.repeat) return;
       if (sketchNum && sketchNum.kind === 'length') return;   // 開いている小窓が受ける
       if (!寸法を打てるか()) return;
       if (typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target)) return;
@@ -7710,7 +7766,7 @@ window.App = function App() {
       setPolyPoints([]);
     } else if (!sketchDone && 点.length === 1) setPolyPoints([]);
     setPolyMousePos(null); setArc3Pending(null); set形の控え(null);
-    if (修正の道具[sketchSegTool]) setSketchSegTool('line');   // トリムも Esc で抜ける（次に〔線〕などを押すまで面を選ぶ）
+    if (修正の道具[sketchSegTool]) setSketchSegTool('line');   // トリムも Esc で抜ける（次に〔線分〕などを押すまで面を選ぶ）
     setSketchPendingOp(null);   // 押し出しなどを押して面を待っていたらやめる
     setSketchSelecting(true);
     e.preventDefault();
@@ -8263,7 +8319,7 @@ window.App = function App() {
   //   矢印ハンドルから掴んでも、**面をそのまま掴んでも**同じ値で始める。
   //   2通りに書くと片方だけ直す事故が必ず起きる（CLAUDE.md）。
   //   【換算は操作別】引き抜く＝法線方向への射影／回す＝軸まわりの角度差。
-  // 【段1-d・面の中も描ける・2026-12-09】線を何本も持つ作りでは、面ができた直後も〔線〕などの描く道具が生きている。
+  // 【段1-d・面の中も描ける・2026-12-09】線を何本も持つ作りでは、面ができた直後も〔線分〕などの描く道具が生きている。
   //   旧は面ができたらその面を押すとすぐ掴んで引き抜き（2026-10-13 のご裁定）、面の中に点を打てなかった（延長の検査で発覚）。
   //   描く道具が生きている間は「押したまま5画素動かしたら掴む／動かさずに離したら点を打つ」に分ける（掴んで引っ張れるのはそのまま）。
   //   押し出しなどの設定窓が開いている間・面を選ぶ状態（Esc の後）は従来どおりすぐ掴む。旗 window.__SKETCH_FACE_CLICK_DRAWS = false で従来
@@ -13670,6 +13726,88 @@ window.App = function App() {
     const k = (v && typeof v === 'object') ? (v.kind === 'base' ? v.axis : null) : v;
     const c = WORKPLANE_CAM[k];
     if (c) setCamAnglesSafe(c.az, c.el); };
+  // ════ カメラを回して向ける（動きは1か所）・2026-12-14 ════
+  //   ビューキューブのクリック（下の gizmo）と、スケッチの平面への正対・戻り（Fusion の「スケッチを見る」）が同じこれを呼ぶ。
+  //   画面の真ん中に映っていた点は、回している間も真ん中のまま（pickOrbitPivot＋panForPivot）。角度は近い方へ回る（±π の折り返し）。
+  //   動いている間に中ボタン・ホイールなどで止められるよう、止める口（cab3dAnimCancelRef）に登録する。
+  //   時間 0 ならその場で置く。終わったら 済んだ() を呼ぶ（止められたときは呼ばない）
+  const カメラを回して向ける = (az1, el1, 時間, 済んだ) => {
+    if (!Number.isFinite(az1) || !Number.isFinite(el1)) return false;
+    if (cab3dAnimCancelRef.current) cab3dAnimCancelRef.current();
+    const az0 = camAzRef.current, el0 = camElRef.current;
+    let dAz = az1 - az0;
+    while (dAz > Math.PI) dAz -= 2 * Math.PI;
+    while (dAz < -Math.PI) dAz += 2 * Math.PI;
+    const dEl = el1 - el0;
+    if (Math.abs(dAz) < 1e-4 && Math.abs(dEl) < 1e-4) { if (済んだ) 済んだ(); return true; }
+    const zm = camZoomRef.current;
+    const piv = pickOrbitPivot(CAB_W / 2, CAB_H / 2, az0, el0, zm, camPanXRef.current, camPanYRef.current, placedPanelsRef.current);
+    const pivScr = project3D(piv.x, piv.y, piv.z, az0, el0, zm, camPanXRef.current, camPanYRef.current);
+    const 置く = (t) => { const az = az0 + dAz * t, el = el0 + dEl * t;
+      const pan = panForPivot(piv.x, piv.y, piv.z, az, el, camZoomRef.current, pivScr.x, pivScr.y);
+      if (setCamAnglesSafe(az, el)) setCamPanSafe(pan.panX, pan.panY); };
+    if (!(時間 > 0)) { 置く(1); if (済んだ) 済んだ(); return true; }
+    const t0 = performance.now();
+    let 止めた = false;
+    const 止める = () => { 止めた = true; };
+    cab3dAnimCancelRef.current = 止める;
+    const 片付け = () => { if (cab3dAnimCancelRef.current === 止める) cab3dAnimCancelRef.current = null; };
+    const step = (now) => {
+      if (止めた || (cabDragStore && cabDragStore.get().panning)) { 片付け(); return; }
+      const t = Math.min(1, (now - t0) / 時間);
+      置く(t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t);
+      if (t < 1) requestAnimationFrame(step);
+      else { 片付け(); if (済んだ) 済んだ(); }
+    };
+    requestAnimationFrame(step);
+    return true;
+  };
+  // 【控えた視点そのものへ戻す・2026-12-14】向き・見ている位置（パン）・拡大を、控えた値へ同じ割合で動かす（Fusion の〔スケッチを終了〕と同じ）。
+  //   カメラを回して向ける（画面の真ん中を保って回す）で行って戻ると、真ん中の下にある物が変わって見ている位置が少しずつずれた（実測：
+  //   斜めの検査 bld_oblique_live O6 で、押す面が窓の外へ出た）。戻すときは控えた視点を正とする。v＝{ az, el, panX, panY, zoom }
+  const カメラを視点へ = (v, 時間, 済んだ) => {
+    if (!v || !Number.isFinite(v.az) || !Number.isFinite(v.el)) return false;
+    if (cab3dAnimCancelRef.current) cab3dAnimCancelRef.current();
+    const a0 = { az: camAzRef.current, el: camElRef.current, px: camPanXRef.current, py: camPanYRef.current, z: camZoomRef.current };
+    let dAz = v.az - a0.az; while (dAz > Math.PI) dAz -= 2 * Math.PI; while (dAz < -Math.PI) dAz += 2 * Math.PI;
+    const 先 = { px: Number.isFinite(v.panX) ? v.panX : a0.px, py: Number.isFinite(v.panY) ? v.panY : a0.py, z: (v.zoom > 0) ? v.zoom : a0.z };
+    const 置く = (t) => { setCamAnglesSafe(a0.az + dAz * t, a0.el + (v.el - a0.el) * t);
+      if (先.z !== a0.z) setCamZoomSafe(a0.z * Math.pow(先.z / a0.z, t));
+      setCamPanSafe(a0.px + (先.px - a0.px) * t, a0.py + (先.py - a0.py) * t); };
+    if (!(時間 > 0)) { 置く(1); if (済んだ) 済んだ(); return true; }
+    const t0 = performance.now(); let 止めた = false; const 止める = () => { 止めた = true; };
+    cab3dAnimCancelRef.current = 止める;
+    const 片付け = () => { if (cab3dAnimCancelRef.current === 止める) cab3dAnimCancelRef.current = null; };
+    const step = (now) => {
+      if (止めた || (cabDragStore && cabDragStore.get().panning)) { 片付け(); return; }
+      const t = Math.min(1, (now - t0) / 時間);
+      置く(t < 0.5 ? 2 * t * t : -1 + (4 - 2 * t) * t);
+      if (t < 1) requestAnimationFrame(step); else { 片付け(); if (済んだ) 済んだ(); }
+    };
+    requestAnimationFrame(step);
+    return true;
+  };
+  // 【平面に正対する向き・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.2】Fusion は〔スケッチを作成〕で平面を選ぶと、カメラがその平面を
+  //   真正面から見る向きへ回る（スケッチを見る）。平面の法線のうち、いまカメラがいる側の向きから見る（裏へ回り込まない）。
+  //   水平な面（上から）は方位を 0（平面図と同じ向き＝北が上）にする。正対できない記録なら null
+  const 平面に正対する向き = (rec) => {
+    const f = (rec && rec.kind !== 'pick') ? 作業平面の枠(rec, sweepBaseM) : null;
+    if (!f || !f.n) return null;
+    const az0 = camAzRef.current, el0 = camElRef.current;
+    // カメラへ向かう向き（makeProjector の奥行きが減る向き・x,y はグリッド・z は上）
+    const c = { x: -Math.sin(az0) * Math.cos(el0), y: Math.cos(az0) * Math.cos(el0), z: Math.sin(el0) };
+    let n = f.n; const L = Math.hypot(n.x, n.y, n.z) || 1; n = { x: n.x / L, y: n.y / L, z: n.z / L };
+    if (n.x * c.x + n.y * c.y + n.z * c.z < 0) n = { x: -n.x, y: -n.y, z: -n.z };
+    const el = Math.asin(Math.max(-1, Math.min(1, n.z)));
+    const az = (Math.hypot(n.x, n.y) < 1e-6) ? 0 : Math.atan2(-n.x, n.y);
+    return { az, el };
+  };
+  //   旗 window.__SKETCH_LOOK_AT = false で従来（描ける向きならカメラは動かさない＝2026-10-13 裁定のまま）
+  const _スケッチを見るか = () => !(typeof window !== 'undefined' && window.__SKETCH_LOOK_AT === false);
+  const _正対の予約Ref = useRef(false);   // 3次元図の入口（平面を選んだ・スケッチを編集）で立てる。スケッチに入ったときの見張りが読んで消す
+  const _正対の控えRef = useRef(null);    // 正対する前の向き { az, el }。スケッチから出たら戻す
+  const _戻る途中Ref = useRef(null);      // 戻す動きの行き先（動いている間にもう一度入ったら、これを控えにする）
+  const _向けの動きRef = useRef(null);    // 平面へ向ける動きの止め口（それが走っている間は「利用者が自分で回した」と見ない）
   // 【カメラから作業平面を導かない・2026-10-13 ユーザー裁定／Codex監査 01a135be】
   //   旧: 作図面を導く(az,el)（±0.06rad で6方向に正対していないと null）。
   //     正対必須だと ①斜めから描けない ②必ず法線が画面で潰れる。②のせいで
@@ -13678,7 +13816,9 @@ window.App = function App() {
   //   新: **作業平面の正は bldDrawView だけ**（二重権威を作らない・Codex）。
   //     画面の点は正投影レイ cabScreenRay（src/geometry.js）と作業平面の交点で解く。
   //     斜めでも解ける＝Fusion と同じ「面を作る→視点を斜めに→引っ張る」ができる。
-  const 作業平面の名 = { plan: 'X-Y（上から）', elev: 'X-Z（正面）', side: 'Y-Z（横）' };
+  // 【名前は Fusion と同じ「XY」「XZ」「YZ」・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.1】旧「X-Y（上から）」「X-Z（正面）」「Y-Z（横）」。
+  //   図の四角・ブラウザの原点の行・設定窓の〔平面〕欄・案内がこの1か所を読む
+  const 作業平面の名 = { plan: 'XY', elev: 'XZ', side: 'YZ' };
   // 【平面に対する視線の傾き・軸ごとに見る（Codex）】
   //   ray の ox/oy/dx/dy はグリッドpx、ozM/dzM はメートル。単位が混ざるので
   //   一般の内積は意味を持たない。平面ごとに**その法線軸の成分だけ**見る。
@@ -13738,6 +13878,28 @@ window.App = function App() {
   const 基本平面の四角 = (axis, 下端M) => {
     const 角 = 基本平面の角(axis, 下端M); if (!角) return null;
     return 角.map(r => proj(r.x, r.y, _bldZPx(r.z)));
+  };
+  // 【面を選ぶ間の3平面は原点に小さく・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.1】Fusion は〔スケッチを作成〕で、3平面が交わる点（原点）から
+  //   X・Y・Z の正の向きへ小さな四角を出す（画面の上でいつも同じくらいの大きさ）。配置図の3平面が交わる点は敷地の真ん中の地面
+  //   （正面＝敷地の南北の真ん中・横＝東西の真ん中を通る）。Y の正は北（3次元図の Y＝グリッドの −y）。
+  //   大きさは窓の短い辺の 18%（どの向き・倍率でも、3平面のうち一番長く写る辺がこの長さ）。
+  //   ブラウザの目で出す原点の平面（並べ順の控えがある）は変えない。旗 window.__BASE_PLANES_AT_ORIGIN = false で従来（敷地の 30%・真ん中）
+  const _面選びの平面は原点にか = () => !(typeof window !== 'undefined' && window.__BASE_PLANES_AT_ORIGIN === false);
+  const 面選びの四角 = (axis, 下端M) => {
+    if (!_面選びの平面は原点にか()) return 基本平面の四角(axis, 下端M);
+    const f = 作業平面の枠({ kind: 'base', axis }, 下端M != null ? 下端M : sweepBaseM); if (!f) return null;
+    const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+    const cx = TW / 2, cy = TH / 2, z0 = f.o.z;   // 交わる点（グリッド空間・z もグリッド）
+    const 写す = (x, y, z) => proj(x, y, _bldZPx(z * mpp));
+    const o = 写す(cx, cy, z0); if (!o) return null;
+    const 長さ = (q) => q ? Math.hypot(q.x - o.x, q.y - o.y) : 0;
+    const 画素 = Math.max(長さ(写す(cx + 1, cy, z0)), 長さ(写す(cx, cy - 1, z0)), 長さ(写す(cx, cy, z0 + 1)));
+    if (!(画素 > 1e-9)) return null;
+    const S = 0.18 * Math.min(CAB_W, CAB_H) / 画素;
+    const 面の点 = axis === 'plan' ? [[cx, cy], [cx + S, cy], [cx + S, cy - S], [cx, cy - S]]
+      : axis === 'elev' ? [[cx, 0], [cx + S, 0], [cx + S, S], [cx, S]]
+      : [[cy, 0], [cy - S, 0], [cy - S, S], [cy, S]];
+    return 面の点.map(([u, v]) => { const r = 面の点を立体へ({ x: u, y: v }, f); return proj(r.x, r.y, _bldZPx(r.z)); });
   };
   // ════ 作業平面（オフセット平面）・段U-4・2026-12-03 ════
   //   基本の3平面の四角と同じ大きさ（敷地の短い辺の30%）。単位はグリッド空間（z もグリッド）
@@ -13868,14 +14030,17 @@ window.App = function App() {
       return '元';
     }
     // 【平面を選んだら道具は何も押されていない（D）・2026-12-13 ユーザー裁定「差はすべてfusion360と同じにする」差2】
-    //   Fusion は〔スケッチを作成〕で平面を選ぶと、スケッチのタブが出るだけで道具は押されていない。〔線〕(L)・〔長方形〕(R) などを押してから描く。
-    //   旧は〔線〕が押された状態（C）で始まり、クリックですぐ点が入った。〔スケッチを作成〕から入った面選び（作図を抜ける）のときだけ。
-    //   旗 window.__PLANE_PICK_NO_TOOL = false で従来（〔線〕が押された状態）
+    //   Fusion は〔スケッチを作成〕で平面を選ぶと、スケッチのタブが出るだけで道具は押されていない。〔線分〕(L)・〔長方形〕(R) などを押してから描く。
+    //   旧は〔線分〕が押された状態（C）で始まり、クリックですぐ点が入った。〔スケッチを作成〕から入った面選び（作図を抜ける）のときだけ。
+    //   旗 window.__PLANE_PICK_NO_TOOL = false で従来（〔線分〕が押された状態）
     const スケッチの面選び = !!(作業平面 && 作業平面.kind === 'pick' && 作業平面.作図を抜ける);
     set作業平面(rec);
     if (スケッチの面選び && _複数の線か() && !(typeof window !== 'undefined' && window.__PLANE_PICK_NO_TOOL === false)) {
       setSketchSelecting(true); setSketchPolyTool(false); setArc3Pending(null); set形の控え(null);
     }
+    // 【平面を選んだらその平面を真正面から見る・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.2】回すのはスケッチに入ったときの見張り
+    //   （下の「スケッチを見る」）1か所。ここは予約だけ立てる。呼び手の「描けない向きなら傾ける」は通らない（2回動かさない）
+    if (スケッチの面選び && _スケッチを見るか()) { _正対の予約Ref.current = true; return '正対する'; }
     return '作業平面';
   };
   //   【高さ zM を渡せる・2026-10-15】回す角度を「回転が起きる水平面」の上で測るのに、
@@ -14757,30 +14922,8 @@ window.App = function App() {
               // アニメーション開始と同時にface-aligned確定（アニメーション中でも直接ドラッグ可）
               clickedFaceRef.current = hit.id;
               faceAlignedRef.current = true;
-              const az0 = camAzRef.current, el0 = camElRef.current;
-              // 回転前に画面中心に映っていた3D点をpivotとし、回転中〜回転後も画面中心に固定する
-              // （中ボタンオービット・ギズモドラッグと同じ pickOrbitPivot + panForPivot パターン）
-              const piv = pickOrbitPivot(CAB_W / 2, CAB_H / 2, az0, el0,
-                camZoomRef.current, camPanXRef.current, camPanYRef.current, placedPanelsRef.current);
-              // pivotは画面中心レイ上にあるため開始時の投影位置は厳密に画面中心（明示計算で堅牢化）
-              const pivScr = project3D(piv.x, piv.y, piv.z, az0, el0,
-                camZoomRef.current, camPanXRef.current, camPanYRef.current);
-              const t0 = performance.now(), dur = 450;
-              // 既存アニメーションのキャンセル機構に登録（中ボタンドラッグ・ホイール操作等で自動中断させる）
-              if (cab3dAnimCancelRef.current) cab3dAnimCancelRef.current();
-              let _cancelled = false;
-              cab3dAnimCancelRef.current = () => { _cancelled = true; };
-              const step = (now) => {
-                if (_cancelled || cabDragStore.get().panning) { cab3dAnimCancelRef.current = null; return; }
-                const t = Math.min(1, (now - t0) / dur);
-                const e2 = t < 0.5 ? 2*t*t : -1+(4-2*t)*t;
-                const az = az0 + dAz * e2, el = el0 + dEl * e2;
-                const pan = panForPivot(piv.x, piv.y, piv.z, az, el, camZoomRef.current, pivScr.x, pivScr.y);
-                if (setCamAnglesSafe(az, el)) setCamPanSafe(pan.panX, pan.panY);
-                if (t < 1) requestAnimationFrame(step);
-                else cab3dAnimCancelRef.current = null;
-              };
-              requestAnimationFrame(step);
+              // 回転前に画面中心に映っていた3D点を中心に回す・中ボタンやホイールで止まる（動きは カメラを回して向ける 1か所・2026-12-14）
+              カメラを回して向ける(camAzRef.current + dAz, faceEl, 450);
             }
           }
           gizmoInteractionRef.current = null;
@@ -14920,6 +15063,9 @@ window.App = function App() {
   };
   // 観測（製品は読まない・段1-d）: 作業平面の上の点 → 3次元図の画面の位置（クリックする所を検査が求める）
   if (typeof window !== 'undefined') window.__sketchPtToClientForCheck = (p) => { const t = _作図点を3次元図へ(p); return t ? _cabViewToClient(t.x, t.y) : null; };
+  // 観測（製品は読まない・2026-12-14）: 図の点（x,y＝グリッド・z＝メートル）→ 3次元図の画面の位置。
+  //   スケッチを終えた後（作業平面が無い）も、描いた形が今どこに写っているかを検査が求める（スケッチの中はカメラが平面を向くため）
+  if (typeof window !== 'undefined') window.__worldPtToClientForCheck = (x, y, zM) => { const t = proj(x, y, _bldZPx(zM || 0)); return t ? _cabViewToClient(t.x, t.y) : null; };
 
   // pushpull矢印ドラッグ: 矢印先端をドラッグして面をpushpull
   useEffect(() => {
@@ -24976,14 +25122,14 @@ window.App = function App() {
   //   作りかけの形は残し（〔✓ 終える〕と同じ）、輪郭は描き直し、断面は「図に描く」にする（Fusion と同じ）
   const スケッチを始める = () => {
     // 【描きかけを捨てるときは知らせる・2026-12-09 ユーザー報告「長方形書いても線を選択したら長方形が消える」】
-    //   主な原因は、閉じるとソリッドのタブへ移り〔線〕が見えなかったこと（閉じてもスケッチのタブのままにした・fusionToolbar の スケッチ中）。
+    //   主な原因は、閉じるとソリッドのタブへ移り〔線分〕が見えなかったこと（閉じてもスケッチのタブのままにした・fusionToolbar の スケッチ中）。
     //   〔スケッチを作成〕は「描き直す」入口でもある（段U-5 で〔✕ 描き直す〕の代わり）ので捨てて始め直すのは変えない。
     //   ただし黙って消さず「Ctrl+Z で戻せます」と知らせる（取り消しの帳簿に1段積まれるので戻る）。
     //   旗 window.__SKETCH_CREATE_KEEPS = true で捨てずにスケッチのタブへ戻す（比べる用）
     const _描きかけ = _複数の線か() && bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw' && !sweepMode
       && !!((sketchCurves || []).length || (polyPoints || []).length || sketchDone);
     if (_描きかけ && typeof window !== 'undefined' && window.__SKETCH_CREATE_KEEPS === true) {
-      const 文 = 'いま描いているスケッチがあります。描き足すには〔スケッチ〕タブの〔線〕〔長方形〕など。新しく始めるときは図を右クリック（描き直し）';
+      const 文 = 'いま描いているスケッチがあります。描き足すには〔スケッチ〕タブの〔線分〕〔長方形〕など。新しく始めるときは図を右クリック（描き直し）';
       _作図の案内(文);
       return { スケッチへ: true, 文 };
     }
@@ -25020,6 +25166,52 @@ window.App = function App() {
   //   旗 window.__NO_EDIT_DURING_COMMAND = false で従来
   const コマンド中か = () => !(typeof window !== 'undefined' && window.__NO_EDIT_DURING_COMMAND === false)
     && !!(設定窓を出すか() || 有効な保留の操作() || 構築面の作成 || 輪郭オフセット || (ppSess && _プレスプルを窓でするか()) || しまった面待ち || 原形の作成 || 移動の作成);
+  // ════ スケッチを見る・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.2・1.5 ════
+  //   Fusion は平面を選ぶ（〔スケッチを編集〕も）とカメラがその平面を真正面から見る向きへ回り、〔スケッチを終了〕で元の向きに戻る。
+  //   入る・出るは「スケッチの中か」（スケッチのタブが出ている間と同じ条件）の移り変わり1か所で見る。出口は入口ごとに書かない
+  //   （〔スケッチを終了〕・押し出しなどで自動で終わる・新しいスケッチ・取り消し のどれでも戻る）。
+  //   入るときに回すのは3次元図の入口で予約したときだけ（平面図の古い行で描くときに3次元図を回さない）。
+  //   コマンド（押し出しなど）に入って出たときは、矢印をすぐ引けるよう動かさずに戻す（動いている間は矢印が潰れて掴めない）。
+  //   2026-10-13 の裁定「描ける向きならカメラは動かさない」はこの回答と UI_FUSION_SPEC §0 #6（Fusion を優先）で上書きした。
+  //   正対すると押し出しの矢印が画面で潰れて引けない問題（10-13 の理由）は、押し出しはスケッチを終えてから＝元の向きに戻ってから使うので起きない
+  const _スケッチの中 = !!(bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw' && 作業平面 && 作業平面.kind !== 'pick'
+    && !(sketchFinished && _スケッチの終了で残すか()) && !sweepMode && !しまった面待ち);
+  useEffect(() => {
+    if (_スケッチの中) {
+      if (!_正対の予約Ref.current) return;
+      _正対の予約Ref.current = false;
+      if (!_スケッチを見るか()) return;
+      const 向き = 平面に正対する向き(作業平面); if (!向き) return;
+      // 控えは無いときだけ取る（スケッチの中で選び直しても、戻り先は最初の向きのまま）。戻している途中なら戻り先を控えにする
+      if (!_正対の控えRef.current) _正対の控えRef.current = _戻る途中Ref.current
+        || { az: camAzRef.current, el: camElRef.current, panX: camPanXRef.current, panY: camPanYRef.current, zoom: camZoomRef.current };
+      // 向けた先も控える（終わるときに、利用者がスケッチの中で自分で回したかを見るため）
+      _正対の控えRef.current = Object.assign({}, _正対の控えRef.current, { 的: { az: 向き.az, el: 向き.el } });
+      _戻る途中Ref.current = null;
+      カメラを回して向ける(向き.az, 向き.el, 450);
+      _向けの動きRef.current = cab3dAnimCancelRef.current;   // この向ける動きが走っている間は「自分で回した」と見ない
+      if (typeof window !== 'undefined') (window.__lookAtLog = window.__lookAtLog || []).push({ 向き: '正対', az: 向き.az, el: 向き.el });
+    } else {
+      _正対の予約Ref.current = false;
+      const c = _正対の控えRef.current; if (!c) return;
+      _正対の控えRef.current = null;
+      // 【スケッチの中で自分で回したら戻さない・2026-12-14】利用者がスケッチの中でカメラを回した（向けた先と違う向きになった）なら、
+      //   終わっても選ぶ前の向きへ戻さない（自分で決めた向きを残す。2026-10-13 裁定「カメラは自由」）。向ける動きの途中は回したと見ない。
+      //   旗 window.__SKETCH_LOOK_RESTORE_ALWAYS = true で、回していても戻す
+      const 的 = c.的, 動き中 = !!_向けの動きRef.current && cab3dAnimCancelRef.current === _向けの動きRef.current;
+      const 角差 = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+      const 回した = !!的 && !動き中 && !(typeof window !== 'undefined' && window.__SKETCH_LOOK_RESTORE_ALWAYS === true)
+        && (Math.abs(角差(camAzRef.current - 的.az)) > 0.03 || Math.abs(camElRef.current - 的.el) > 0.03);
+      _向けの動きRef.current = null;
+      if (回した) { if (typeof window !== 'undefined') (window.__lookAtLog = window.__lookAtLog || []).push({ 向き: '戻さない（自分で回した）' }); return; }
+      const 即 = コマンド中か();
+      _戻る途中Ref.current = 即 ? null : c;
+      // 戻すときは控えた視点そのもの（向き・位置・拡大）へ。旗 window.__SKETCH_LOOK_RESTORE_VIEW = false で従来（向きだけ・真ん中を保って回す）
+      if (typeof window !== 'undefined' && window.__SKETCH_LOOK_RESTORE_VIEW === false) カメラを回して向ける(c.az, c.el, 即 ? 0 : 450, () => { _戻る途中Ref.current = null; });
+      else カメラを視点へ(c, 即 ? 0 : 450, () => { _戻る途中Ref.current = null; });
+      if (typeof window !== 'undefined') (window.__lookAtLog = window.__lookAtLog || []).push({ 向き: '戻す', az: c.az, el: c.el, 即 });
+    }
+  }, [_スケッチの中]);
   // 【範囲で選ぶ・差13】ソリッド（A）の間だけ。作図・コマンド・3D直交作図・矢視図の間は従来の左ドラッグ（図を動かす）
   _範囲選択できるRef.current = () => _範囲で選ぶか() && !bldEditMode && !_3d作図中 && !コマンド中か() && !drawMode && !cabSecMode;
   // 【カーソルを今の状態に合わせる・2026-12-13】A の矢印は「いま左ドラッグが範囲選択か」で変わるので、その答えと下の帯の道具が変わったら書き直す
@@ -25228,7 +25420,8 @@ window.App = function App() {
         元の輪郭: (src.pts || []).map(_点を写す), 自動: true };
       setSelectedBld(使.b.id);
       _作図の案内('「' + sk.名 + '」を編集しています。直したら〔スケッチを終了〕で「' + (使.b.label || 使.b.id) + '」が作り直されます');
-    } else _作図の案内('「' + sk.名 + '」を編集しています。描き足すには〔線〕などの道具。終えたら〔スケッチを終了〕');
+    } else _作図の案内('「' + sk.名 + '」を編集しています。描き足すには〔線分〕などの道具。終えたら〔スケッチを終了〕');
+    if (_スケッチを見るか()) _正対の予約Ref.current = true;   // Fusion は〔スケッチを編集〕でもその平面を真正面から見る（1.2）
     return true;
   };
   const スケッチを編集 = (bid, 棟) => {
@@ -25245,6 +25438,7 @@ window.App = function App() {
       _編集でスケッチに入るRef.current = true;   // 差30
       setSketchFinished(false); setSketchSelecting(false); setSketchSegTool('line'); setSketchPolyTool(false);
       _作図の案内('スケッチを編集しています。描き足したら〔スケッチを終了〕');
+      if (_スケッチを見るか()) _正対の予約Ref.current = true;
       return true;
     }
     const b = (buildings || []).find(x => x.id === r.bid); const blk = b && b.blocks && b.blocks[r.棟];
@@ -25265,6 +25459,7 @@ window.App = function App() {
     _スケッチ編集Ref.current = { bid: b.id, 棟: r.棟, 元: b, 操作: src.操作 || 'twist', 値, 上書き操作: null, 反映済み: 0 };
     setSelectedBld(b.id);
     _作図の案内('「' + (b.label || b.id) + '」のスケッチを編集しています。線を直したら〔スケッチを終了〕で建屋に反映します');
+    if (_スケッチを見るか()) _正対の予約Ref.current = true;
     return true;
   };
   // 編集中に〔スケッチを終了〕（か押し出しなど）を押した後：直した輪郭で、その建屋を前と同じ作り方で作り直す（設定窓が前の値で開く。OK で確定）
@@ -25521,7 +25716,7 @@ window.App = function App() {
   //     設定窓（F）…〔OK〕〔キャンセル〕／面を待つ（E）…〔キャンセル〕
   //     スケッチで線を描いている途中（C-途中）…〔OK（線を終える）〕〔スケッチを終了〕〔元に戻す〕〔やり直す〕
   //     スケッチで線を選んでいる …〔削除〕〔スケッチを終了〕〔元に戻す〕〔やり直す〕
-  //     スケッチ（そのほか）…〔線〕〔長方形〕〔円〕〔トリム〕〔スケッチを終了〕〔元に戻す〕〔やり直す〕
+  //     スケッチ（そのほか）…〔線分〕〔長方形〕〔円〕〔トリム〕〔スケッチを終了〕〔元に戻す〕〔やり直す〕
   //     ソリッド（A）の建屋の面 … その面を選んで〔プレス/プル〕〔削除〕／何も無い所 …〔スケッチを作成〕〔押し出し〕〔元に戻す〕〔やり直す〕
   //   押したときの動きは _右の動きRef（毎回作り直す＝押した時点の状態で動く）。旗 window.__RCLICK_MENU = false で従来（描き直す）
   const _右の一覧か = () => !(typeof window !== 'undefined' && window.__RCLICK_MENU === false);
@@ -25763,7 +25958,7 @@ window.App = function App() {
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => { e.stopPropagation(); set平面候補(null);
         const rec = 構築面の記録(cp);
-        if (平面を選んだ(rec) === '元') return;
+        { const 先 = 平面を選んだ(rec); if (先 === '元' || 先 === '正対する') return; }
         if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); }} />);
   //   左上に出る札（選んだ棟の大きさ・面に描く）はブラウザの右へずらす（重ならないように）
   const _左上の札の左 = () => !ブラウザを出すか() ? 8 : (ブラウザ開 ? 226 : 96);
@@ -25858,6 +26053,15 @@ window.App = function App() {
     window.addEventListener('keydown', f);
     return () => window.removeEventListener('keydown', f);
   }, [_何か選んでいる]);
+  // 【長方形・円の寸法の欄を開く・閉じる・1.4】1点目を打った（形の控えが有効になった）ら欄を出し、無くなったら消す。
+  //   焦点は初めは幅（円は直径）。形・1点目が替わったら打った文字は捨てる。
+  //   描画中に 有効な形の控え（→ 次のクリックの行き先）を呼ぶので、それらの定義より後＝ここに置く
+  const _形の控えの鍵 = (() => { const 控 = 有効な形の控え(); return (控 && _形の寸法か()) ? 控.形 + ':' + 控.始.x + ',' + 控.始.y : ''; })();
+  useEffect(() => {
+    if (!_形の控えの鍵) { if (形の寸法) set形の寸法(null); return; }
+    const 形 = _形の控えの鍵.split(':')[0];
+    set形の寸法({ 幅: '', 高さ: '', 直径: '', 焦点: 形 === 'circle' ? '直径' : '幅' });
+  }, [_形の控えの鍵]);
   // 終えて操作の前か をカーソルの書き手（_applyCabCursor）へ渡す（作図中の十字ではなく矢印にする・2026-12-12）。描画中に 次のクリックの行き先（とそれが呼ぶ 修正の道具中 など）を呼ぶので、それらの定義より後＝ここに置く
   { const _先 = 終えて操作の前か() ? 次のクリックの行き先() : 'x';
     const _終 = _先 === '面を選ぶ' || _先 == null;   // 描く道具（線・トリムなど）が生きている間は十字のまま
@@ -25907,6 +26111,7 @@ window.App = function App() {
     if (!ok || !_スケッチ編集Ref.current) return;
     _スケッチ編集Ref.current.自動 = false;   // 前の値で設定窓を開き OK を待つ
     _すぐ終えるRef.current = true;
+    _正対の予約Ref.current = false;   // すぐ終えるので平面へ回さない（回してすぐ戻すと画面が揺れる）
   };
   useEffect(() => {
     if (!_すぐ終えるRef.current || !bldEditMode || !_スケッチ編集Ref.current) return;
@@ -25984,7 +26189,7 @@ window.App = function App() {
     //   図で四角が建屋に隠れていても選べる。旗 window.__BROWSER_PICKS_PLANE = false で従来（押しても何もしない）
     const 行で選べるか = _作業平面を選べるか() && !(typeof window !== 'undefined' && window.__BROWSER_PICKS_PLANE === false);
     const 行で選ぶ = (rec) => () => { set平面候補(null);
-      if (平面を選んだ(rec) === '元') return;
+      { const 先 = 平面を選んだ(rec); if (先 === '元' || 先 === '正対する') return; }
       if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); };
     const 原点 = ['plan', 'elev', 'side'].map(a => ({ 鍵: 'origin:' + a, 名: 作業平面の名[a],
       見える: 見せるか('origin:' + a), 目: 目('origin:' + a), 押す: 行で選べるか ? 行で選ぶ({ kind: 'base', axis: a }) : null,
@@ -26073,7 +26278,7 @@ window.App = function App() {
         ? 'できました。点を足すなら図をクリック、寸法は設定窓で。OK（Enter）で確定します'
         : '図をクリックして通りの点を置きます（2点から形になります。ダブルクリックで終わり）', 印 };
     }
-    // 【終えた後の案内・2026-12-12】〔スケッチを終了〕の後はスケッチのタブ（線・トリムなど）が閉じているので、「〔線〕などの道具を押します」と
+    // 【終えた後の案内・2026-12-12】〔スケッチを終了〕の後はスケッチのタブ（線・トリムなど）が閉じているので、「〔線分〕などの道具を押します」と
     //   言わない。戻る入口（ツールバーの〔スケッチを編集〕・ブラウザのスケッチ）を言う
     const 終えた後の案内 = () => 終えたスケッチを隠しているか() ? 'スケッチを隠しています。出すにはブラウザのスケッチの目を押します'
       : (スケッチの面ら.length ? 'スケッチを終えました。面をクリックして〔押し出し〕(E)など。' : 'スケッチを終えました（線で囲まれた所がありません）。')
@@ -26090,10 +26295,10 @@ window.App = function App() {
             ? '〔' + (操作の名[有効な保留の操作()] || '押し出し') + '〕に使う面をクリックしてください（線で囲まれた薄い青の所）。Esc でやめます'
             : '〔' + (操作の名[有効な保留の操作()] || '押し出し') + '〕に使う面がまだありません（線で囲まれた所が無い）。Esc でやめて、スケッチを右クリック →〔スケッチを編集〕で囲みます')
           : (sketchFinished && _終えたスケッチへ戻れるか()) ? 終えた後の案内()
-          : スケッチの面ら.length ? '使う面をクリックして選びます（線で囲まれた所が面）。描くには〔線〕などの道具を押します'
+          : スケッチの面ら.length ? '使う面をクリックして選びます（線で囲まれた所が面）。描くには〔線分〕などの道具を押します'
           // 平面を選んだ直後（まだ何も描いていない・差2）は道具を押すよう案内する（Fusion と同じく道具は押されていない）
-          : (!(sketchCurves || []).length && !(polyPoints || []).length) ? 'スケッチのタブの〔線〕(L)・〔長方形〕(R)・〔円〕(C) などの道具を押してから描きます'
-          : '線で囲まれた所がありません。〔線〕などの道具で囲んでください')
+          : (!(sketchCurves || []).length && !(polyPoints || []).length) ? 'スケッチのタブの〔線分〕(L)・〔長方形〕(R)・〔円〕(C) などの道具を押してから描きます'
+          : '線で囲まれた所がありません。〔線分〕などの道具で囲んでください')
         : (sweepMode ? 'この面で作ります。別の面をクリックすると選び直せます。OK（Enter）で確定'
           : '面を選びました。〔押し出し〕(E)・〔回転〕・〔スイープ〕・〔らせん〕を押します（別の面をクリックで選び直し）'), 印: 'select' };
     // 【スケッチを終えた後の案内・2026-12-11】終えた後のクリックは面を選ぶへ回る（次のクリックの行き先）のに、案内だけ
@@ -26105,6 +26310,7 @@ window.App = function App() {
           : 'スケッチを終えました。線で囲まれた所がありません。線を描き足すには〔スケッチを編集〕', 印: 'select' };
     { const 形 = 形の道具(); if (形 && !sketchDone) { const 控 = 有効な形の控え();
       return { 文: 形 === 'rect' ? (控 ? '対角の角をクリックすると長方形の輪郭ができます' : '長方形の1つ目の角をクリックします（対角の2点で描きます）')
+        : 形 === 'rectC' ? (控 ? '角をクリックすると、中心から同じだけ広がった長方形の輪郭ができます' : '長方形の中心をクリックします')
         : (控 ? '円の上の点をクリックすると円の輪郭ができます（中心からの距離が半径）' : '円の中心をクリックします'), 印 }; } }
     // 【輪を閉じた後（面は選ばない）・2026-12-12 ご裁定 1.1】線の道具はそのままで、閉じた所は薄い青の面。次にすることを挙げる（印 face）
     if (!sketchDone && _複数の線か() && !(polyPoints || []).length && (スケッチの面ら || []).length && 終えて操作の前か())
@@ -26116,7 +26322,7 @@ window.App = function App() {
       + (_描きかけも面にするか() ? ('。線で囲まれた所はその場で面になります（薄い青）' + (_押し出しを言う ? '。立体にするには〔押し出し〕(E)などを押して面をクリック' : ''))
         : _複数の線か() ? '。Esc で線を終えて面を選びます' : '') + '。右クリックで描き直し', 印 };
     if (!sweepMode) return { 文: _複数の線か()
-      ? '輪郭ができました。続けて〔スケッチ〕タブの〔線〕などで描き足せます。立体にするには〔ソリッド〕タブの〔押し出し〕(E キー)・〔回転〕・〔スイープ〕・〔らせん〕'
+      ? '輪郭ができました。続けて〔スケッチ〕タブの〔線分〕などで描き足せます。立体にするには〔ソリッド〕タブの〔押し出し〕(E キー)・〔回転〕・〔スイープ〕・〔らせん〕'
       : '輪郭ができました。〔押し出し〕(E)・〔回転〕・〔スイープ〕・〔らせん〕を押します', 印 };
     if (sweepMode === 'revolve' && !(revolveAxis && revolveAxis.a)) return { 文: '回す軸の1点目を図でクリックしてください', 印 };
     if (sweepMode === 'revolve' && !revolveAxis.b) return { 文: '軸の2点目をクリックしてください（2点を結んだ線が回す軸）', 印 };
@@ -26126,7 +26332,7 @@ window.App = function App() {
       return { 文: '軸が輪郭の両側を通っています。回してできる形の外側（ガワ）を作ります（軸に向いた凹みは埋まります）。よければ OK（Enter）', 印 };
     return { 文: 'できました。矢印を引くか設定窓で数値を変え、OK（Enter）で確定します。キャンセル（Esc）で消えます', 印 };
   };
-  // スケッチの描く道具を選ぶ（ツールバーの〔線〕〔長方形〕〔円〕〔円弧〕〔トリム〕〔多角形〕が通る）
+  // スケッチの描く道具を選ぶ（ツールバーの〔線分〕〔長方形〕〔円〕〔円弧〕〔トリム〕〔多角形〕が通る）
   const スケッチの道具を選ぶ = (k) => {
     setSketchFinished(false);   // 描く道具を選んだらスケッチに戻る（〔スケッチを終了〕の印を外す）
     set選んだスケッチ線(null);
@@ -30065,10 +30271,26 @@ window.App = function App() {
               出す条件は 設定窓を出すか 1つ（取り消しの1段も同じ述語で開閉を見る） */}
           {_設定窓が開いている && typeof FusionCommandDialog === 'function'
             && <FusionCommandDialog c={設定窓の入力()} />}
+          {/* 【スケッチ パレット・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.2】スケッチの中だけ右に出す（Fusion と同じ並び・src/fusionSketchPalette.jsx）。
+              設定窓（スケッチのオフセットなど）が開いている間は隠す（右の同じ所に出るため）。旗 window.__SKETCH_PALETTE = false で出さない（従来） */}
+          {_スケッチの中 && !_設定窓が開いている && ブラウザを出すか() && typeof FusionSketchPalette === 'function'
+            && !(typeof window !== 'undefined' && window.__SKETCH_PALETTE === false)
+            && <FusionSketchPalette c={{
+              開: パレット開, 開閉: () => setパレット開(v => !v),
+              正面: () => { const 向き = 平面に正対する向き(作業平面); if (向き) カメラを回して向ける(向き.az, 向き.el, 450); },
+              グリッド: スケッチの方眼, グリッド切替: () => setスケッチの方眼(v => !v),
+              長方形の種類: (!sketchSelecting && (sketchSegTool === 'rect' || sketchSegTool === 'rectC')) ? sketchSegTool : null,
+              長方形を選ぶ: (k) => { setSketchPolyTool(false); スケッチの道具を選ぶ(k); },
+              終了: () => スケッチを終了(), 終了の可否: true }} />}
           {/* 【ブラウザ・段U-4・2026-12-03】左上の一覧（原点・作業平面・スケッチ・ボディ・建屋）と目のアイコン */}
           {ブラウザを出すか() && typeof FusionBrowser === 'function' && <FusionBrowser c={ブラウザの入力()} />}
           {/* 【タイムライン・差17】作った順に並べる。押す＝選ぶ（建屋）・ダブルクリック＝直す・右クリック＝〔編集〕〔削除〕 */}
-          {ブラウザを出すか() && _タイムラインか() && (() => { const 項 = タイムラインの項目(); if (!項.length) return null;
+          {/* 【いつも出す・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.5】Fusion のタイムラインは、何も作っていなくても画面の下にあり、
+              左に再生のボタン（先頭へ・1つ戻る・1つ進む・最後へ）が並ぶ。旧は項目ができてから出た。再生のボタンはまだ無い機能＝押せない（2026-12-02 の決まり）。
+              旗 window.__TIMELINE_ALWAYS = false で従来（項目が無ければ出さない） */}
+          {ブラウザを出すか() && _タイムラインか() && (() => { const 項 = タイムラインの項目();
+            const _いつも = !(typeof window !== 'undefined' && window.__TIMELINE_ALWAYS === false);
+            if (!項.length && !_いつも) return null;
             const 絵 = (種, 形) => 種 === 'sketch'
               ? <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="4.5" width="11" height="8" fill="rgba(37,99,235,0.15)" stroke="#2563EB" strokeWidth="1.3" /><path d="M9 3l3 0" stroke="#2563EB" strokeWidth="1.3" /></svg>
               // 【差28】立体（箱・円柱・球・結合）。色は立体の緑
@@ -30091,7 +30313,13 @@ window.App = function App() {
               style={{ position: 'absolute', left: 8, bottom: 30, zIndex: 41, display: 'flex', alignItems: 'center', gap: 2, padding: '2px 6px',
                 background: 'rgba(255,255,255,0.94)', border: '1px solid #CBD5E1', borderRadius: 4, maxWidth: 'calc(100% - 130px)', overflowX: 'auto',
                 boxShadow: '0 2px 6px rgba(15,23,42,0.10)', userSelect: 'none' }}>
-              <span style={{ fontSize: 10, color: '#64748B', marginRight: 4, whiteSpace: 'nowrap' }}>タイムライン</span>
+              {_いつも && [['先頭へ', 'M4 3v10M13 3L6 8l7 5z'], ['1つ戻る', 'M11 3L4 8l7 5z'], ['1つ進む', 'M5 3l7 5-7 5z'], ['最後へ', 'M12 3v10M3 3l7 5-7 5z']].map(([名, d]) => (
+                <button key={名} data-timeline-play={名} disabled title={名 + '（まだ入っていません）'}
+                  style={{ border: 'none', background: 'transparent', padding: 1, lineHeight: 0, cursor: 'default', opacity: 0.45 }}>
+                  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d={d} fill="#334155" stroke="#334155" strokeWidth="1" strokeLinejoin="round" /></svg>
+                </button>))}
+              <span style={{ fontSize: 10, color: '#64748B', margin: '0 4px', whiteSpace: 'nowrap' }}>タイムライン</span>
+              {!項.length && <span data-timeline-empty style={{ fontSize: 10, color: '#94A3B8', whiteSpace: 'nowrap' }}>（作った物がここに並びます）</span>}
               {項.map(it => (<button key={it.鍵} data-timeline-item={it.鍵} data-timeline-kind={it.種} data-selected={選(it) ? '1' : '0'}
                 title={it.名 + '（ダブルクリックで直す・右クリックで編集／削除）'}
                 onClick={(e) => { e.stopPropagation(); if (it.種 === 'feature' && !bldEditMode) 選びを変える({ kind: 'bld', id: it.id }, e, () => _selectBuilding(it.id, 'cab')); }}
@@ -30573,6 +30801,52 @@ window.App = function App() {
           <canvas ref={terrainCanvasRef} data-terrain-canvas="1"
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%',
               pointerEvents: 'none', opacity: 0.7 }} />
+          {/* 【スケッチの方眼・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.2】スケッチの中だけ、スケッチの平面に方眼と目盛りの数字を出す
+              （Fusion と同じ。中身は src/fusionSketchPalette.jsx の sketchGridBuild）。地面・地形の上、建物の下の層に置く
+              （建物の後ろに隠れる＝Fusion と同じく形の手前には出ない）。パレットの〔スケッチ グリッド〕で出す・隠す。
+              旗 window.__SKETCH_GRID = false で出さない（従来） */}
+          {_スケッチの中 && スケッチの方眼 && !(typeof window !== 'undefined' && window.__SKETCH_GRID === false)
+            && typeof sketchGridBuild === 'function' && (() => {
+            const f = 作業平面の枠(作業平面, sweepBaseM); if (!f || !f.n) return null;
+            const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+            // 原点＝3平面が交わる点（敷地の真ん中の地面）を平面に落とした点（面選びの3平面と同じ）
+            const P = { x: TW / 2, y: TH / 2, z: 0 };
+            const k = (P.x - f.o.x) * f.n.x + (P.y - f.o.y) * f.n.y + (P.z - f.o.z) * f.n.z;
+            const P0 = { x: P.x - f.n.x * k, y: P.y - f.n.y * k, z: P.z - f.n.z * k };
+            const 写す = (p) => proj(p.x, p.y, _bldZPx(p.z * mpp));
+            const c = _camNow();
+            // 窓の4隅の光線が平面に当たる所（原点からの u・v の長さ）。真横で当たらない隅は null
+            //   【見えている範囲の隅・2026-12-14】図の座標の枠（CAB_W×CAB_H）は窓に「小さい方に合わせて」置くので、横長の窓では左右に余白が
+            //   見える。枠の隅で取ると方眼が真ん中の帯だけになった（比較の動画で見つけた）。窓の大きさから見えている範囲を出して隅にする
+            const _全体 = !(typeof window !== 'undefined' && window.__SKETCH_GRID_FULL_VIEW === false);   // false で従来（枠の隅・枠の外は切る）
+            const _vm = _全体 ? _cabViewMap() : null;
+            const _vx0 = _vm ? -_vm.ox / _vm.k : 0, _vx1 = _vm ? CAB_W + _vm.ox / _vm.k : CAB_W;
+            const _vy0 = _vm ? -_vm.oy / _vm.k : 0, _vy1 = _vm ? CAB_H + _vm.oy / _vm.k : CAB_H;
+            const 隅 = [[_vx0, _vy0], [_vx1, _vy0], [_vx1, _vy1], [_vx0, _vy1]].map(([sx, sy]) => {
+              const ray = cabScreenRay(sx, sy, c[0], c[1], c[2], c[3], c[4]); if (!ray) return null;
+              const o = { x: ray.ox, y: ray.oy, z: (ray.ozM || 0) / mpp }, d = { x: ray.dx, y: ray.dy, z: (ray.dzM || 0) / mpp };
+              const dn = d.x * f.n.x + d.y * f.n.y + d.z * f.n.z; if (Math.abs(dn) < 1e-6) return null;
+              const t = ((P0.x - o.x) * f.n.x + (P0.y - o.y) * f.n.y + (P0.z - o.z) * f.n.z) / dn;
+              const q = { x: o.x + d.x * t - P0.x, y: o.y + d.y * t - P0.y, z: o.z + d.z * t - P0.z };
+              return { s: q.x * f.u.x + q.y * f.u.y + q.z * f.u.z, t: q.x * f.v.x + q.y * f.v.y + q.z * f.v.z };
+            });
+            // 数字は 3次元図の X・Y・Z の向き（Y の正は北＝グリッドの −y）。軸に沿う平面（XY・XZ・YZ）だけ符号を合わせる
+            const 符 = (a) => (Math.abs(a.y) > 0.99 ? -Math.sign(a.y) : 1);
+            const g = sketchGridBuild({ 枠: f, 原点: P0, mpp, 写す, 隅, 縮尺: cabSvgScale || 1, 目標画素: 14,
+              符u: 符(f.u), 符v: 符(f.v), 長さの文字: (m) => String(表示の長さ(m)) });
+            if (!g) return null;
+            const sc = Math.max(0.2, cabSvgScale || 1);
+            const 線 = (L, i, 色, w) => <line key={i} x1={L[0].x} y1={L[0].y} x2={L[1].x} y2={L[1].y} stroke={色} strokeWidth={w / sc} />;
+            return (<svg data-sketch-grid={g.間隔m} viewBox={'0 0 ' + CAB_W + ' ' + CAB_H} preserveAspectRatio="xMidYMid meet"
+              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', overflow: _全体 ? 'visible' : 'hidden' }}>
+              {g.細.map((L, i) => 線(L, 'm' + i, 'rgba(71,85,105,0.16)', 0.8))}
+              {g.太.map((L, i) => 線(L, 'M' + i, 'rgba(71,85,105,0.34)', 1))}
+              {g.軸u && 線(g.軸u, 'au', 'rgba(220,38,38,0.7)', 1.3)}
+              {g.軸v && 線(g.軸v, 'av', 'rgba(22,163,74,0.7)', 1.3)}
+              {g.字.map((t, i) => <text key={'t' + i} data-sketch-grid-label={t.軸} x={t.x + 3 / sc} y={t.y - 3 / sc} fontSize={10 / sc}
+                fill="#475569" paintOrder="stroke" stroke="rgba(255,255,255,0.85)" strokeWidth={3 / sc}>{t.文}</text>)}
+            </svg>);
+          })()}
           {/* 建物の面（ドラッグで動かしている間だけ。ボタンを離すと SVG の面に戻る）・2026-11-28 */}
           <canvas ref={solidsCanvasRef} data-cab-solids-canvas="1"
             style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
@@ -32287,36 +32561,56 @@ window.App = function App() {
           {((面を選んでいる最中か() && 作業平面.作図を抜ける) || 構築面の元を選んでいるか() || 原形の平面を選んでいるか())
             && !(typeof window !== 'undefined' && window.__PICK_BASE_PLANES === false) && (
             <svg data-cab-base-planes
-              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none', zIndex: 35 }}
+              // 原点に小さく出すとき（1.1）は作業平面（data-cab-work-planes・同じ 35）の層より上に置く。小さい的を大きい的の上に
+              //   （実測 2026-12-14: オフセット平面を作った後に〔スケッチを作成〕すると、その平面の当たりが XY の四角を丸ごと覆った）
+              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none',
+                zIndex: (_面選びの平面は原点にか() && !(typeof window !== 'undefined' && window.__BASE_PLANE_HIT_THIN_FIRST === false)) ? 36 : 35 }}
               viewBox={'0 0 ' + CAB_W + ' ' + CAB_H} preserveAspectRatio="xMidYMid meet">
               {/* 奥の平面から描く（手前の平面が上に来て、押したときも手前が取れる）。depth が大きいほど奥。
                   名前は四角を全部描いた後に描く（後の四角に隠れないように） */}
               {(() => {
                 // オフセット平面の元を選ぶときは原点の面（X-Y は高さ0）。スケッチの面選びは作業平面の高さ（〔下端〕）
                 const _原点で = 構築面の元を選んでいるか() || 原形の平面を選んでいるか();
-                const 並び = ['plan', 'elev', 'side'].map(axis => ({ axis, q: 基本平面の四角(axis, _原点で ? 0 : null) }))
+                const 並び = ['plan', 'elev', 'side'].map(axis => ({ axis, q: 面選びの四角(axis, _原点で ? 0 : null) }))
                   .filter(o => o.q && !o.q.some(p => !p))
                   .sort((A, B) => B.q.reduce((t, p) => t + (p.depth || 0), 0) - A.q.reduce((t, p) => t + (p.depth || 0), 0));
                 const 字 = 12 / Math.max(0.2, cabSvgScale || 1);   // 画面上でいつも12pxの字
+                const _縮 = Math.max(0.2, cabSvgScale || 1);
+                const 押した = (axis) => (e) => { e.stopPropagation(); set平面候補(null);
+                  const rec = { kind: 'base', axis };
+                  { const 先 = 平面を選んだ(rec); if (先 === '元' || 先 === '正対する') return; }   // オフセット平面の元にした（カメラは動かさない）
+                  // 真横から見ていて描けない向きなら、その面が見える向きにする（Fusion の「スケッチを見る」）。
+                  //   描ける向きならカメラは動かさない（2026-10-13 裁定「カメラは自由」）
+                  if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); };
+                const 受け手 = (axis) => ({
+                  onMouseEnter: () => set平面候補(axis),
+                  onMouseLeave: () => set平面候補(p => p === axis ? null : p),
+                  onMouseDown: (e) => e.stopPropagation(),
+                  onClick: 押した(axis) });
+                const 点の文 = (q) => q.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+                // 【押す当たりは見た目と分ける・2026-12-14】3平面を原点に小さく出す（1.1）と、既定のカメラ（ほぼ正面・低い角度）では
+                //   XY・YZ が真横に近く細く写り、奥から描く順では手前の XZ にほとんど隠れた（実測 XY の押せる所 7%＝約60画素。
+                //   大きく出していた頃は約3100画素）。見た目は奥から描くまま（重なりは正しい）にし、押す当たりだけを別に重ねる:
+                //   画面で細く写る平面ほど上に置き、縁を少し太く取る（どの平面も見えている所全部で押せる）。当たりの印 data-cab-base-plane。
+                //   Fusion の既定の向き（斜め上から）では3平面が重ならずに並ぶので、この差はカメラの既定の向きの違いから来る
+                const _当たりを分けるか = _面選びの平面は原点にか() && !(typeof window !== 'undefined' && window.__BASE_PLANE_HIT_THIN_FIRST === false);
+                const 面積 = (q) => Math.abs(q.reduce((t, p, i) => { const n = q[(i + 1) % q.length]; return t + p.x * n.y - n.x * p.y; }, 0)) / 2;
+                const 当たり順 = 並び.slice().sort((A, B) => 面積(B.q) - 面積(A.q));
                 return (<>
                   {並び.map(({ axis, q }) => { const 光 = 平面候補 === axis;
-                    return (<polygon key={axis} data-cab-base-plane={axis}
-                      points={q.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ')}
+                    return (<polygon key={axis} {...(_当たりを分けるか ? { 'data-cab-base-plane-look': axis } : { 'data-cab-base-plane': axis, ...受け手(axis) })}
+                      points={点の文(q)}
                       fill={光 ? 'rgba(37,99,235,0.30)' : 'rgba(234,179,8,0.16)'}
-                      stroke={光 ? '#2563EB' : '#CA8A04'} strokeWidth={(光 ? 2.5 : 1.5) / Math.max(0.2, cabSvgScale || 1)}
-                      style={{ pointerEvents: 'auto', cursor: 'pointer' }}
-                      onMouseEnter={() => set平面候補(axis)}
-                      onMouseLeave={() => set平面候補(p => p === axis ? null : p)}
-                      onMouseDown={(e) => e.stopPropagation()}
-                      onClick={(e) => { e.stopPropagation(); set平面候補(null);
-                        const rec = { kind: 'base', axis };
-                        if (平面を選んだ(rec) === '元') return;   // オフセット平面の元にした（カメラは動かさない）
-                        // 真横から見ていて描けない向きなら、その面が見える向きにする（Fusion の「スケッチを見る」）。
-                        //   描ける向きならカメラは動かさない（2026-10-13 裁定「カメラは自由」）
-                        if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); }} />);
+                      stroke={光 ? '#2563EB' : '#CA8A04'} strokeWidth={(光 ? 2.5 : 1.5) / _縮}
+                      style={{ pointerEvents: _当たりを分けるか ? 'none' : 'auto', cursor: 'pointer' }} />);
                   })}
+                  {_当たりを分けるか && 当たり順.map(({ axis, q }) => (<polygon key={'h' + axis} data-cab-base-plane={axis}
+                    points={点の文(q)} fill="rgba(0,0,0,0)" stroke="rgba(0,0,0,0)" strokeWidth={14 / _縮} strokeLinejoin="round"
+                    style={{ pointerEvents: 'auto', cursor: 'pointer' }} {...受け手(axis)} />))}
                   {並び.map(({ axis, q }) => { const 光 = 平面候補 === axis;
-                    return (<text key={'t' + axis} x={q[3].x + 字 / 3} y={q[3].y - 字 / 3} fontSize={字} fontWeight={700}
+                    // 原点に小さく出すとき（1.1）は名前を原点と反対の角に置く（Fusion と同じく四角の上に短く「XY」）
+                    const 角 = _面選びの平面は原点にか() ? q[2] : q[3];
+                    return (<text key={'t' + axis} data-cab-base-plane-label={axis} x={角.x + 字 / 3} y={角.y - 字 / 3} fontSize={字} fontWeight={700}
                       fill={光 ? '#1D4ED8' : '#92400E'} paintOrder="stroke" stroke="#FFFFFF" strokeWidth={字 / 4}
                       style={{ pointerEvents: 'none' }}>{作業平面の名[axis]}</text>);
                   })}
@@ -32448,7 +32742,7 @@ window.App = function App() {
                       onMouseDown={選べる ? ((e) => e.stopPropagation()) : undefined}
                       onClick={選べる ? ((e) => { e.stopPropagation(); set平面候補(null);
                         const rec = 構築面の記録(cp);
-                        if (平面を選んだ(rec) === '元') return;
+                        { const 先 = 平面を選んだ(rec); if (先 === '元' || 先 === '正対する') return; }
                         if (!この向きで描けるか(rec, camAzRef.current, camElRef.current)) 作業平面へ正対(rec); }) : undefined} />}
                     {並に入った.has('plane:' + cp.id) && 選べる && _作業平面の押し場所(cp, q, 点列)}
                     {名前を出す && <text data-cab-plane-label={'plane:' + cp.id} x={q[3].x + 字 / 3} y={q[3].y - 字 / 3} fontSize={字} fontWeight={700}
@@ -35230,6 +35524,60 @@ window.App = function App() {
           引っ張っている最中は読むだけ、離したらその場で打てる欄になる。
           【絶対配置の div にする】SVG の foreignObject はフォーカス・IME・拡大縮小で
             事故りやすい。この画面は窓が重なり viewBox で縮尺も変わる（Codex） */}
+      {/* 【長方形・円の寸法の欄・2026-12-14 ユーザー回答「全部Fusionに合わせる」1.4】1点目を打った後、3次元図の長方形の辺の真ん中に
+          幅・高さ（円は直径）の欄と寸法線を出す（Fusion と同じ）。打つ・Tab・Enter は数字の受け口1つが受ける（欄に焦点は移さない）。
+          欄を押すとその欄に打てる。値は打った文字、打っていなければマウスまでの長さ（形の2点目 を読む＝下書きと同じ） */}
+      {形の寸法 && _形の寸法か() && _マウスで描く(() => {
+        const 控 = 有効な形の控え(); const el = cabRef.current; const m = _今のマウス();
+        if (!控 || !el || !m) return null;
+        const R = el.getBoundingClientRect(); if (!(R.width > 2 && R.height > 2)) return null;
+        const sc = Math.min(R.width / CAB_W, R.height / CAB_H) || 1;
+        const 画面 = (p) => { const q = _作図点を3次元図へ(p); return q ? { x: R.left + (R.width - CAB_W * sc) / 2 + q.x * sc, y: R.top + (R.height - CAB_H * sc) / 2 + q.y * sc } : null; };
+        const mpp = (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
+        const 形 = 控.形, p2 = 形の2点目(形, 控.始, m);
+        const 欄ら = [];   // { 鍵, 長さm, 辺:[a,b] 画面, 中: 形の真ん中（画面） }
+        if (形 === 'circle') {
+          const r = Math.hypot(p2.x - 控.始.x, p2.y - 控.始.y); if (!(r > 1e-9)) return null;
+          const c = 画面(控.始), e2 = 画面(p2); if (!c || !e2) return null;
+          欄ら.push({ 鍵: '直径', 長さm: 2 * r * mpp, 辺: [c, e2], 中: c, 円: true });
+        } else {
+          const ps = 形の点ら(形, 控.始, p2); if (!ps) return null;
+          const q = ps.map(画面); if (q.some(v => !v)) return null;
+          const 中 = { x: (q[0].x + q[2].x) / 2, y: (q[0].y + q[2].y) / 2 };
+          欄ら.push({ 鍵: '幅', 長さm: Math.abs(ps[1].x - ps[0].x) * mpp, 辺: [q[0], q[1]], 中 });
+          欄ら.push({ 鍵: '高さ', 長さm: Math.abs(ps[3].y - ps[0].y) * mpp, 辺: [q[0], q[3]], 中 });
+        }
+        const 線 = [], 箱 = [];
+        欄ら.forEach(f => {
+          const [a, b] = f.辺, M = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          // 外へ逃がす向き＝形の真ん中から辺の真ん中へ（円は半径の線に直角）
+          let dx = M.x - f.中.x, dy = M.y - f.中.y;
+          if (f.円) { const tx = b.x - a.x, ty = b.y - a.y; dx = -ty; dy = tx; }
+          const L = Math.hypot(dx, dy) || 1; dx /= L; dy /= L;
+          const 離 = f.円 ? 0 : 16;
+          const A = { x: a.x + dx * 離, y: a.y + dy * 離 }, B = { x: b.x + dx * 離, y: b.y + dy * 離 };
+          線.push(<g key={'l' + f.鍵}>
+            {!f.円 && <line x1={a.x} y1={a.y} x2={A.x + dx * 4} y2={A.y + dy * 4} stroke="#65A30D" strokeWidth={1} />}
+            {!f.円 && <line x1={b.x} y1={b.y} x2={B.x + dx * 4} y2={B.y + dy * 4} stroke="#65A30D" strokeWidth={1} />}
+            <line x1={A.x} y1={A.y} x2={B.x} y2={B.y} stroke="#65A30D" strokeWidth={1.2} />
+            <circle cx={A.x} cy={A.y} r={2} fill="#65A30D" /><circle cx={B.x} cy={B.y} r={2} fill="#65A30D" /></g>);
+          const 焦 = 形の寸法.焦点 === f.鍵, 打 = String(形の寸法[f.鍵] || '');
+          const 箱の点 = f.円 ? { x: (A.x + B.x) / 2 + dx * 16, y: (A.y + B.y) / 2 + dy * 16 } : { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+          箱.push(<div key={'b' + f.鍵} data-shape-dim-field={f.鍵} data-active={焦 ? '1' : '0'} data-typed={打}
+            onMouseDown={(e) => { e.stopPropagation(); e.preventDefault(); set形の寸法(p => p ? Object.assign({}, p, { 焦点: f.鍵 }) : p); }}
+            title={f.鍵 + 'を打ちます（Tab で次の欄・Enter で置く）'}
+            style={{ position: 'fixed', left: 箱の点.x, top: 箱の点.y, transform: 'translate(-50%,-50%)', zIndex: 99998,
+              background: 焦 ? '#FFFFFF' : 'rgba(255,255,255,0.88)', border: (焦 ? '2px solid #2563EB' : '1px solid #94A3B8'),
+              borderRadius: 3, padding: '1px 6px', fontSize: 12, fontWeight: 焦 ? 700 : 400, color: 焦 ? '#0F172A' : '#475569',
+              whiteSpace: 'nowrap', cursor: 'text', boxShadow: '0 1px 4px rgba(15,23,42,0.2)' }}>
+            {(打 || String(表示の長さ(f.長さm))) + ' ' + u名()}{焦 && <span style={{ display: 'inline-block', width: 1, height: 12, marginLeft: 1, background: '#2563EB', verticalAlign: 'middle' }} />}
+          </div>);
+        });
+        return (<>
+          <svg data-shape-dim-lines style={{ position: 'fixed', left: 0, top: 0, width: '100vw', height: '100vh', pointerEvents: 'none', zIndex: 99997 }}>{線}</svg>
+          {箱}
+        </>);
+      })}
       {sketchNum && _マウスで描く(() => {
         // 【型の表・段1-a】色と中身は 小窓の型 の行から引く（kind の三項演算子を増やさない）
         const 型 = 小窓の型[sketchNum.kind] || 小窓の型.extrude;
