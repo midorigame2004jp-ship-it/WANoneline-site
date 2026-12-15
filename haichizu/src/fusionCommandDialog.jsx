@@ -44,6 +44,9 @@ const FUSION_DIALOGS = {
              欄: ['primPlane', 'primShape', 'primDiameter', 'primOp', 'primTarget'] },
   combine: { cmd: 'mod.combine', 絵: 'combine',
              欄: ['combTarget', 'combTools', 'combOp', 'combKeep'] },
+  // 移動/コピー（〔修正 ▾ 移動/コピー〕(M)・差29 段2・2026-12-15）。選んでいた物を矢印・距離・角度で動かす
+  move: { cmd: 'mod.move', 絵: 'move',
+             欄: ['moveObjects', 'moveX', 'moveY', 'moveZ', 'moveAngle', 'moveCopy'] },
 };
 if (typeof window !== 'undefined') window.__FUSION_DIALOGS = FUSION_DIALOGS;   // 検査用（製品は読まない）
 

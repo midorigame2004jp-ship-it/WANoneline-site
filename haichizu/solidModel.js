@@ -2320,6 +2320,70 @@ function blockHolesOf(blk) {
 }
 // 外周の点を動かす・回すときに、中庭（穴）にも同じ変換をかける（2026-12-08）。戻りは { holes } か {}（ブロックに広げて使う）
 //   ★外周の点を書き換える所は必ずこれを一緒に広げる（穴だけ置き去りになると、中庭が建物の外へずれる）
+// ══ 建屋を動かす・回す（〔移動/コピー〕・2026-12-15 差29 段2）══
+//   tf = { dx, dy, deg, cx, cy }（グリッド・度）と dzM（メートル）。中心 (cx, cy) のまわりに Z 軸で deg 回してから (dx, dy) ずらし、
+//   高さを dzM 上げる。輪郭・中庭・押し出す前の輪郭・円の形・階の高さ・仕切りの両端を一緒に動かす（どれか1つでも残すと建屋と中身がずれる）。
+//   スケッチの元（_sketchSrc）は動かさない（スケッチは別の物＝Fusion も押し出しの後に本体を動かしてもスケッチは残る）
+function bcMoveBuilding(b, tf) {
+  if (!b) return b;
+  const t = tf || {}, rad = (t.deg || 0) * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+  const cx = t.cx || 0, cy = t.cy || 0, dx = t.dx || 0, dy = t.dy || 0, dz = t.dzM || 0;
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;   // 回したときの 1e-16 のごみを落とす
+  const 点 = (p) => { if (!p) return p; const ax = p.x - cx, ay = p.y - cy;
+    return Object.assign({}, p, { x: r6(cx + ax * c - ay * s + dx), y: r6(cy + ax * s + ay * c + dy) }); };
+  const 高 = (z) => (z == null ? z : z + dz);
+  const blocks = (b.blocks || []).map(blk => {
+    if (!blk) return blk;
+    const 新 = Object.assign({}, blk, { points: (blk.points || []).map(点) }, blockHolesMapped(blk, 点));
+    if (Array.isArray(blk._preExtrudePoints)) 新._preExtrudePoints = blk._preExtrudePoints.map(点);
+    if (blk.shape && blk.shape.cx != null && blk.shape.cy != null) { const q = 点({ x: blk.shape.cx, y: blk.shape.cy });
+      新.shape = Object.assign({}, blk.shape, { cx: q.x, cy: q.y }); }
+    if (dz) { 新.zBottom = 高(blk.zBottom || 0); 新.zTop = 高(blk.zTop != null ? blk.zTop : 10); }
+    // 掃引の経路（らせん・曲がり＝中心・斜路＝進む向き・折れ線＝通る点）と断面の基準点も同じだけ動かす（2026-12-15）。
+    //   動かさないと、記録から作り直したとき（次の操作で立体を作り直す）に形が元の位置の経路で崩れる
+    if (blk._anchorPt && Number.isFinite(blk._anchorPt.cx)) { const q = 点({ x: blk._anchorPt.cx, y: blk._anchorPt.cy });
+      新._anchorPt = Object.assign({}, blk._anchorPt, { cx: q.x, cy: q.y }); }
+    const pa = blk.sweep && blk.sweep.path;
+    if (pa) {
+      const 道 = Object.assign({}, pa);
+      if (pa.cx != null && pa.cy != null) { const q = 点({ x: pa.cx, y: pa.cy }); 道.cx = q.x; 道.cy = q.y; }
+      if (pa.kind === 'ramp' && (pa.dx || pa.dy)) { 道.dx = r6((pa.dx || 0) * c - (pa.dy || 0) * s); 道.dy = r6((pa.dx || 0) * s + (pa.dy || 0) * c); }
+      if (Array.isArray(pa.pts)) 道.pts = pa.pts.map(q => (q && Number.isFinite(q.x) && Number.isFinite(q.y)) ? Object.assign(点(q), q.z != null ? { z: q.z + dz } : {}) : q);
+      新.sweep = Object.assign({}, blk.sweep, { path: 道 });
+    }
+    return 新;
+  });
+  const floors = Array.isArray(b.floors) ? b.floors.map(f => (!f ? f : Object.assign({}, f,
+    dz && Number.isFinite(+f.levelZ) ? { levelZ: +f.levelZ + dz } : {},
+    { partitions: (f.partitions || []).map(p => (p && p.a && p.b) ? Object.assign({}, p, { a: 点(p.a), b: 点(p.b) }) : p) }))) : b.floors;
+  return Object.assign({}, b, { blocks }, floors ? { floors } : {});
+}
+
+// 立体（建屋の立体・面の頂点 x,y はグリッド・z はメートル）を動かす（2026-12-15 差29 段2・移動/コピーの下見と確定）。
+//   tf は bcMoveBuilding と同じ { dx, dy（グリッド）, dzM, deg, cx, cy }。押し引きで削った形もそのまま運ぶ（記録から作り直さない）。
+//   名 = { from: 元の建屋id, to: 写しの建屋id } を渡すと、立体と面の id の頭と buildingId を写しの物に替える
+function bcMoveSolid(sd, tf, 名) {
+  if (!sd) return sd;
+  const t = tf || {}, rad = (t.deg || 0) * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+  const cx = t.cx || 0, cy = t.cy || 0, dx = t.dx || 0, dy = t.dy || 0, dz = t.dzM || 0;
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;
+  const 点 = (p) => { if (!p) return p; const ax = p.x - cx, ay = p.y - cy;
+    const o = Object.assign({}, p, { x: r6(cx + ax * c - ay * s + dx), y: r6(cy + ax * s + ay * c + dy) });
+    if (p.z != null) o.z = p.z + dz; return o; };
+  const 向き = (n) => (!n ? n : Object.assign({}, n, { nx: (n.nx || 0) * c - (n.ny || 0) * s, ny: (n.nx || 0) * s + (n.ny || 0) * c }));
+  const 改 = (id) => (名 && typeof id === 'string' && id.indexOf(名.from) === 0) ? 名.to + id.slice(名.from.length) : id;
+  const o = Object.assign({}, sd, {
+    id: 改(sd.id),
+    faces: (sd.faces || []).map(f => Object.assign({}, f, { id: 改(f.id), vertices: (f.vertices || []).map(点), normal: 向き(f.normal) },
+      f.holes ? { holes: f.holes.map(h => (Array.isArray(h) ? h.map(点) : h)) } : {})),
+  });
+  if (名) o.buildingId = 名.to;
+  if (Array.isArray(sd._normPts)) o._normPts = sd._normPts.map(p => { const q = 点({ x: p.x, y: p.y }); return { x: q.x, y: q.y }; });
+  if (sd._circle) { const q = 点({ x: sd._circle.cx, y: sd._circle.cy });
+    o._circle = Object.assign({}, sd._circle, { cx: q.x, cy: q.y }, dz ? { zB: (sd._circle.zB || 0) + dz, zT: (sd._circle.zT || 0) + dz } : {}); }
+  return o;
+}
+
 function blockHolesMapped(blk, f) {
   if (!blk || !Array.isArray(blk.holes) || !blk.holes.length) return {};
   return { holes: blk.holes.map(h => (Array.isArray(h) ? h.map(f) : h)) };

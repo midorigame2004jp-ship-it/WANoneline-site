@@ -79,7 +79,7 @@ const BC_WORDS = {
     'solid.component': '新規コンポーネント',
     'mod.presspull': 'プレス/プル', 'mod.combine': '結合', 'mod.shell': 'シェル',
     'mod.moveface': '面を移動', 'mod.fillet': 'フィレット', 'mod.chamfer': '面取り',
-    'mod.split': 'ボディを分割', 'mod.delete': '削除', 'sel.visibility': '表示/非表示',
+    'mod.split': 'ボディを分割', 'mod.delete': '削除', 'sel.visibility': '表示/非表示', 'mod.move': '移動/コピー',
     'plane.offset': 'オフセット平面', 'plane.angle': '角度平面',
     'inspect.measure': '計測', 'inspect.interference': '干渉チェック',
     'insert.drawing': '図面を取り込む',
@@ -108,6 +108,8 @@ const BC_WORDS = {
     primPlane: '平面', primShape: '形', primLength: '長さ', primWidth: '幅', primHeight: '高さ', primDiameter: '直径',
     primOp: '操作', primTarget: '相手の立体',
     combTarget: 'ターゲット', combTools: 'ツール', combOp: '操作', combKeep: 'ツールを保持',
+    // 移動/コピー（差29 段2・2026-12-15）
+    moveObjects: 'オブジェクト', moveX: 'X の距離', moveY: 'Y の距離', moveZ: 'Z の距離', moveAngle: 'Z まわりの角度', moveCopy: 'コピーを作成',
     ok: 'OK', cancel: 'キャンセル',
   },
   // 設定窓の選択肢の名前（〔操作〕〔方向〕〔範囲〕〔種類〕〔向き〕〔回る向き〕）
@@ -121,6 +123,7 @@ const BC_WORDS = {
     'orient.upright': '経路に垂直', 'orient.flat': '経路に平行',
     'turnDir.ccw': '正回り', 'turnDir.cw': '逆回り',
     'keep.no': 'しない（ツールを消す）', 'keep.yes': 'する（ツールを残す）',
+    'copy.no': 'しない（元を動かす）', 'copy.yes': 'する（元を残して写す）',
   },
 };
 // ── 3次元図の面の見た目（2026-10-18）──

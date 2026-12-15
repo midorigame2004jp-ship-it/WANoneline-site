@@ -497,6 +497,12 @@ function bcFloorsOutOfRange(building) {
 //   建屋に属さない独立した立体（タンク・サイロ）も置けるため（Codex監査）。
 //   v1 のデータを読むと bodies は空になる（後方互換）。
 const BC_SCHEMA_VERSION = 2;
+// 選択セットの形をそろえる（読み込み・保存が同じこれを通す）。物は建屋・ボディだけ
+function bcNormalizeSelectionSets(L) {
+  if (!Array.isArray(L)) return [];
+  return L.filter(s => s && s.id != null).map(s => ({ id: String(s.id), 名: String(s.名 != null ? s.名 : s.id),
+    物: (Array.isArray(s.物) ? s.物 : []).filter(it => it && (it.kind === 'bld' || it.kind === 'body') && it.id != null).map(it => ({ kind: it.kind, id: String(it.id) })) }));
+}
 function bcExportBuildings(buildings, bodies, planes, hidden, sketches, extra) {
   const out = {
     version: BC_SCHEMA_VERSION,
@@ -518,6 +524,8 @@ function bcExportBuildings(buildings, bodies, planes, hidden, sketches, extra) {
   if (extra && extra.wideRange) out.wideRange = extra.wideRange;
   // 【タイムラインの並び・2026-12-13 段3 土台5（差27）】作った順の物の鍵（sk:・bld:・plane:）。無ければ書かない
   if (extra && Array.isArray(extra.timeline) && extra.timeline.length) out.timeline = extra.timeline.map(String);
+  // 【選択セット・2026-12-15 差29 段4】ブラウザの〔選択セット〕（[{ id, 名, 物:[{kind:'bld'|'body', id}] }]）。無ければ書かない
+  { const L = bcNormalizeSelectionSets(extra && extra.selectionSets); if (L.length) out.selectionSets = L; }
   return JSON.stringify(out, null, 2);
 }
 // しまったスケッチを安全な形に整える（id・線の点が数として読める物だけ。読み込み全体は失敗させない）
@@ -3006,7 +3014,8 @@ function bcImportBuildings(jsonText) {
     const sketches = bcNormalizeSketches(data.sketches);   // しまったスケッチ（無い古いデータは空）
     const wideRange = (data.wideRange && typeof data.wideRange === 'object') ? { on: !!data.wideRange.on, 消した: Array.isArray(data.wideRange.消した) ? data.wideRange.消した.map(String) : [] } : null;
     const timeline = Array.isArray(data.timeline) ? data.timeline.map(String) : null;   // タイムラインの並び（無い古いデータは null）
-    return { ok: true, buildings, bodies, planes, hidden, sketches, wideRange, timeline };
+    const selectionSets = bcNormalizeSelectionSets(data.selectionSets);   // 選択セット（無い古いデータは空）
+    return { ok: true, buildings, bodies, planes, hidden, sketches, wideRange, timeline, selectionSets };
   } catch (e) {
     return { ok: false, error: 'jsonの読み込みに失敗: ' + e.message };
   }

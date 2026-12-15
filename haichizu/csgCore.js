@@ -1064,6 +1064,71 @@ async function csgWallifyOp(ops, opts) {
 
 // ── よく使う形をひとまとめに作る（ユーザーが挙げた「円柱の先端が半球」もこれ）──
 // 寸法はメートル、位置はグリッド座標で受けて中でメートルに直す
+// ══ 立体の段を動かす・回す（〔移動/コピー〕・2026-12-15 差29 段2）══
+//   tf = { dx, dy, dz, deg, cx, cy }（メートル・度）。中心 (cx, cy) のまわりに Z 軸で deg 回してから (dx, dy, dz) ずらす。
+//   作り方の段そのものを書き換える（見た目・曲面の見分け〔csgCurvedFaces は段の at を読む〕・保存が同じ値を読む）。
+//   箱・円柱・球＝at と rotZ／押し出し＝面の原点 o と向き u・v・n／まとめた段（body）＝中の段を同じく。知らない段はそのまま
+// 【直すための入力も一緒に動かす・2026-12-15 差28（立体をタイムラインで直す）と差29 段2（移動/コピー）の組み合わせ】
+//   段には設定窓の入力（入力＝作業平面と点・結合入力＝道具の立体の写し）が付いていて、タイムラインのダブルクリックで直すと
+//   その入力から段を作り直す。段の形だけ動かすと、直したとたんに動かす前の位置へ戻った（実測: 右へ10m 動かした箱を直すと原点 10→0）。
+//   opts.平面の枠(平面) が作業平面の枠（グリッド単位の o・u・v・n）を返せば、入力の作業平面を同じだけ動かした「面の枠」に置き換える
+//   （由来は付けない＝元の面へ引き直されて戻らない）。結合入力の道具の写しも同じ規則で動かす。opts が無ければ形だけ（従来）。
+function csgMoveOps(ops, tf, opts) {
+  const t = tf || {}, rad = (t.deg || 0) * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+  const cx = t.cx || 0, cy = t.cy || 0, dx = t.dx || 0, dy = t.dy || 0, dz = t.dz || 0;
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;   // 回したときの 1e-16 のごみを落とす
+  const 点 = (x, y) => { const ax = x - cx, ay = y - cy; return [r6(cx + ax * c - ay * s + dx), r6(cy + ax * s + ay * c + dy)]; };
+  const 向き = (v) => (Array.isArray(v) ? [r6(v[0] * c - v[1] * s), r6(v[0] * s + v[1] * c), v[2]] : v);
+  const 入力も = !!(opts && typeof opts.平面の枠 === 'function');
+  const mpp = (opts && opts.mpp > 0) ? opts.mpp : 0.1;
+  const 向き3 = (v) => (v ? { x: r6(v.x * c - v.y * s), y: r6(v.x * s + v.y * c), z: v.z } : v);
+  const 枠を動かす = (平面) => {
+    let f = null; try { f = opts.平面の枠(平面); } catch (e) { f = null; }
+    if (!f || !f.o) return 平面;
+    const q = 点((f.o.x || 0) * mpp, (f.o.y || 0) * mpp);
+    const 新 = { kind: 'face', 枠: { o: { x: r6(q[0] / mpp), y: r6(q[1] / mpp), z: r6((f.o.z || 0) + dz / mpp) }, u: 向き3(f.u), v: 向き3(f.v), n: 向き3(f.n) } };
+    let 名 = null; try { 名 = opts.呼び名 ? opts.呼び名(平面) : null; } catch (e) { 名 = null; }
+    if (名) 新.呼び名 = 名;
+    return 新;
+  };
+  const 添える = (元, 新) => {
+    if (!入力も || !元) return 新;
+    if (元.入力 && 元.入力.平面) 新.入力 = Object.assign({}, 元.入力, { 平面: 枠を動かす(元.入力.平面) });
+    if (元.結合入力 && Array.isArray(元.結合入力.道具の元)) 新.結合入力 = Object.assign({}, 元.結合入力, {
+      道具の元: 元.結合入力.道具の元.map(b => (b ? Object.assign({}, b, { ops: csgMoveOps(b.ops, tf, opts) }) : b)) });
+    return 新;
+  };
+  const 一つ = (op) => {
+    if (!op) return op;
+    if (op.kind === 'body') return 添える(op, Object.assign({}, op, { ops: (op.ops || []).map(一つ) }));
+    if (op.kind === 'extrude') {
+      const o = op.o || [0, 0, 0], q = 点(o[0], o[1]);
+      return 添える(op, Object.assign({}, op, { o: [q[0], q[1], (o[2] || 0) + dz], u: 向き(op.u || [1, 0, 0]), v: 向き(op.v || [0, 1, 0]), n: 向き(op.n || [0, 0, 1]) }));
+    }
+    if (op.kind === 'box' || op.kind === 'cylinder' || op.kind === 'sphere') {
+      const at = op.at || { x: 0, y: 0, z: 0 }, q = 点(at.x || 0, at.y || 0);
+      const 回 = (op.rotZ || 0) + (t.deg || 0);
+      const 新 = Object.assign({}, op, { at: { x: q[0], y: q[1], z: (at.z || 0) + dz } });
+      if (回) 新.rotZ = 回; else delete 新.rotZ;
+      return 添える(op, 新);
+    }
+    return op;
+  };
+  return (ops || []).map(一つ);
+}
+
+// 【写しは元のフィーチャの名札を持たない・2026-12-15】〔移動/コピー〕の写しが元と同じ fid を持つと、タイムラインで元を直したとき
+//   写しまで同じ形に作り直される（同じ fid の段を全部置き換えるため）。Fusion の写しは元の〔箱〕のフィーチャとつながらない。
+function csgStripFeatureTags(ops) {
+  return (ops || []).map(op => {
+    if (!op) return op;
+    const n = Object.assign({}, op);
+    ['fid', '名', '入力', '結合fid', '結合名', '結合入力'].forEach(k => { delete n[k]; });
+    if (n.kind === 'body') n.ops = csgStripFeatureTags(n.ops);
+    return n;
+  });
+}
+
 function csgPresetOps(kind, opts) {
   const o = opts || {};
   const mpp = _csgMpp();
