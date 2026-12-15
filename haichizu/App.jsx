@@ -5440,12 +5440,20 @@ window.App = function App() {
   // 【基本の3平面を図で選ぶ・段U-2・2026-12-02】〔スケッチを作成〕の後、3次元図に X-Y・X-Z・Y-Z の
   //   3平面を出してクリックで選ぶ（Fusion 360 と同じ）。カーソルを当てた平面（光らせる）。'plan'|'elev'|'side'
   const [平面候補, set平面候補] = useState(null);
+  // 【平面選び（状態B）をやめる口は1つ・2026-12-14 ユーザー指摘「Escボタンを押さない限りスケッチを解除できないのか？」】
+  //   〔スケッチを作成〕から入った面選びをやめる。Esc・別のコマンドを押す（ツールバーの押す口）・右クリックの〔キャンセル〕が
+  //   同じこれを通る（やめ方ごとに書かない）。やめたら true（B でなければ何もせず false）
+  const スケッチの平面選びをやめる = () => {
+    if (!(作業平面 && 作業平面.kind === 'pick' && 作業平面.作図を抜ける)) return false;
+    set作業平面(作業平面.戻り先 || { kind: 'base', axis: 'plan' });
+    setBldEditMode(false); setSelectedBld(null); setBldDraw(null);
+    return true;
+  };
   useEffect(() => {
     if (!作業平面 || 作業平面.kind !== 'pick') { set面候補(null); set平面候補(null); return; }
     const onKey = (e) => { if (e.key !== 'Escape') return;
       // 〔スケッチを作成〕から入った面選びは、Esc でスケッチごとやめる（Fusion と同じ・段U-2）
-      if (作業平面.作図を抜ける) { set作業平面(作業平面.戻り先 || { kind: 'base', axis: 'plan' });
-        setBldEditMode(false); setSelectedBld(null); setBldDraw(null); return; }
+      if (作業平面.作図を抜ける) { スケッチの平面選びをやめる(); return; }
       set作業平面(p => (p && p.kind === 'pick') ? (p.戻り先 || { kind: 'base', axis: 'plan' }) : p); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -24991,6 +24999,7 @@ window.App = function App() {
     dlgok: () => { const c = 設定窓の入力(); if (c && c.OK && (!c.OKの可否 || c.OKの可否.可)) c.OK(); },
     dlgcancel: () => { const c = 設定窓の入力(); if (c && c.キャンセル) c.キャンセル(); },
     waitcancel: () => { setSketchPendingOp(null); setプレスプル待ち(false); setしまった面待ち(null); },
+    pickcancel: () => { スケッチの平面選びをやめる(); },
     presspull: () => { const t = プレスプルを押す(); if (t) _作図の案内(t); },
     delbld: () => { if (selectedBld) onDeleteBuilding(selectedBld); },
     delsel: () => 範囲で選んだ物を消す(),
@@ -25015,6 +25024,12 @@ window.App = function App() {
     const スケッチ中 = bldEditMode && bldDrawMode === 'sweep' && sweepProfile === 'draw' && !sketchFinished && !面を選んでいる最中か();
     if (_窓が開いているか()) 項目 = [{ 鍵: 'dlgok', 名: 'OK' }, { 鍵: 'dlgcancel', 名: 'キャンセル' }];
     else if (有効な保留の操作() || プレスプル待ち || しまった面待ち) 項目 = [{ 鍵: 'waitcancel', 名: 'キャンセル（Esc）' }];
+    // 【平面選び（B）の右クリック・2026-12-14】面を待つ（E）と同じく〔キャンセル〕を出す（コマンドの終わり方はどれも同じ型＝根3）。
+    //   旧は一覧が出ず、Esc でしかやめられなかった。旗 window.__PLANE_PICK_RCLICK_CANCEL = false で従来（一覧なし）
+    else if (面を選んでいる最中か() && 作業平面 && 作業平面.作図を抜ける) {
+      if (typeof window !== 'undefined' && window.__PLANE_PICK_RCLICK_CANCEL === false) return false;
+      項目 = [{ 鍵: 'pickcancel', 名: 'キャンセル（Esc）' }];
+    }
     else if (スケッチ中) {
       名 = 'スケッチ';
       const 途中 = !sketchDone && (polyPoints || []).length > 0;
@@ -25505,6 +25520,8 @@ window.App = function App() {
     スケッチを終えた: !!(sketchFinished && _スケッチの終了で残すか()),
     断面: sweepProfile, 道具: sketchSegTool, 選んだ建屋: selectedBld, 断面の型ら,
     平面を選んでいる: 面を選んでいる最中か(), 左下に案内: !古い行を3次元図に出すか(),
+    // 平面選び（B）の間に別のコマンドを押したら、まずこれで B をやめてからそのコマンドを始める（ツールバーの 実行 1か所・2026-12-14）
+    平面選びをやめる: スケッチの平面選びをやめる,
     スケッチ中: _スケッチ中か(),
     スケッチを始める, スケッチを終了, 操作を選べるか: ツールバーで操作が押せるか, Aで操作が押せるか, しまった面待ち,
     // 【スケッチ中の〔オフセット平面〕・2026-12-11 ユーザー指示「スケッチ中どうなるか調べて同じにしろ」】

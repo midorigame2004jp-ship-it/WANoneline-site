@@ -317,10 +317,18 @@ const fusionTabName = (id) => {
   return W[id] || id;
 };
 // 行がいま押せるか（段のある行は押せない＝何も起きない。理由はいつ入るか）
+// 【平面選び（状態B）の間に別のコマンドを押したら、B をやめてからそのコマンドを始める・2026-12-14】
+//   ユーザー指摘「Escボタンを押さない限りスケッチを解除できないのか？」。Fusion はコマンドが同時に1つで、別のコマンドを始めると今のコマンドは終わる
+//   （docs/UI_OPERATION_TREE.md 根1・決まり5）。旧は B の間、〔押し出し〕などは押せる見た目なのに何も起きず、〔箱〕〔オフセット平面〕は押せなかった。
+//   判断はこの1つ（ボタンの見た目＝fusionCmdState と、押した時＝実行 が同じこれを読む）。ソリッドのタブの行だけ（〔スケッチを作成〕は今のまま＝もう一度始め直す）。
+//   旗 window.__PLANE_PICK_YIELDS_TO_COMMAND = false で従来（B の間は何もしない・押せない）
+const _B中は先にやめるか = (row, c) => !!(c && c.平面を選んでいる && c.平面選びをやめる && row && row.タブ === 'solid'
+  && row.id !== 'sketch.create' && !row.段 && !(typeof window !== 'undefined' && window.__PLANE_PICK_YIELDS_TO_COMMAND === false));
 const fusionCmdState = (row, c) => {
   if (row.段) return { 可: false, 理由: row.段 === '後回し' ? '後回しにした機能です（ボタンだけあります）'
     : row.段 === '未定' ? 'まだ入っていません（ボタンだけあります）'
     : row.段 + ' で入ります（いまはボタンだけあります）', まだ: true };
+  if (_B中は先にやめるか(row, c)) return { 可: true, 理由: '' };   // 押すと平面選びをやめてから始める（押した後に改めて押せるかを見る）
   try { const r = row.使えるか ? row.使えるか(c) : _可; return r || _可; }
   catch (e) { return { 可: false, 理由: '判定できませんでした' }; }
 };
@@ -367,6 +375,17 @@ function FusionToolbar({ c }) {
 
   const 実行 = (row) => {
     setMenu(null); setTip(null);
+    // 平面選び（B）の間に別のコマンド：B をやめ、画面が A になってから（cRef が新しい状態になってから）同じ行を押し直す
+    if (_B中は先にやめるか(row, cRef.current)) {
+      cRef.current.平面選びをやめる();
+      let n = 0;
+      const 待つ = () => {
+        if (!cRef.current.平面を選んでいる) { 実行(row); return; }
+        if (++n < 30) requestAnimationFrame(待つ);
+      };
+      requestAnimationFrame(待つ);
+      return true;
+    }
     const st = fusionCmdState(row, cRef.current);
     if (!st.可) return false;     // 段のある行・使えない行は何も起きない（ユーザー回答②）
     const 結果 = row.押す ? row.押す(Object.assign({}, cRef.current, { 案内: (t) => setFlash(t) })) : null;
