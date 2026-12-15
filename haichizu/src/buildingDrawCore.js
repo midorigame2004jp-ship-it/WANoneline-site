@@ -79,7 +79,7 @@ const BC_WORDS = {
     'solid.component': '新規コンポーネント',
     'mod.presspull': 'プレス/プル', 'mod.combine': '結合', 'mod.shell': 'シェル',
     'mod.moveface': '面を移動', 'mod.fillet': 'フィレット', 'mod.chamfer': '面取り',
-    'mod.split': 'ボディを分割', 'mod.delete': '削除',
+    'mod.split': 'ボディを分割', 'mod.delete': '削除', 'sel.visibility': '表示/非表示',
     'plane.offset': 'オフセット平面', 'plane.angle': '角度平面',
     'inspect.measure': '計測', 'inspect.interference': '干渉チェック',
     'insert.drawing': '図面を取り込む',

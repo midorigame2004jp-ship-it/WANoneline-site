@@ -184,6 +184,13 @@ const FUSION_COMMANDS = [
     // 【2026-12-13 差4】面のクリックは選ぶだけ。押したら選んだ面の矢印と設定窓（無ければ面を待つ）。Fusion と同じ
     使えるか: () => _可, 押す: (c) => { const t = c.プレスプルを押す ? c.プレスプルを押す() : '形の面をクリックすると矢印と設定窓が出ます。矢印を引くか距離を打ち、OK で確定します'; if (t) c.案内(t); },
     選ばれている: (c) => !!c.プレスプル待ち },
+  // 【表示/非表示（V）・2026-12-15 差29 段1】Fusion のツールバーには無く、キー（V）・右クリック・ブラウザの目から使う。
+  //   キーをこの台帳1つで読むため行を置き、ツールバー・▾ には出さない（出すか＝false）。コマンドではないので、
+  //   平面選び（B）の間に押しても B をやめない（コマンドでない＝true）。何も選んでいなければ何もしない
+  { id: 'sel.visibility', タブ: 'solid', パネル: '修正', 絵: 'eye', キー: 'V', 出すか: () => false, コマンドでない: true,
+    説明: '選んだ物の表示を切り替えます（ブラウザの目と同じ。隠した物は選びから外れます）',
+    使えるか: (c) => (c.選んだ物の表示を切り替えられるか ? c.選んだ物の表示を切り替えられるか() : { 可: false, 理由: '' }),
+    押す: (c) => { const t = c.選んだ物の表示を切り替える ? c.選んだ物の表示を切り替える() : null; if (t) c.案内(t); } },
   { id: 'mod.combine', タブ: 'solid', パネル: '修正', 表: true, 絵: 'combine',
     説明: '立体どうしを足す・くり抜く・重なりだけ残す。相手（ターゲット）の立体 → 道具の立体を図でクリックし、操作を選んで OK',
     使えるか: _原形の可否, 押す: (c) => _原形を押す(c, 'combine'), 選ばれている: (c) => !!(c.原形の作成 && c.原形の作成.種 === 'combine') },
@@ -323,12 +330,23 @@ const fusionTabName = (id) => {
 //   判断はこの1つ（ボタンの見た目＝fusionCmdState と、押した時＝実行 が同じこれを読む）。ソリッドのタブの行だけ（〔スケッチを作成〕は今のまま＝もう一度始め直す）。
 //   旗 window.__PLANE_PICK_YIELDS_TO_COMMAND = false で従来（B の間は何もしない・押せない）
 const _B中は先にやめるか = (row, c) => !!(c && c.平面を選んでいる && c.平面選びをやめる && row && row.タブ === 'solid'
-  && row.id !== 'sketch.create' && !row.段 && !(typeof window !== 'undefined' && window.__PLANE_PICK_YIELDS_TO_COMMAND === false));
+  && row.id !== 'sketch.create' && !row.段 && !row.コマンドでない && !(typeof window !== 'undefined' && window.__PLANE_PICK_YIELDS_TO_COMMAND === false));
+// 【設定窓の途中で別のコマンドを押したら、今のコマンドを終えてから始める・2026-12-15 ユーザー裁定「fusion360と同じ方にする」差31】
+//   入力がそろっていれば OK と同じに確定・そろっていなければ取りやめる（App の 今のコマンドを割り込みで終える 1つ）。
+//   B（平面選び）の分も同じ口で扱う（判断はこの1つ＝ボタンの見た目 fusionCmdState と、押した時 実行 が同じこれを読む）。
+//   今動いているコマンドそのもの（押された見た目の行）は除く（もう一度押しても今のまま）。旗 window.__COMMAND_PREEMPT_OK = false で従来
+const _先に今のコマンドを終えるか = (row, c) => {
+  if (_B中は先にやめるか(row, c)) return true;
+  if (!(c && c.設定窓が開いている && c.今のコマンドを割り込みで終える && row && !row.段 && !row.コマンドでない)) return false;   // V などコマンドでない行は割り込まない（差29）
+  if (typeof window !== 'undefined' && window.__COMMAND_PREEMPT_OK === false) return false;
+  try { if (row.選ばれている && row.選ばれている(c)) return false; } catch (e) {}
+  return true;
+};
 const fusionCmdState = (row, c) => {
   if (row.段) return { 可: false, 理由: row.段 === '後回し' ? '後回しにした機能です（ボタンだけあります）'
     : row.段 === '未定' ? 'まだ入っていません（ボタンだけあります）'
     : row.段 + ' で入ります（いまはボタンだけあります）', まだ: true };
-  if (_B中は先にやめるか(row, c)) return { 可: true, 理由: '' };   // 押すと平面選びをやめてから始める（押した後に改めて押せるかを見る）
+  if (_先に今のコマンドを終えるか(row, c)) return { 可: true, 理由: '' };   // 押すと今のコマンドを終えてから始める（押した後に改めて押せるかを見る）
   try { const r = row.使えるか ? row.使えるか(c) : _可; return r || _可; }
   catch (e) { return { 可: false, 理由: '判定できませんでした' }; }
 };
@@ -375,13 +393,16 @@ function FusionToolbar({ c }) {
 
   const 実行 = (row) => {
     setMenu(null); setTip(null);
-    // 平面選び（B）の間に別のコマンド：B をやめ、画面が A になってから（cRef が新しい状態になってから）同じ行を押し直す
-    if (_B中は先にやめるか(row, cRef.current)) {
-      cRef.current.平面選びをやめる();
+    // 平面選び（B）・設定窓（F）の間に別のコマンド：今のコマンドを終え、画面が落ち着いてから（cRef が新しい状態になってから）同じ行を押し直す
+    if (_先に今のコマンドを終えるか(row, cRef.current)) {
+      const c0 = cRef.current;
+      const 終え方 = c0.今のコマンドを割り込みで終える ? c0.今のコマンドを割り込みで終える() : (c0.平面選びをやめる(), 'B');
+      if (!終え方) return false;
       let n = 0;
       const 待つ = () => {
-        if (!cRef.current.平面を選んでいる) { 実行(row); return; }
+        if (!cRef.current.平面を選んでいる && !cRef.current.設定窓が開いている) { 実行(row); return; }
         if (++n < 30) requestAnimationFrame(待つ);
+        else setFlash('今のコマンドを終えられませんでした。設定窓を閉じて（OK かキャンセル・Esc）から押してください');
       };
       requestAnimationFrame(待つ);
       return true;
