@@ -15517,16 +15517,61 @@ window.App = function App() {
       const r = 'rgb(' + m(c[0]) + ',' + m(c[1]) + ',' + m(c[2]) + ')'; if (M.size > 5000) M.clear(); M.set(鍵, r); return r; };
     const _csgFill = _空 ? _空の色()
       : (_滑 && typeof csgShadeColor === 'function') ? csgShadeColor(_地色, brightness) : _地色;
+    // 【光らせても不透明な立体は透けない・2026-12-15 ユーザー報告の画像で気付いた】光らせる面は橙を 0.75 の濃さで重ねていたので、
+    //   箱（CSG のボディ）・中身の無い建屋のような不透明な立体でも、光らせた面だけ後ろの物が透けて見えた。Fusion のボディは光らせても不透明。
+    //   不透明な立体は「面の色に橙を 0.75 混ぜた色」を不透明で塗る（見た目の色は白地に重ねたときとほぼ同じ・後ろだけ透けない）。
+    //   中身のある建屋の殻はもともと半透明なので従来どおり。旗 window.__HOT_FACE_OPAQUE = false で従来（透ける）
+    const _光の色 = (光る && (_isCsg || _空) && !(typeof window !== 'undefined' && window.__HOT_FACE_OPAQUE === false)
+      && typeof sglParseColor === 'function') ? (() => { const c = sglParseColor(_csgFill), o = [0xF5, 0x9E, 0x0B];
+        return c ? ('rgb(' + [0, 1, 2].map(i => Math.round(c[i] * 0.25 + o[i] * 0.75)).join(',') + ')') : null; })() : null;
     return {
       滑: _滑, csg: _isCsg, 空: _空,
-      fill: 光る ? '#F59E0B' : _csgFill,
-      fillOpacity: 光る ? 0.75 : (solid && solid._preview) ? brightness * 0.38
+      fill: 光る ? (_光の色 || '#F59E0B') : _csgFill,
+      fillOpacity: 光る ? (_光の色 ? 1 : 0.75) : (solid && solid._preview) ? brightness * 0.38
         : (_isCsg ? 1 : _空 ? 1 : (_滑 ? 0.9 : _cabColorWeight(brightness))),
       stroke: 光る ? '#B45309' : _滑 ? 'none' : 'rgba(0,0,0,0.25)',
       strokeWidth: 光る ? 1.5 : _滑 ? 0 : 0.5,
       shapeRendering: _滑 ? 'crispEdges' : undefined,
     };
   }, [_bldPartHot]);
+  // 【光らせた面の線は外周だけ・2026-12-15 ユーザー報告「箱作ったときに斜め線が出るのは何」】
+  //   CSG の立体は三角形の集まりで、四角い面も三角形2枚で持つ。光らせるとき（_cabFaceLook の 光る）三角形ごとに縁の線を引くと、
+  //   2枚の境目（対角線）が線として出ていた。Fusion の面は1枚で、三角形の境は見えない。
+  //   三角形ごとの「外周の辺」（同じまとまり triGroup の別の三角形と共有していない辺・csgCore.csgTriGroupEdgeFlags）を
+  //   立体の面の列ごとに1回だけ求めて控え、線はその辺だけに引く（_辺の線＝壁のセルの内側の境目と同じ部品）。
+  //   旗 window.__HOT_FACE_OUTLINE_ONLY = false で従来（三角形ごとに線）＝陽性対照
+  const _csg外周の控え = useRef(new WeakMap());
+  const _csgの外周の辺 = (solid, face) => {
+    if (!solid || !solid._csg || !Array.isArray(solid.faces) || typeof csgTriGroupEdgeFlags !== 'function') return null;
+    if (typeof window !== 'undefined' && window.__HOT_FACE_OUTLINE_ONLY === false) return null;
+    let M = _csg外周の控え.current.get(solid.faces);
+    if (!M) { M = csgTriGroupEdgeFlags(solid.faces, solid.triGroup); _csg外周の控え.current.set(solid.faces, M); }
+    const ti = parseInt(String(face && face.id).split('|t')[1], 10);
+    return Number.isFinite(ti) ? (M.get(ti) || null) : null;
+  };
+  // CSG の三角形が属する「平らな面のまとまり」の番号（-1＝曲面）。光る面の鍵と、GPU で描く間に部品にする三角形の組が同じこれを読む
+  const _csgのまとまり = (solid, face) => {
+    const ti = parseInt(String(face && face.id).split('|t')[1], 10);
+    return (solid && solid.triGroup && Number.isFinite(ti) && ti >= 0 && ti < solid.triGroup.length) ? solid.triGroup[ti] : -1;
+  };
+  // 【GPU で描く間も、光る面はまとまり全部を部品にする・2026-12-15】GPU で描く間（取り込んだ建物があるとき）は、
+  //   マウスの下の三角形1枚だけを見えない部品にしていた。そのため箱の上面を光らせると三角形1枚（面の半分）だけが光った。
+  //   CSG なら同じ立体・同じまとまりの三角形を全部部品にする（光っていない間は見えない部品なので何も変わらない）。
+  //   面の列（L）ごとに1回だけ集めて控える。曲面など三角形が多いまとまり（上限400）は従来どおり1枚だけ（重くしない）
+  //   旗 window.__HOT_FACE_OUTLINE_ONLY = false で従来（1枚だけ）
+  const _同じ面の部品の控え = useRef(new WeakMap());
+  const _cabPickGroupItems = (L, 選) => {
+    if (!選) return [];
+    const s = 選.solid;
+    if (!L || !s || !s._csg || !Array.isArray(L.allFaces) || (typeof window !== 'undefined' && window.__HOT_FACE_OUTLINE_ONLY === false)) return [選];
+    const g = _csgのまとまり(s, 選.face);
+    let M = _同じ面の部品の控え.current.get(L);
+    if (!M) { M = new Map(); _同じ面の部品の控え.current.set(L, M); }
+    const 鍵 = s.id + '|' + g;
+    let 組 = M.get(鍵);
+    if (!組) { 組 = L.allFaces.filter(it => it && it.solid === s && it.face && _csgのまとまり(s, it.face) === g); M.set(鍵, 組); }
+    return (組.length <= 400 && 組.includes(選)) ? 組 : [選];
+  };
 
   // 【平面も同じ並びに入れる・2026-12-04 ユーザー報告「オフセット平面の枠線が、作った図形より手前に表示されてる」】
   //   平面ら＝[{ 鍵, 種:'plane'|'origin'|'sketch', 頂点:[{x,y,z(メートル)}], … }]（作業平面・原点の平面・スケッチの輪郭）。
@@ -31352,7 +31397,9 @@ window.App = function App() {
               //   既定OFF（カメラを動かすたびに作るため）。検査が window.__CAB_FACE_OBS = true を立てる。
               const _観る = (typeof window !== 'undefined' && window.__CAB_FACE_OBS === true);
               const _観 = _観る ? [] : null;
-              const _要素 = ((_常 && !_観) ? (_選 ? [_選] : []) : allFaces).map((_it) => {
+              // GPU で描く間に部品にする面（マウスの下の面と、CSG なら同じまとまりの三角形・_cabPickGroupItems）
+              const _部品の組 = (_常 && !_観) ? _cabPickGroupItems(_L常, _選) : null;
+              const _要素 = ((_常 && !_観) ? _部品の組 : allFaces).map((_it) => {
                 // 【平面（作業平面・原点の平面・スケッチの輪郭）・2026-12-04】面の列の中の位置で描く
                 if (_it.平面) return _平面を描く(_it.平面, _it.projected, _it.edges, _it.層);
                 const { face, solid, projected, area2, depth } = _it;
@@ -31360,7 +31407,7 @@ window.App = function App() {
                 const _層名 = (_it.層 != null && _差 && _差.平面あり) ? ('_' + _it.層) : '';
                 const _決 = _計画.get(_it);
                 if (!_決 || _決.飛ばす) return null;
-                const _部品にする = !_常 || _it === _選;   // 止まっている間も絵が描くときは、マウスの下の1面だけ部品にする
+                const _部品にする = !_常 || _it === _選 || (!!_部品の組 && _部品の組.includes(_it));   // 止まっている間も絵が描くときは、マウスの下の面（とそのまとまり）だけ部品にする
                 const _見えない部品 = _常 ? { opacity: 0, 'data-cab-face-proxy': '1' } : {};
                 if (_決.円柱 && !_部品にする) return null;
                 // 【円柱の側面をまとめる】上面・下面はそのまま。側面だけ明るさの段ごとに1枚にする
@@ -31434,7 +31481,7 @@ window.App = function App() {
                 // 【面を選んでいる最中・段0-c】カーソルを当てた面を光らせる。選べない面（曲面など）は
                 //   光らせない＝押す前に分かる。CSG は平らな面のまとまり単位で光らせる
                 const _役 = 面の役(solid);
-                const _候補鍵 = solid.id + '|' + (_isCsg ? ('g' + ((solid.triGroup || [])[parseInt(String(face.id).split('|t')[1], 10)])) : face.id);
+                const _候補鍵 = solid.id + '|' + (_isCsg ? ('g' + _csgのまとまり(solid, face)) : face.id);
                 // 【A でも押せば選ばれる面は光る・2026-12-15】旧は面を選ぶ最中（pick）だけ光った。Fusion はコマンドが無い時も、カーソルの下の面が薄く光る
                 const _A光 = _役 === 'pushpull' && _Aで面を光らすか(solid);
                 const _光る = (_役 === 'pick' || _A光) && 面候補 && 面候補.可 && 面候補.key === _候補鍵;
@@ -31447,7 +31494,10 @@ window.App = function App() {
                 if (!_部品にする) return null;
                 // 線を引かない辺がある面（中庭の切れ目・壁のセルの内側の境目・2026-12-08）は、塗りの多角形には線を引かず、
                 //   引く辺だけを別の path で引く（_辺の線＝平面の切り口と同じ部品）
-                const _切れ目 = Array.isArray(face.edges) && face.edges.some(e => e === false) && _見2.stroke && _見2.stroke !== 'none';
+                //   CSG の三角形は、同じ平らな面のまとまりの中の辺（四角い面の対角線など）を引かない（_csgの外周の辺・2026-12-15）。
+                //   円柱の上面・下面は楕円で描く（_蓋輪）ので対象外
+                const _辺 = (_isCsg && !_蓋輪) ? (_csgの外周の辺(solid, face) || face.edges) : face.edges;
+                const _切れ目 = Array.isArray(_辺) && _辺.some(e => e === false) && _見2.stroke && _見2.stroke !== 'none';
                 // 曲面の面の中の濃淡（_cabSmoothVertexBright・_cabSmoothGrad）。光らせているときは単色
                 const _滑明s = !_蓋輪 && !_光る && _cabSmoothVertexBright(solid), _bss = _滑明s && _滑明s.get(face);
                 const _濃s = (_bss && projected) ? _cabSmoothGrad(solid, projected, _bss) : null;
@@ -31605,7 +31655,7 @@ window.App = function App() {
                       requestAnimationFrame(step);
                     }}
                   />
-                  {_切れ目 ? <path d={_辺の線(projected, face.edges)} fill="none" stroke={_見2.stroke} strokeWidth={_見2.strokeWidth}
+                  {_切れ目 ? <path d={_辺の線(projected, _辺)} fill="none" stroke={_見2.stroke} strokeWidth={_見2.strokeWidth}
                     pointerEvents="none" data-face-edges="1" {...(_常 ? { opacity: _光る ? 1 : 0 } : {})} /> : null}
                 </React.Fragment>);
               });

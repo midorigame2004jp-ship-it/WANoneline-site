@@ -1,4 +1,4 @@
-800920-1mn91lc
+784047-i1fwrh
 const{useState,useRef,useCallback,useEffect,useMemo,useLayoutEffect}=React;const INIT_BUILDINGS=[];// ===== src/snapGate.js =====
 // ================================================================
 // 吸い付きの一時解除ゲート（唯一の実装）

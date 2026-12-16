@@ -456,6 +456,35 @@ function csgPlanarFaces(mi) {
   return { groups, triGroup };
 }
 
+// ── 光らせた面の線は「平らな面のまとまり」の外周だけ・2026-12-15 ──
+// 【なぜ要るか】ユーザー報告「箱作ったときに斜め線が出るのは何」。CSG の立体は三角形の集まりで、四角い面も三角形2枚で持つ。
+//   カーソルの下の面を光らせるとき、三角形1枚ずつに縁の線を引いていたので、2枚の境目（対角線）が線として出ていた。
+//   Fusion の面は1枚（三角形の境は見えない）。線を引くのは、同じまとまり（triGroup）の別の三角形と共有していない辺＝外周だけにする。
+// 返り値: Map<三角形番号, [辺0, 辺1, 辺2]>（辺 k は vertices[k]→vertices[k+1]。true＝外周＝線を引く／false＝まとまりの中＝引かない）
+//   三角形番号は face.id の「|t」の後ろ。まとまり番号 -1（曲面）は「曲面どうしのまとまり」として同じ規則で扱う。
+//   頂点の比べ方は座標の値そのもの（manifold は隣の三角形と同じ頂点を共有するので、同じ点は同じ値になる）。
+function csgTriGroupEdgeFlags(faces, triGroup) {
+  const out = new Map();
+  if (!Array.isArray(faces) || !faces.length) return out;
+  const 番号 = (f) => { const i = parseInt(String(f && f.id).split('|t')[1], 10); return Number.isFinite(i) ? i : -1; };
+  const 群 = (ti) => (triGroup && ti >= 0 && ti < triGroup.length) ? triGroup[ti] : -1;
+  const 点 = (v) => v.x + ',' + v.y + ',' + v.z;
+  const 辺の鍵 = (g, a, b) => g + '|' + (a < b ? a + '|' + b : b + '|' + a);
+  const 数 = new Map();
+  const 三角 = [];
+  for (const f of faces) {
+    const V = f && f.vertices;
+    if (!Array.isArray(V) || V.length !== 3) continue;
+    const ti = 番号(f); if (ti < 0) continue;
+    const g = 群(ti), p = V.map(点);
+    const 鍵 = [辺の鍵(g, p[0], p[1]), 辺の鍵(g, p[1], p[2]), 辺の鍵(g, p[2], p[0])];
+    for (const k of 鍵) 数.set(k, (数.get(k) || 0) + 1);
+    三角.push([ti, 鍵]);
+  }
+  for (const [ti, 鍵] of 三角) out.set(ti, 鍵.map(k => (数.get(k) || 0) < 2));
+  return out;
+}
+
 // ════════════════════════════════════════════════════════════════
 // 曲面（鉛直な円筒）を1枚の面として取り出す ・2026-10-03
 // ════════════════════════════════════════════════════════════════
