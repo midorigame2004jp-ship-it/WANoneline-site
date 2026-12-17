@@ -328,13 +328,6 @@
     <label for="expandedRadius">写真の展開半径 px（黄色の点が撮影位置）</label>
     <input id="expandedRadius" type="number" value="110" min="5" max="600" step="1" />
 
-    <label for="routeMode">時系列ルート線</label>
-    <select id="routeMode">
-      <option value="all">全て時系列で接続</option>
-      <option value="day">日単位で分割して接続</option>
-      <option value="none">表示しない</option>
-    </select>
-
     <button id="rerenderBtn" class="secondary">表示を再描画</button>
     <button id="flyAllBtn" class="secondary">全ピンにズーム</button>
     <button id="tiltViewBtn" class="secondary">斜め3D表示</button>
@@ -380,7 +373,6 @@
     },
     gl: {
       minPinOffsetMeters: 0,
-      minRouteOffsetMeters: 0,
       surfaceHeightCachePrecision: 7
     },
     economy: {
@@ -424,7 +416,6 @@
   let photoEntities = [];
   let clusterEntities = [];
   let expandedEntities = [];
-  let routeEntities = [];
   let homeEntity = null;
   let selectedRecordId = null;
   let moveMode = false;
@@ -496,11 +487,12 @@
 
     $("rerenderBtn").addEventListener("click", () => {
       glHeightCache.clear();
+      pendingHeights.clear();
       clearExpanded();
       renderRecords();
     });
 
-    ["thumbnailSize", "heightOffset", "useExifAltitude", "useCluster", "clusterPixelRange", "routeMode"]
+    ["thumbnailSize", "heightOffset", "useExifAltitude", "useCluster", "clusterPixelRange"]
       .forEach(id => $(id).addEventListener("change", renderRecords));
 
     $("expandedRadius").addEventListener("change", clearExpanded);
@@ -603,7 +595,8 @@
         infoBox: true,
         selectionIndicator: true,
         shouldAnimate: false,
-        requestRenderMode: false,
+        requestRenderMode: true,
+        maximumRenderTimeChange: Infinity,
         imageryProvider: false,
         terrainProvider: new Cesium.EllipsoidTerrainProvider()
       });
@@ -668,12 +661,14 @@
   }
 
   function clearAllState() {
+    records.forEach(r => URL.revokeObjectURL(r.originalUrl));
+    glHeightCache.clear();
+    pendingHeights.clear();
     records = [];
     window.records = records;
     photoEntities = [];
     clusterEntities = [];
     expandedEntities = [];
-    routeEntities = [];
     homeEntity = null;
     selectedRecordId = null;
     moveMode = false;
@@ -683,29 +678,56 @@
     updateSelectedBox();
   }
 
+  let moving = false;
+  const pendingHeights = new Map();
+  let heightFrame = 0;
+
+  function scheduleHeights() {
+    if (heightFrame || moving || !pendingHeights.size) return;
+    heightFrame = requestAnimationFrame(() => {
+      heightFrame = 0;
+      if (moving || !viewer || viewer.isDestroyed()) return;
+      // GPUの読み戻しを一度に集中させない。
+      for (const [key, {lon, lat}] of pendingHeights) {
+        pendingHeights.delete(key);
+        const h = topDownPickHeight(lon, lat) ?? sampleHeight(lon, lat);
+        glHeightCache.set(key, h);
+        break;
+      }
+      if (pendingHeights.size) scheduleHeights();
+      else if (!moveMode && !expandedEntities.length) renderRecords();
+    });
+  }
+
   function setupCameraHook() {
-    glHeightCache.clear();
+    moving = false;
+    clearTimeout(clusterRefreshTimer);
     const tiles = googleTileset;
-    tiles.allTilesLoaded.addEventListener(() => {
-      if (tiles !== googleTileset || !records.length || moveMode || expandedEntities.length) return;
-      // タイル読み込み前の暫定高さを更新する。
+    function refresh(recluster) {
+      if (!records.length || moving || moveMode) return;
       clearTimeout(clusterRefreshTimer);
       clusterRefreshTimer = setTimeout(() => {
-        if (tiles !== googleTileset || moveMode || expandedEntities.length) return;
-        glHeightCache.clear();
-        renderRecords();
+        if (moving || moveMode || tiles !== googleTileset) return;
+        if (tiles.tilesLoaded) {
+          for (const [key, h] of glHeightCache) {
+            if (h === null) glHeightCache.delete(key);
+          }
+        }
+        if (recluster || !expandedEntities.length) renderRecords();
+        scheduleHeights();
       }, 250);
+    }
+    tiles.allTilesLoaded.addEventListener(() => {
+      if ([...glHeightCache.values()].includes(null)) refresh(false);
+    });
+    viewer.camera.moveStart.addEventListener(() => {
+      moving = true;
+      clearTimeout(clusterRefreshTimer);
     });
     viewer.camera.moveEnd.addEventListener(() => {
+      moving = false;
       saveLastViewDebounced();
-      if (records.length && !moveMode) {
-        clearTimeout(clusterRefreshTimer);
-        clusterRefreshTimer = setTimeout(() => {
-          clearExpanded();
-          glHeightCache.clear();
-          renderRecords();
-        }, 500);
-      }
+      refresh(true);
     });
   }
 
@@ -722,6 +744,7 @@
         setManualGl(carto.height, Cesium.Math.toDegrees(carto.longitude), Cesium.Math.toDegrees(carto.latitude));
         glPickMode = false;
         glHeightCache.clear();
+        pendingHeights.clear();
         renderRecords();
         setStatus("GL高さを登録しました: " + carto.height.toFixed(2) + " m", "ok");
         return;
@@ -768,6 +791,9 @@
     if (!files.length) return alert("画像ファイルがありません。");
 
     clearMapEntities();
+    records.forEach(r => URL.revokeObjectURL(r.originalUrl));
+    glHeightCache.clear();
+    pendingHeights.clear();
     records = [];
     window.records = records;
     selectedRecordId = null;
@@ -786,9 +812,6 @@
 
         const gps = extractGps(exif);
         const thumb = await createThumbnailSafe(file, 88);
-        let dataUrl = "";
-        try { dataUrl = await readAsDataURL(file); } catch {}
-
         const rec = {
           id: uid(),
           originalIndex: i,
@@ -796,7 +819,7 @@
           path: file.webkitRelativePath || file.name,
           size: file.size,
           type: file.type || "",
-          originalDataUrl: dataUrl,
+          originalUrl: URL.createObjectURL(file),
           thumbnailDataUrl: thumb,
           exif,
           hasGps: gps.hasGps,
@@ -876,24 +899,22 @@
     } else if ($("useExifAltitude").checked && Number.isFinite(r.altitude) && Math.abs(r.altitude) < 10000) {
       baseHeight = Math.max(r.altitude, gl);
     }
-    const minOffset = kind === "route" ? CFG.gl.minRouteOffsetMeters : CFG.gl.minPinOffsetMeters;
+    const minOffset = CFG.gl.minPinOffsetMeters;
     const offset = Math.max(Number($("heightOffset").value) || 0, minOffset);
 
     return { lon: base.lon, lat: base.lat, height: baseHeight + offset, glHeight: gl, offset };
   }
 
   function estimateGlHeight(lon, lat) {
-    const manual = getManualGl();
+    const manual = $("useManualGlHeight").checked && getManualGl();
     if (manual && manual.enabled && $("useManualGlHeight").checked) return manual.height;
 
     const key = lon.toFixed(CFG.gl.surfaceHeightCachePrecision) + "," + lat.toFixed(CFG.gl.surfaceHeightCachePrecision);
-    if (glHeightCache.has(key)) return glHeightCache.get(key);
-
-    // 周辺の屋根や道路を平均せず、撮影地点の直下を使う。
-    const h = topDownPickHeight(lon, lat) ?? sampleHeight(lon, lat);
-    if (h === null) return 0;
-    glHeightCache.set(key, h);
-    return h;
+    if (!glHeightCache.has(key)) {
+      pendingHeights.set(key, {lon, lat});
+      scheduleHeights();
+    }
+    return glHeightCache.get(key) ?? 0;
   }
 
   function topDownPickHeight(lon, lat) {
@@ -922,11 +943,21 @@
 
   function renderRecords() {
     if (!viewer) return;
+    viewer.entities.suspendEvents();
+    try {
+      rebuildPins();
+    } finally {
+      viewer.entities.resumeEvents();
+      viewer.scene.requestRender();
+    }
+  }
+
+  function rebuildPins() {
+    if (!viewer) return;
     clearMapEntities();
 
     const list = records.filter(hasCoords);
     if (!list.length) {
-      drawRoutes();
       updateSummary();
       return;
     }
@@ -941,16 +972,14 @@
       list.forEach(addPhotoPin);
     }
 
-    drawRoutes();
     updateSummary();
   }
 
   function clearMapEntities() {
-    [...photoEntities, ...clusterEntities, ...expandedEntities, ...routeEntities].forEach(e => viewer.entities.remove(e));
+    [...photoEntities, ...clusterEntities, ...expandedEntities].forEach(e => viewer.entities.remove(e));
     photoEntities = [];
     clusterEntities = [];
     expandedEntities = [];
-    routeEntities = [];
     records.forEach(r => r.entityId = null);
   }
 
@@ -1126,49 +1155,6 @@
     setStatus(ids.length + "枚のクラスタを展開しました。展開写真クリックで移動します。", "ok");
   }
 
-  function drawRoutes() {
-    routeEntities.forEach(e => viewer.entities.remove(e));
-    routeEntities = [];
-
-    const mode = $("routeMode").value;
-    if (mode === "none") return;
-
-    const list = records.filter(hasCoords).sort((a,b)=>toTime(a.takenAt)-toTime(b.takenAt));
-    if (list.length < 2) return;
-
-    if (mode === "all") {
-      addRoute(list, Cesium.Color.CYAN.withAlpha(0.95), "時系列ルート");
-    } else {
-      const groups = {};
-      list.forEach(r => {
-        const k = dateKey(r.takenAt);
-        if (!groups[k]) groups[k] = [];
-        groups[k].push(r);
-      });
-      Object.keys(groups).forEach((k,i) => {
-        if (groups[k].length >= 2) addRoute(groups[k], routeColor(i), "時系列ルート " + k);
-      });
-    }
-  }
-
-  function addRoute(list, color, name) {
-    const positions = list.map(r => {
-      const p = getRecordPosition(r, "route");
-      return Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.height);
-    });
-    const e = viewer.entities.add({
-      name,
-      polyline: {
-        positions,
-        width: 6,
-        material: color,
-        depthFailMaterial: color.withAlpha(0.35),
-        arcType: Cesium.ArcType.NONE
-      }
-    });
-    routeEntities.push(e);
-  }
-
   function selectRecord(id, fly) {
     selectedRecordId = id;
     updateSelectedBox();
@@ -1210,6 +1196,7 @@
     moveMode = false;
 
     glHeightCache.clear();
+    pendingHeights.clear();
     renderRecords();
     refreshPhotoList();
     selectRecord(r.id, true);
@@ -1287,7 +1274,7 @@
   }
 
   function infoHtml(r, p) {
-    const img = r.originalDataUrl || r.thumbnailDataUrl;
+    const img = r.originalUrl || r.thumbnailDataUrl;
     return `
       <div style="max-width:390px;">
         <h3>${escapeHtml(r.fileName)}</h3>
@@ -1590,10 +1577,6 @@
     return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
   }
 
-  function routeColor(i) {
-    return [Cesium.Color.CYAN, Cesium.Color.YELLOW, Cesium.Color.LIME, Cesium.Color.ORANGE, Cesium.Color.MAGENTA, Cesium.Color.SKYBLUE][i % 6].withAlpha(0.95);
-  }
-
   async function createThumbnailSafe(file, size) {
     try {
       const img = await loadImage(file);
@@ -1671,15 +1654,6 @@
     ctx.textAlign = "center";
     ctx.fillText("IMG", size/2, size/2);
     return c.toDataURL("image/png");
-  }
-
-  function readAsDataURL(file) {
-    return new Promise((resolve, reject) => {
-      const r = new FileReader();
-      r.onload = () => resolve(r.result);
-      r.onerror = () => reject(r.error);
-      r.readAsDataURL(file);
-    });
   }
 
   function formatDate(v) {
