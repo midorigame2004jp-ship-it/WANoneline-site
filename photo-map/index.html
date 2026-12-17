@@ -216,11 +216,9 @@
     <a href="../" style="color:#72bcff">← WANOneLine に戻る</a>
     <h1>写真マッピング<br>Google 3D Tiles + EXIF</h1>
 
-    <div class="box">「地理院地図を開く」で写真の位置を確認できます。建物の3D表示には Google Map Tiles API キーが必要です。</div>
+    <div class="box">Google Map Tiles API キーを入力して「Google 3D Tilesを起動」を押し、写真フォルダを選択してください。</div>
 
-    <button id="baseMapBtn">地理院地図を開く（キー不要）</button>
-    <div id="mapMessage" role="status" class="box"></div>
-    <h2>1. Google 3D Tiles（任意）</h2>
+    <h2>1. Google 3D Tiles</h2>
     <label for="googleApiKey">Google Map Tiles API Key</label>
     <input id="googleApiKey" type="password" placeholder="Map Tiles API Key" />
 
@@ -456,8 +454,7 @@
     updateSelectedBox();
 
     $("testApiBtn").addEventListener("click", testApi);
-    $("baseMapBtn").addEventListener("click", () => initMap(true));
-    $("initCesiumBtn").addEventListener("click", () => initMap(false));
+    $("initCesiumBtn").addEventListener("click", initMap);
 
     $("flyInitialBtn").addEventListener("click", flyToInitialPosition);
     $("tokyoBtn").addEventListener("click", () => preset(139.767125, 35.681236, 1200));
@@ -520,7 +517,7 @@
     $("exportCorrectionsBtn").addEventListener("click", exportCorrections);
     $("importCorrectionsInput").addEventListener("change", importCorrections);
 
-    setStatus("地理院地図はキーなしで起動できます。");
+    setStatus("地図の起動には Google Map Tiles API キーが必要です。");
   }
 
   function deepMerge(a, b) {
@@ -554,15 +551,10 @@
     }
   }
 
-  function mapMessage(message) {
-    $("mapMessage").textContent = message;
-  }
-
-  const tokenHint = "Cesium ion トークンは Google 3D Tiles には使えません。地理院地図はキー不要です。";
   async function testApi() {
     const key = $("googleApiKey").value.trim();
-    if (key.startsWith("eyJ")) return mapMessage(tokenHint);
-    if (!key) return mapMessage("Google Map Tiles API キーを入力してください。");
+    if (!key) return alert("Google Map Tiles API キーを入力してください。");
+    if (key.startsWith("eyJ")) return alert("Cesium ion トークンは使用できません。Google Map Tiles API キーを入力してください。");
 
     saveApiIfNeeded();
     setStatus("API疎通確認中...");
@@ -584,15 +576,16 @@
     }
   }
 
-  async function initMap(baseOnly) {
-    const key = baseOnly ? "" : $("googleApiKey").value.trim();
-    const ion = key.startsWith("eyJ");
-    if (key && !ion) saveApiIfNeeded();
-    mapMessage("地図を読み込んでいます…");
+  async function initMap() {
+    const key = $("googleApiKey").value.trim();
+    if (!key) return alert("Google Map Tiles API キーを入力してください。");
+    if (key.startsWith("eyJ")) return alert("Cesium ion トークンは使用できません。Google Map Tiles API キーを入力してください。");
+
+    saveApiIfNeeded();
+
     try {
       if (viewer) viewer.destroy();
-      viewer = null;
-      googleTileset = null;
+
       clearAllState();
 
       const profile = getProfile();
@@ -618,28 +611,8 @@
       window.viewer = viewer;
       viewer.resolutionScale = profile.resolutionScale;
       viewer.scene.backgroundColor = Cesium.Color.BLACK;
-      const active = viewer;
-      const provider = new Cesium.UrlTemplateImageryProvider({
-        url: "https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png",
-        maximumLevel: 18,
-        credit: new Cesium.Credit('<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank">出典：国土地理院（地理院タイル）</a>', true)
-      });
-      viewer.imageryLayers.addImageryProvider(provider);
-      setupClickHandler();
-      renderHomeMarker();
-      flyToInitialPosition();
-      if ($("autoRestoreLastView").checked) {
-        try {
-          const v = JSON.parse(localStorage.getItem(STORE.lastView));
-          if (v && Math.abs(v.lat) < 85 && Math.abs(v.lon) <= 180 && v.range > 0 && v.range < 50000) flyLastView();
-        } catch {}
-      }
-      if (!key || ion) {
-        setupCameraHook();
-        mapMessage(ion ? tokenHint + " 地理院地図を表示します。" : "地理院地図を表示します。写真フォルダを選択してください。");
-        return;
-      }
-      mapMessage("地理院地図の上に Google 3D Tiles を読み込んでいます…");
+      if (viewer.scene.globe) viewer.scene.globe.show = false;
+
       googleTileset = new Cesium.Cesium3DTileset({
         url: "https://tile.googleapis.com/v1/3dtiles/root.json?key=" + encodeURIComponent(key),
         showCreditsOnScreen: true,
@@ -658,24 +631,34 @@
       });
 
       viewer.scene.primitives.add(googleTileset);
-
-      setupCameraHook();
-      const tiles = googleTileset;
-      const fallback = () => {
-        if (viewer !== active || googleTileset !== tiles) return;
-        googleTileset = null;
-        active.scene.primitives.remove(tiles);
-        mapMessage("Google 3D 地図を取得できないため地理院地図を表示します。Map Tiles API の有効化、キーのサイト制限、通信状態をご確認ください。");
-      };
-      const timer = setTimeout(fallback, 25000);
-      const removeListener = tiles.tileVisible.addEventListener(() => {
-        clearTimeout(timer);
-        removeListener();
-        mapMessage("Google 3D Tiles を表示中です。");
+      const activeTiles = googleTileset;
+      activeTiles.readyPromise.catch(() => {
+        if (googleTileset !== activeTiles || viewer.isDestroyed()) return;
+        const message = "Google 3D Tiles を読み込めません。Map Tiles API の有効化、キーのサイト制限、通信状態を確認してください。";
+        setStatus(message, "ng");
+        alert(message);
       });
-      tiles.readyPromise.catch(fallback);
+
+      setupClickHandler();
+      setupCameraHook();
+      renderHomeMarker();
+
+      setStatus("Google 3D Tiles起動中。指定位置へ移動します。", "ok");
+
+      setTimeout(() => {
+        if ($("autoRestoreLastView").checked && localStorage.getItem(STORE.lastView)) {
+          flyLastView();
+        } else {
+          flyToInitialPosition();
+        }
+      }, 800);
+
+      setTimeout(() => {
+        if ($("lockCameraAfterMove").checked) lockCamera();
+      }, 1500);
+
     } catch (e) {
-      mapMessage("地図の起動に失敗しました。ブラウザの WebGL 設定と通信状態をご確認ください。");
+      setStatus("Google 3D Tiles起動失敗\n" + e.message, "ng");
     }
   }
 
@@ -703,7 +686,7 @@
   function setupCameraHook() {
     glHeightCache.clear();
     const tiles = googleTileset;
-    tiles?.allTilesLoaded.addEventListener(() => {
+    tiles.allTilesLoaded.addEventListener(() => {
       if (tiles !== googleTileset || !records.length || moveMode || expandedEntities.length) return;
       // タイル読み込み前の暫定高さを更新する。
       clearTimeout(clusterRefreshTimer);
@@ -778,7 +761,7 @@
   }
 
   async function analyzeAndPlot() {
-    if (!viewer) return alert("先に地図を開いてください。");
+    if (!viewer) return alert("先にGoogle 3D Tilesを起動してください。");
     if (typeof exifr === "undefined") return alert("exifrが読み込めていません。");
 
     const files = getImageFiles();
