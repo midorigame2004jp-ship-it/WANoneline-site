@@ -4762,18 +4762,40 @@ window.App = function App() {
   //   〔プレス/プル〕を何も選ばずに押すと、面を待つ（プレスプル待ち）→ 面をクリックで矢印と設定窓。
   //   旗 window.__FACE_CLICK_SELECTS_ONLY = false で従来（クリックで矢印と設定窓）
   const [選んだ形の面, set選んだ形の面] = useState(null);
+  // 【何もしていない時に面を2つ以上選ぶ・2026-12-17 段3 土台の残り（docs/UI_OPERATION_TREE.md 差37）】
+  //   Fusion は面をクリックで選び、Shift＋クリックで面を足す・Ctrl＋クリックで足す／外す（面のまま。物に替えない）。
+  //   旧は Ctrl・Shift＋クリックで面でなくその物（建屋・ボディ）を足していた（2つ以上の面を選べるのは押し出しの中だけ）。
+  //   1つ目の面は今まで通り 選んだ形の面（矢印の形）。2つ目から後をここに持つ（矢印の形の列）。
+  //   1つ目が外れたら（Esc・何も無い所・別のコマンド・別の物を選ぶ）ここも空にする＝外す口を増やさない（下の useEffect 1つ）。
+  //   旗 window.__SELECT_FACES_ADD = false で従来（Ctrl・Shift＋クリックは物を足す）
+  const [追加で選んだ面, set追加で選んだ面] = useState([]);
+  const _面を足すか = () => !(typeof window !== 'undefined' && window.__SELECT_FACES_ADD === false);
+  //   面の鍵：CSG の立体は平らな面のまとまりごと、建屋は面ごと（選んだ面の絵の描き方と同じ単位）
+  const _選んだ面の鍵 = (a) => !a ? '' : (a.csg ? 'c:' + a.solidId + ':' + a.csg.groupIdx : 'b:' + a.solidId + ':' + a.faceId);
+  //   いま選んでいる面の一覧（1つ目＋足した面）
+  const 選んだ面の一覧 = () => (選んだ形の面 ? [選んだ形の面, ...(追加で選んだ面 || [])] : []);
+  useEffect(() => { if (!選んだ形の面 && (追加で選んだ面 || []).length) set追加で選んだ面([]); }, [選んだ形の面]);
+  if (typeof window !== 'undefined') window.__selectedFacesForCheck = () => 選んだ面の一覧().map(a => ({ 鍵: _選んだ面の鍵(a),
+    solidId: a.solidId, faceId: a.faceId, csg: !!a.csg, buildingId: a.buildingId || null }));   // 検査用（製品は読まない）
   const [プレスプル待ち, setプレスプル待ち] = useState(false);
   const _面は選ぶだけか = () => !(typeof window !== 'undefined' && window.__FACE_CLICK_SELECTS_ONLY === false);
-  //   形の面をクリックした（矢印の形 a か null）。行き先はここ1つ
+  //   形の面をクリックした（矢印の形 a か null）。行き先はここ1つ。普通のクリックは選び替え＝足した面も外す
   const 形の面をクリックした = (a) => {
+    if ((追加で選んだ面 || []).length) set追加で選んだ面([]);
     if (!_面は選ぶだけか() || プレスプル待ち || cab3dArrow || (ppSessRef && ppSessRef.current)) {
       setCab3dArrow(a); set選んだ形の面(null); setプレスプル待ち(false); return;
     }
     set選んだ形の面(a);
   };
   //   〔プレス/プル〕(Q)：面を選んでいればその面の矢印と設定窓、無ければ面を待つ。知らせる文を返す（無ければ null）
+  //   面を2つ以上選んでいるときは、いまは1つ目の面だけで始める（複数の面を一度に押し引きするのは次の段・差37 の残り）
   const プレスプルを押す = () => {
     if (!_面は選ぶだけか()) return '形の面をクリックすると矢印と設定窓が出ます。矢印を引くか距離を打ち、OK で確定します';
+    if (選んだ形の面 && (追加で選んだ面 || []).length) {
+      const n = 1 + 追加で選んだ面.length;
+      setCab3dArrow(選んだ形の面); set選んだ形の面(null); setプレスプル待ち(false);
+      return '面が' + n + 'つ選ばれています。いまは最初に選んだ面だけを押し引きします（複数の面を一度に押し引きするのは次の段で入れます）';
+    }
     if (選んだ形の面) { setCab3dArrow(選んだ形の面); set選んだ形の面(null); setプレスプル待ち(false); return null; }
     setプレスプル待ち(true);
     return '押し引きする形の面をクリックしてください（Esc でやめます）';
@@ -25308,6 +25330,14 @@ window.App = function App() {
   //   いまの選び（建屋・ボディ）の一覧。範囲の入れ物が空なら1つの選び（建屋かボディ）
   const 今の選び = () => {
     if ((範囲で選んだ || []).length) return 範囲で選んだ;
+    // 面を2つ以上選んでいるときは、その面の持ち主（建屋・ボディ）の一覧（重ねない）。
+    //   選んだ物を受け取るコマンド（V・移動/コピー・結合・選択セット・右クリック〔削除〕）は持ち主を受け取る（差37・面のまま受け取るのは次の段）
+    if (選んだ形の面 && (追加で選んだ面 || []).length) {
+      const 出 = [], 見た = new Set();
+      for (const a of 選んだ面の一覧()) { const it = a.csg ? { kind: 'body', id: a.solidId } : (a.buildingId ? { kind: 'bld', id: a.buildingId } : null);
+        if (!it) continue; const k = it.kind + ':' + it.id; if (見た.has(k)) continue; 見た.add(k); 出.push(it); }
+      if (出.length) return 出;
+    }
     if (selectedBld) return [{ kind: 'bld', id: selectedBld }];
     if (selBldPart && selBldPart.kind === 'body') return [{ kind: 'body', id: selBldPart.id }];
     return [];
@@ -25329,13 +25359,65 @@ window.App = function App() {
     set範囲で選んだ(次);
     return true;
   };
+  // ════ 何もしていない時に面を2つ以上選ぶ・2026-12-17 段3 土台の残り（docs/UI_OPERATION_TREE.md 差37）════
+  //   図の形の面を押したときの矢印の形（選んだ形の面・cab3dArrow と同じ形）。CSG の曲面（平らな面のまとまりが無い）は null
+  const _面の矢印の形 = (solid, face) => {
+    if (!solid || !face) return null;
+    if (solid._csg) {
+      const _ti = parseInt(String(face.id).split('|t')[1], 10);
+      const _gi = (solid.triGroup && Number.isFinite(_ti)) ? solid.triGroup[_ti] : -1;
+      const _g = (_gi >= 0 && solid.planarFaces) ? solid.planarFaces[_gi] : null;
+      if (!_g) return null;
+      return { cx: _g.centerG.x, cy: _g.centerG.y, cz: _g.centerG.z, nx: _g.n[0], ny: _g.n[1], nz: _g.n[2],
+        color: solid.color || '#EF4444', solidId: solid.id, faceId: face.id, csg: { bodyId: solid.id, groupIdx: _gi } };
+    }
+    const verts = face.vertices || []; if (!verts.length || !solid.buildingId) return null;
+    const fcx = verts.reduce((s, v) => s + v.x, 0) / verts.length;
+    const fcy = verts.reduce((s, v) => s + v.y, 0) / verts.length;
+    const fcz = verts.reduce((s, v) => s + v.z, 0) / verts.length;
+    const fn = face.normal || { nx: 0, ny: 0, nz: 1 };
+    const fnLen = Math.sqrt(fn.nx ** 2 + fn.ny ** 2 + fn.nz ** 2) || 1;
+    return { cx: fcx, cy: fcy, cz: fcz, nx: fn.nx / fnLen, ny: fn.ny / fnLen, nz: fn.nz / fnLen,
+      color: solid.color || '#EF4444', buildingId: solid.buildingId, faceId: face.id, solidId: solid.id };
+  };
+  //   検査用（製品は読まない）：[[立体の id, 面の id], …] の面を選んだ状態にする（重さの検査 F24 が面を2つ以上選んだ状態を作る）
+  if (typeof window !== 'undefined') window.__selectFacesByIdForCheck = (pairs) => {
+    const 全 = [...(csgSolidsRef.current || []), ...(solids || [])];
+    const L = (pairs || []).map(([sid, fid]) => { const so = 全.find(x => x && x.id === sid); const f = so && (so.faces || []).find(x => x.id === fid);
+      return _面の矢印の形(so, f); }).filter(Boolean);
+    setCab3dArrow(null); set選んだ形の面(L[0] || null); set追加で選んだ面(L.slice(1)); return L.length;
+  };
+  //   面を選びに足す・外すか（何もしていない時・範囲で選んだ物が無い・面を選んでいるか何も選んでいない）。
+  //   物（建屋・ボディ）を選んでいるところへ面を Ctrl・Shift＋クリックしたときは従来どおり物を足す（物と面を1つの選びに混ぜない・残る差）
+  const 面を選びに足す時か = (e) => !!e && (e.ctrlKey || e.metaKey || e.shiftKey) && _面を足すか() && _選び足しか() && _何もしていない時か()
+    && !(範囲で選んだ || []).length && (!!選んだ形の面 || (!selectedBld && !selBldPart));
+  //   その面の持ち主（建屋・ボディ）を選ぶ（1つ目の面が替わったとき。建屋の面は選んだ建屋と1つ目の面の建屋が同じである決まりがある）
+  const _面の持ち主を選ぶ = (a) => {
+    if (a.csg) _selectBldPart({ kind: 'body', id: a.solidId });
+    else _selectBuilding(a.buildingId, 'cab');
+  };
+  //   Ctrl＝選んだ面なら外す・まだなら足す／Shift＝足すだけ（選びを変える と同じ決まり・単位が面）。返り値: 何かしたら true
+  const 面の選びを変える = (a, e) => {
+    if (!a) return false;
+    const 仕方 = (e.ctrlKey || e.metaKey) ? '足す外す' : '足す';
+    const 鍵 = _選んだ面の鍵(a);
+    const 今 = 選んだ面の一覧();
+    const 有 = 今.some(x => _選んだ面の鍵(x) === 鍵);
+    const 次 = 有 ? (仕方 === '足す外す' ? 今.filter(x => _選んだ面の鍵(x) !== 鍵) : 今) : [...今, a];
+    if (typeof window !== 'undefined') (window.__selectFaceLog = window.__selectFaceLog || []).push({ 仕方, 鍵, 前: 今.length, 後: 次.length });
+    setCab3dArrow(null);
+    if (!次.length) { set選んだ形の面(null); set追加で選んだ面([]); _clearMapSelection(); return true; }
+    if (!今.length || _選んだ面の鍵(次[0]) !== _選んだ面の鍵(今[0])) _面の持ち主を選ぶ(次[0]);
+    set選んだ形の面(次[0]); set追加で選んだ面(次.slice(1));
+    return true;
+  };
   //   範囲で選んだ物をまとめて消す（Delete）。1回の操作なので取り消しは1段
-  const 範囲で選んだ物を消す = () => {
-    const L = 範囲で選んだ || []; if (!L.length) return false;
+  const 範囲で選んだ物を消す = (一覧) => {
+    const L = Array.isArray(一覧) ? 一覧 : (範囲で選んだ || []); if (!L.length) return false;
     const 建 = new Set(L.filter(x => x.kind === 'bld').map(x => x.id)), 立 = new Set(L.filter(x => x.kind === 'body').map(x => x.id));
     if (建.size) setBuildings(prev => prev.filter(b => !建.has(b.id)));
     if (立.size) setBodies(prev => prev.filter(b => !立.has(b.id)));
-    setSelectedBld(null); setSelBldPart(null); set範囲で選んだ([]);
+    setSelectedBld(null); setSelBldPart(null); set範囲で選んだ([]); set選んだ形の面(null); setCab3dArrow(null);
     return true;
   };
   if (typeof window !== 'undefined') window.__windowSelectForCheck = (L) => set範囲で選んだ(Array.isArray(L) ? L : []);   // 検査用（重さの検査が範囲で選んだ状態を作る）
@@ -25359,6 +25441,7 @@ window.App = function App() {
   //   選んだ物をまとめて消す（範囲の入れ物・1つの建屋・1つのボディのどれでも。取り消しは1段）
   const 選んだ物を消す = () => {
     if ((範囲で選んだ || []).length) return 範囲で選んだ物を消す();
+    if (選んだ形の面 && (追加で選んだ面 || []).length) return 範囲で選んだ物を消す(今の選び());   // 面を2つ以上（差37）＝その持ち主をまとめて
     if (selectedBld) { onDeleteBuilding(selectedBld); setSelectedBld(null); setSelBldPart(null); set選んだ形の面(null); setCab3dArrow(null); return true; }
     if (selBldPart && selBldPart.kind === 'body') { onDeleteBody(selBldPart.id); set選んだ形の面(null); setCab3dArrow(null); return true; }
     return false;
@@ -25412,6 +25495,12 @@ window.App = function App() {
   };
   const _範囲のキーRef = useRef(null);
   _範囲のキーRef.current = (e) => {
+    // 【差37・2026-12-17】面を2つ以上選んでいるときの Delete は、面の持ち主をまとめて消す（範囲の選びと同じ1段の取り消し）
+    if (!(範囲で選んだ || []).length && 選んだ形の面 && (追加で選んだ面 || []).length && _何もしていない時か()) {
+      if (typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target)) return;
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); 選んだ物を消す(); }
+      return;
+    }
     if (!(範囲で選んだ || []).length) return;
     if (typeof bcCanHandleDeleteKey === 'function' && !bcCanHandleDeleteKey(e.target)) return;
     if (e.key === 'Escape') { set範囲で選んだ([]); return; }
@@ -25823,13 +25912,16 @@ window.App = function App() {
       // 【選んだ物の上・何も無い所は選びを保つ・2026-12-15 差29】選んでいる物（2つ以上）の上か、何か選んでいて何も無い所なら、
       //   選び直さずに選んだ物の一覧を出す（Fusion と同じ）。旧は押した面の物1つに選び直していた
       const 新 = _選んだ物のコマンドか(), 選び = 新 ? 今の選び() : [];
-      const 押した物 = (新 && 面 && 選び.length >= 2) ? 押した点の物(e.clientX, e.clientY) : null;
+      const 面複数 = !!選んだ形の面 && (追加で選んだ面 || []).length > 0;   // 差37：面を2つ以上（持ち主は1つのこともある）
+      const 押した物 = (新 && 面 && (選び.length >= 2 || 面複数)) ? 押した点の物(e.clientX, e.clientY) : null;
       const 選び中 = !!押した物 && 選び.some(x => x.kind === 押した物.kind && x.id === 押した物.id);
       if (新 && 選び.length && (!面 || 選び中)) {
-        名 = 選び.length > 1 ? ('選んだ物 ' + 選び.length + '個') : null;
+        名 = 面複数 ? ('選んだ面 ' + 選んだ面の一覧().length + '個') : 選び.length > 1 ? ('選んだ物 ' + 選び.length + '個') : null;
         項目 = [...(_移動が有効か() ? [{ 鍵: 'move', 名: '移動/コピー（M）' }] : []),
+          ...(面複数 ? [{ 鍵: 'presspull', 名: 'プレス/プル（Q）' }] : []),
           { 鍵: 'vissel', 名: '表示/非表示（V）' }, ...(_選択セットか() ? [{ 鍵: 'selset', 名: '選択セットを作成' }] : []),
-          { 鍵: 'delsel', 名: '削除（Delete）' + (選び.length > 1 ? '・' + 選び.length + '個' : ''), 色: '#B91C1C' },
+          { 鍵: 'delsel', 名: 面複数 ? ('削除（面の持ち主' + (選び.length > 1 ? ' ' + 選び.length + '個' : '') + '）')
+            : ('削除（Delete）' + (選び.length > 1 ? '・' + 選び.length + '個' : '')), 色: '#B91C1C' },
           { 鍵: 'sketch', 名: 'スケッチを作成' }, ...元];
       } else if (面) {
         // Fusion と同じく、右クリックした面を選んでから一覧を出す（面のクリックと同じ処理を通す）
@@ -26034,7 +26126,7 @@ window.App = function App() {
     if (しまった面待ち && !bldEditMode) return 'E:' + ({ twist: '押', revolve: '回', path: 'ス', helix: 'ら' }[しまった面待ち] || しまった面待ち);
     // 範囲・Ctrl・Shift で選んだ物（2つ以上＝A-選:複数・差26）。旧は範囲で選んでいても 'A' と名乗っていた
     if (!bldEditMode && (範囲で選んだ || []).length && _選び足しか()) return 範囲で選んだ.length > 1 ? 'A-選:複数' : ('A-選:' + (範囲で選んだ[0].kind === 'bld' ? '建屋' : 'body'));
-    if (!bldEditMode) return 選んだ形の面 ? 'A-選:面' : selectedBld ? 'A-選:建屋' : (selBldPart ? 'A-選:' + (selBldPart.kind || '部品') : 'A');
+    if (!bldEditMode) return 選んだ形の面 ? ((追加で選んだ面 || []).length ? 'A-選:面複数' : 'A-選:面') : selectedBld ? 'A-選:建屋' : (selBldPart ? 'A-選:' + (selBldPart.kind || '部品') : 'A');
     if (面を選んでいる最中か() && 作業平面 && 作業平面.作図を抜ける) return 'B';
     const 名 = { twist: '押', revolve: '回', path: 'ス', helix: 'ら' };
     if (sweepMode) return 編 + 'F-' + (名[sweepMode] || sweepMode) + ((sweepProfile === 'draw' && !sketchDone) ? ':面待ち' : '');
@@ -26066,14 +26158,14 @@ window.App = function App() {
   // 3次元図の下の帯（ナビゲーションバー）も同じ止め方（図で始めたドラッグを帯の上で離しても終わる・2026-12-13）
   const _帯Ref = useRef(null);
   const _帯の止め方 = use部品の止め方(_帯Ref);
-  const _今の選択 = { 面: 選んだ形の面, 建屋: selectedBld, 部品: selBldPart, 範囲: 範囲で選んだ };
+  const _今の選択 = { 面: 選んだ形の面, 足した面: 追加で選んだ面, 建屋: selectedBld, 部品: selBldPart, 範囲: 範囲で選んだ };
   React.useLayoutEffect(() => {
     if (typeof window !== 'undefined' && window.__COMMAND_LIFECYCLE === false) return;
     const r = _寿命Ref.current, 名 = _コマンドの名(_状態名Ref.current);
     if (名 !== r.名) {
       if (r.名 && !名) {          // 終わった（〔選択〕に戻った）
         if (r.確定) { set選んだ形の面(null); setSelectedBld(null); setSelBldPart(null); set範囲で選んだ([]); }
-        else if (r.控え) { set選んだ形の面(r.控え.面); setSelectedBld(r.控え.建屋); setSelBldPart(r.控え.部品); set範囲で選んだ(r.控え.範囲 || []); }
+        else if (r.控え) { set選んだ形の面(r.控え.面); set追加で選んだ面(r.控え.面 ? (r.控え.足した面 || []) : []); setSelectedBld(r.控え.建屋); setSelBldPart(r.控え.部品); set範囲で選んだ(r.控え.範囲 || []); }
         if (typeof window !== 'undefined') window.__commandEndLog = (window.__commandEndLog || []).concat([{ 名: r.名, 確定: r.確定 }]).slice(-20);
         r.控え = null; r.確定 = false;
       } else if (!r.名 && 名) {   // 始まった：押す前の選択を控える
@@ -31561,6 +31653,8 @@ window.App = function App() {
                       }
                       // 【Ctrl・Shift＋クリックは選びに足す・外す・2026-12-13 段3 土台4（差26）】何もしていない時だけ。
                       //   単位は建屋・ボディ（その面を押しても、面でなくその物を足す）。入口は 選びを変える 1つ
+                      //   【2026-12-17 差37】面を選んでいるか何も選んでいなければ、面のまま足す・外す（Fusion と同じ）。CSG の曲面は物を足す
+                      if (面を選びに足す時か(e) && 面の選びを変える(_面の矢印の形(solid, face), e)) return;
                       if ((e.ctrlKey || e.metaKey || e.shiftKey) && _選び足しか() && _何もしていない時か()) {
                         const 項 = solid._csg ? { kind: 'body', id: solid.id } : (solid.buildingId ? { kind: 'bld', id: solid.buildingId } : null);
                         if (項 && 選びを変える(項, e, null)) return;
@@ -33016,21 +33110,21 @@ window.App = function App() {
               </svg>);
           })()}
           {/* 【選んだ形の面・2026-12-13 差4】矢印の代わりに、選んだ面を青く塗って縁を引く（入力は受けない）。CSG は平らな面のまとまりごと */}
-          {選んだ形の面 && !cab3dArrow && (() => {
-            const a = 選んだ形の面;
+          {/* 【2026-12-17 差37】面を2つ以上選んだら全部の面を同じ塗りで出す（1つ目と足した面を見分けない＝Fusion と同じ） */}
+          {選んだ形の面 && !cab3dArrow && 選んだ面の一覧().map((a) => {
             const 立 = a.csg ? (csgSolidsRef.current || []).find(x => x.id === a.solidId) : (solids || []).find(x => x.id === a.solidId);
             if (!立) return null;
             const 面ら = a.csg
               ? (立.faces || []).filter(f => { const t = parseInt(String(f.id).split('|t')[1], 10); return 立.triGroup && 立.triGroup[t] === a.csg.groupIdx; })
               : (立.faces || []).filter(f => f.id === a.faceId);
             if (!面ら.length) return null;
-            return (<g data-cab-selected-face={a.solidId + '|' + a.faceId} pointerEvents="none">
+            return (<g key={_選んだ面の鍵(a)} data-cab-selected-face={a.solidId + '|' + a.faceId} pointerEvents="none">
               {面ら.map((f, i) => { const q = (f.vertices || []).map(v => proj(v.x, v.y, _bldZPx(v.z || 0)));
                 if (q.length < 3) return null;
                 return <polygon key={i} points={q.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ')}
                   fill="rgba(37,99,235,0.28)" stroke={a.csg ? 'none' : '#1D4ED8'} strokeWidth={2} strokeLinejoin="round" />; })}
             </g>);
-          })()}
+          })}
           {cab3dArrow && (() => {
             // ppDrag中は現在のsolidsからfaceの重心をリアルタイム計算（矢印追従）
             let cx = cab3dArrow.cx, cy = cab3dArrow.cy, cz = cab3dArrow.cz;
