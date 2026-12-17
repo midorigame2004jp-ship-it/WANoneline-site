@@ -214,7 +214,9 @@
 <div id="app">
   <aside id="sidebar">
     <a href="../" style="color:#72bcff">← WANOneLine に戻る</a>
-    <h1>写真マッピング<br>Google 3D Tiles + EXIF</h1>
+    <h1>写真マッピング<br>Google 3D Tiles + 地理院地図</h1>
+    <button id="openGsi" style="background:#087761">地理院地図を別ウィンドウで開く ↗</button>
+    <div class="muted">キー不要。読み込み済みの写真を引き継ぎます。別ウィンドウに写真やフォルダを直接ドロップすることもできます。</div>
 
     <div class="box">Google Map Tiles API キーを入力して「Google 3D Tilesを起動」を押し、写真フォルダを選択してください。</div>
 
@@ -433,6 +435,24 @@
   document.addEventListener("DOMContentLoaded", initUi);
 
   function initUi() {
+    $("openGsi").onclick = () => {
+      const child = window.open("gsi.html", "_blank", "popup,width=1200,height=820");
+      if (!child) return alert("ポップアップを許可してください。");
+      if (!records.length) return;
+      const receive = e => {
+        if (e.source !== child || e.origin !== location.origin || e.data !== "gsi-ready") return;
+        window.removeEventListener("message", receive);
+        const photos = records.map(r => ({
+          name:r.fileName, thumb:r.thumbnailDataUrl, file:r.sourceFile,
+          position:hasCoords(r) ? baseLonLat(r) : null, corrected:r.useCorrected
+        }));
+        child.postMessage({photos}, location.origin);
+      };
+      if (location.protocol !== "file:") {
+        window.addEventListener("message", receive);
+        setTimeout(() => window.removeEventListener("message", receive), 30000);
+      }
+    };
     const savedApi = localStorage.getItem(STORE.api);
     if (savedApi) {
       $("googleApiKey").value = savedApi;
@@ -819,6 +839,7 @@
           path: file.webkitRelativePath || file.name,
           size: file.size,
           type: file.type || "",
+          sourceFile: file,
           originalUrl: URL.createObjectURL(file),
           thumbnailDataUrl: thumb,
           exif,

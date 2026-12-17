@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data: https://cyberjapandata.gsi.go.jp; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<title>地理院地図 | 写真マッピング</title>
+<link rel="stylesheet" href="leaflet/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111927;color:#edf5ff;font:14px/1.55 system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column}
+header,.tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{padding:12px 16px;border-bottom:1px solid #344256}h1{font-size:18px;margin:0 auto 0 0}
+button,select{cursor:pointer;font:inherit;color:inherit;background:#2b3b52;border:1px solid #425572;border-radius:7px;padding:7px 12px}
+button:hover,button:focus-visible{background:#185c86}#add{background:#087761}
+main{display:flex;flex:1;min-height:0}aside{width:286px;display:flex;flex-direction:column;padding:14px;gap:12px}
+p{margin:0;color:#b6cbe2;font-size:13px}#list{overflow:auto;min-height:0}#list button{display:flex;width:100%;align-items:center;gap:10px;text-align:left;margin-bottom:6px;overflow-wrap:anywhere;padding:6px}
+#list img{width:46px;height:46px;object-fit:cover;border-radius:5px;flex-shrink:0}#list small{display:block;color:#c6d6e7}
+#map{flex:1;background:#263745}#map.over{outline:5px solid #30deb3;outline-offset:-5px}
+.pin img{width:52px;height:52px;object-fit:cover;border-radius:50%;border:3px solid white;box-shadow:0 2px 8px #0008}
+.pin:after{content:'';position:absolute;top:49px;left:17px;border:9px solid transparent;border-top:12px solid white}
+.pin.fixed img{border-color:#22edac}.pin.fixed:after{border-top-color:#22edac}
+.leaflet-popup-content{overflow-wrap:anywhere}.leaflet-popup-content img{display:block;width:100%;max-height:32vh;object-fit:contain;margin-bottom:8px}
+#msg{color:#7de4ce;font-size:13px}#notice{background:#ffe5af;color:#392e1b;padding:5px 14px}
+@media(max-width:720px){main{flex-direction:column-reverse}aside{width:100%;max-height:32vh;padding:8px;gap:5px}header{padding:7px}button,select{padding:5px;font-size:12px}h1{font-size:15px}}
+</style>
+<header><h1>写真マッピング　/　地理院地図</h1>
+<select id="layer" aria-label="背景地図"><option value="photo">航空写真</option><option value="std">標準地図</option></select>
+<button id="fit">全ピンを表示</button><button id="folder">フォルダを追加</button><button id="add">＋ 写真を追加</button>
+<input hidden type="file" id="files" multiple accept="image/*,.heic,.heif"><input hidden type="file" id="dirs" multiple webkitdirectory>
+</header>
+<div id="notice" hidden></div>
+<main><aside><strong id="count">写真 0枚</strong>
+<p>写真やフォルダを地図にドロップ。GPSがない写真は一覧から地図にドラッグして配置できます。ピンをドラッグすると位置を修正できます。</p>
+<p>変更はこの画面のみ。閉じると消えます。写真は端末内で処理し、表示範囲の地図を国土地理院から取得します。</p>
+<div id="msg" role="status"></div><div id="list"></div></aside><div id="map"></div></main>
+<script src="leaflet/leaflet.js"></script><script src="exifr/full.umd.js"></script><script src="gsi.js"></script>
+</html>
