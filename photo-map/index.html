@@ -1,0 +1,1719 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>写真マッピング | WANOneLine</title>
+
+  <script>
+    window.CESIUM_BASE_URL = "https://ajax.googleapis.com/ajax/libs/cesiumjs/1.105/Build/Cesium/";
+  </script>
+
+  <script src="https://ajax.googleapis.com/ajax/libs/cesiumjs/1.105/Build/Cesium/Cesium.js"></script>
+  <link href="https://ajax.googleapis.com/ajax/libs/cesiumjs/1.105/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+
+  <script src="https://cdn.jsdelivr.net/npm/exifr/dist/full.umd.js"></script>
+
+  <script src="hotfix_cluster_light.js"></script>
+  <script src="hotfix_gl_polygon.js?v=2"></script>
+  <script src="hotfix_cache_economy.js"></script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Segoe UI", "Meiryo", sans-serif;
+      background: #0f172a;
+    }
+
+    #app {
+      display: flex;
+      width: 100%;
+      height: 100%;
+    }
+
+    #sidebar {
+      width: 480px;
+      min-width: 480px;
+      height: 100%;
+      box-sizing: border-box;
+      padding: 16px;
+      overflow-y: auto;
+      background: #111827;
+      color: #f9fafb;
+      border-right: 1px solid #374151;
+    }
+
+    #cesiumContainer {
+      flex: 1;
+      height: 100%;
+      background: #000;
+    }
+
+    h1 {
+      margin: 0 0 16px;
+      font-size: 19px;
+      line-height: 1.4;
+    }
+
+    h2 {
+      margin: 22px 0 10px;
+      padding-bottom: 6px;
+      font-size: 15px;
+      border-bottom: 1px solid #374151;
+    }
+
+    label {
+      display: block;
+      margin: 8px 0 4px;
+      color: #d1d5db;
+      font-size: 13px;
+    }
+
+    input[type="password"],
+    input[type="number"],
+    input[type="text"],
+    input[type="file"],
+    select {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 8px;
+      margin-bottom: 8px;
+      color: #f9fafb;
+      background: #020617;
+      border: 1px solid #4b5563;
+      border-radius: 4px;
+    }
+
+    button {
+      width: 100%;
+      box-sizing: border-box;
+      margin: 6px 0;
+      padding: 10px;
+      border: none;
+      border-radius: 4px;
+      color: #fff;
+      background: #2563eb;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: #1d4ed8;
+    }
+
+    button.secondary {
+      background: #4b5563;
+    }
+
+    button.green {
+      background: #059669;
+    }
+
+    button.danger {
+      background: #dc2626;
+    }
+
+    .box {
+      padding: 10px;
+      margin-top: 10px;
+      border: 1px solid #374151;
+      border-radius: 4px;
+      background: #020617;
+      color: #d1d5db;
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .small {
+      color: #9ca3af;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .option-line {
+      display: flex;
+      align-items: center;
+      margin: 8px 0;
+      font-size: 13px;
+      color: #d1d5db;
+    }
+
+    .option-line input {
+      margin-right: 6px;
+    }
+
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .photo-list {
+      max-height: 390px;
+      overflow-y: auto;
+      border: 1px solid #374151;
+      border-radius: 4px;
+      background: #020617;
+    }
+
+    .photo-item {
+      display: flex;
+      gap: 8px;
+      padding: 8px;
+      border-bottom: 1px solid #1f2937;
+      cursor: pointer;
+      font-size: 12px;
+    }
+
+    .photo-item:hover {
+      background: #1f2937;
+    }
+
+    .photo-item.selected {
+      background: #1e3a8a;
+    }
+
+    .photo-item img {
+      width: 52px;
+      height: 52px;
+      object-fit: cover;
+      border: 1px solid #4b5563;
+      border-radius: 6px;
+      background: #111;
+    }
+
+    .photo-meta {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .photo-name {
+      font-weight: bold;
+      color: #fff;
+      word-break: break-all;
+    }
+
+    .ok { color: #34d399; }
+    .ng { color: #f87171; }
+    .warn { color: #fbbf24; }
+    .blue { color: #60a5fa; }
+    .muted { color: #9ca3af; }
+
+    .cesium-infoBox-description img {
+      max-width: 100%;
+    }
+  </style>
+</head>
+
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <a href="../" style="color:#72bcff">← WANOneLine に戻る</a>
+    <h1>写真マッピング<br>Google 3D Tiles + EXIF</h1>
+
+    <div class="box">Google Map Tiles API キーを入力して「Google 3D Tilesを起動」を押し、写真フォルダを選択してください。</div>
+
+    <h2>1. Google 3D Tiles</h2>
+    <label for="googleApiKey">Google Map Tiles API Key</label>
+    <input id="googleApiKey" type="password" placeholder="Map Tiles API Key" />
+
+    <div class="option-line">
+      <input id="saveApiKey" type="checkbox" />
+      <label for="saveApiKey" style="margin:0;">このPCにAPIキーを保存する</label>
+    </div>
+
+    <label for="economyProfile">3D Tiles表示品質</label>
+    <select id="economyProfile">
+      <option value="economy">省API：粗め・軽い</option>
+      <option value="normal">標準</option>
+      <option value="detail">詳細：重い</option>
+    </select>
+
+    <div class="option-line">
+      <input id="autoRestoreLastView" type="checkbox" checked />
+      <label for="autoRestoreLastView" style="margin:0;">起動後、前回の表示位置へ戻る</label>
+    </div>
+
+    <div class="option-line">
+      <input id="lockCameraAfterMove" type="checkbox" />
+      <label for="lockCameraAfterMove" style="margin:0;">移動後にカメラ固定</label>
+    </div>
+
+    <button id="testApiBtn" class="secondary">API疎通テスト</button>
+    <button id="initCesiumBtn">Google 3D Tilesを起動</button>
+    <button id="toggleCameraLockBtn" class="secondary">カメラ固定 / 解除</button>
+
+    <h2>2. ホーム・表示位置</h2>
+    <label for="homeName">ホーム名</label>
+    <input id="homeName" type="text" value="ホーム" />
+
+    <div class="row">
+      <div>
+        <label for="initialLon">経度</label>
+        <input id="initialLon" type="number" value="139.767125" step="0.000001" />
+      </div>
+      <div>
+        <label for="initialLat">緯度</label>
+        <input id="initialLat" type="number" value="35.681236" step="0.000001" />
+      </div>
+    </div>
+
+    <label for="initialRange">表示距離 m</label>
+    <input id="initialRange" type="number" value="1200" step="50" />
+
+    <button id="flyInitialBtn" class="secondary">この座標へ移動</button>
+    <button id="registerHomeFromInputBtn" class="green">この座標をホーム登録</button>
+    <button id="registerHomeFromViewBtn" class="green">現在の表示中心をホーム登録</button>
+    <button id="flyHomeBtn" class="secondary">ホームへ移動</button>
+
+    <div class="row">
+      <button id="tokyoBtn" class="secondary">東京駅へ</button>
+      <button id="oitaBtn" class="secondary">大分市付近へ</button>
+    </div>
+
+    <label for="savedViewName">保存ビュー名</label>
+    <input id="savedViewName" type="text" value="いつもの場所" />
+    <button id="saveCurrentViewBtn" class="green">現在の表示位置を保存</button>
+
+    <label for="savedViewsSelect">保存ビュー</label>
+    <select id="savedViewsSelect"></select>
+    <button id="flySavedViewBtn" class="secondary">保存ビューへ移動</button>
+    <button id="deleteSavedViewBtn" class="danger">選択ビューを削除</button>
+    <button id="flyLastViewBtn" class="secondary">前回の表示位置へ移動</button>
+
+    <h2>3. GLポリゴン高さ</h2>
+    <div class="option-line">
+      <input id="useManualGlHeight" type="checkbox" />
+      <label for="useManualGlHeight" style="margin:0;">クリック登録したGL高さを固定使用</label>
+    </div>
+    <button id="pickGlHeightBtn" class="green">次にクリックしたポリゴン面をGL登録</button>
+    <button id="clearGlHeightBtn" class="secondary">GL登録を解除</button>
+    <div id="glHeightInfo" class="box">GL未登録</div>
+
+    <h2>4. 写真フォルダ</h2>
+    <label for="folderInput">写真フォルダを指定</label>
+    <input id="folderInput" type="file" webkitdirectory directory multiple accept="image/*,.jpg,.jpeg,.png,.heic,.heif,.webp,.tif,.tiff" />
+    <button id="analyzeAndPlotBtn">EXIF解析して写真ピンを配置</button>
+
+    <div class="option-line">
+      <input id="hideNoGpsPhotos" type="checkbox" checked />
+      <label for="hideNoGpsPhotos" style="margin:0;">GPSなし写真を一覧から非表示</label>
+    </div>
+
+    <h2>5. 表示設定</h2>
+    <label for="thumbnailSize">サムネイルサイズ px</label>
+    <input id="thumbnailSize" type="number" value="88" min="32" max="256" step="8" />
+
+    <label for="heightOffset">追加高さオフセット m</label>
+    <input id="heightOffset" type="number" value="0" min="0" step="0.1" />
+
+    <div class="option-line">
+      <input id="useExifAltitude" type="checkbox" />
+      <label for="useExifAltitude" style="margin:0;">EXIF高度を使う</label>
+    </div>
+
+    <div class="option-line">
+      <input id="useCluster" type="checkbox" checked />
+      <label for="useCluster" style="margin:0;">重なるアイコンのみ集約</label>
+    </div>
+
+    <label for="clusterPixelRange">画面上の集約距離 px</label>
+    <input id="clusterPixelRange" type="number" value="28" min="10" max="120" step="2" />
+
+    <label for="expandedRadius">写真の展開半径 px（黄色の点が撮影位置）</label>
+    <input id="expandedRadius" type="number" value="110" min="5" max="600" step="1" />
+
+    <label for="routeMode">時系列ルート線</label>
+    <select id="routeMode">
+      <option value="all">全て時系列で接続</option>
+      <option value="day">日単位で分割して接続</option>
+      <option value="none">表示しない</option>
+    </select>
+
+    <button id="rerenderBtn" class="secondary">表示を再描画</button>
+    <button id="flyAllBtn" class="secondary">全ピンにズーム</button>
+    <button id="tiltViewBtn" class="secondary">斜め3D表示</button>
+    <button id="topViewBtn" class="secondary">真上表示</button>
+    <button id="collapseExpandedBtn" class="secondary">展開中クラスタを閉じる</button>
+
+    <h2>6. 手動位置修正</h2>
+    <div id="selectedBox" class="box">写真未選択</div>
+    <button id="startMoveModeBtn" class="green">選択写真を手動移動する</button>
+    <button id="cancelMoveModeBtn" class="secondary">手動移動モード解除</button>
+    <button id="clearCorrectionBtn" class="danger">選択写真の修正座標を解除</button>
+    <button id="exportCorrectionsBtn" class="secondary">修正座標JSONを保存</button>
+
+    <label for="importCorrectionsInput">修正座標JSONを読み込み</label>
+    <input id="importCorrectionsInput" type="file" accept=".json,application/json" />
+
+    <h2>7. 集計</h2>
+    <div id="summaryBox" class="box">未解析</div>
+
+    <h2>8. 写真一覧</h2>
+    <div id="photoList" class="photo-list">写真未読み込み</div>
+
+    <h2>9. 状態</h2>
+    <div id="statusBox" class="box">待機中</div>
+  </aside>
+
+  <main id="cesiumContainer"></main>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const CFG = deepMerge({
+    cluster: window.PHOTO_MAP_CLUSTER_CONFIG || {},
+    gl: window.PHOTO_MAP_GL_CONFIG || {},
+    economy: window.PHOTO_MAP_ECONOMY_CONFIG || {}
+  }, {
+    cluster: {
+      maxExpandedPins: 24,
+      overlapRatioOfIcon: 0.32,
+      individualBelowCameraDistance: 120
+    },
+    gl: {
+      minPinOffsetMeters: 0,
+      minRouteOffsetMeters: 0,
+      surfaceHeightCachePrecision: 7
+    },
+    economy: {
+      profiles: {
+        economy: {
+          maximumScreenSpaceError: 96,
+          dynamicScreenSpaceErrorFactor: 32,
+          requestsByServer: 4,
+          resolutionScale: 0.75,
+          maximumMemoryUsage: 96
+        },
+        normal: {
+          maximumScreenSpaceError: 48,
+          dynamicScreenSpaceErrorFactor: 24,
+          requestsByServer: 8,
+          resolutionScale: 0.9,
+          maximumMemoryUsage: 160
+        },
+        detail: {
+          maximumScreenSpaceError: 18,
+          dynamicScreenSpaceErrorFactor: 12,
+          requestsByServer: 12,
+          resolutionScale: 1.0,
+          maximumMemoryUsage: 256
+        }
+      }
+    }
+  });
+
+  const STORE = {
+    api: "photo3d_api_key_v10",
+    home: "photo3d_home_v10",
+    views: "photo3d_saved_views_v10",
+    lastView: "photo3d_last_view_v10",
+    manualGl: "photo3d_manual_gl_v10"
+  };
+
+  let viewer = null;
+  let googleTileset = null;
+  let records = [];
+  let photoEntities = [];
+  let clusterEntities = [];
+  let expandedEntities = [];
+  let routeEntities = [];
+  let homeEntity = null;
+  let selectedRecordId = null;
+  let moveMode = false;
+  let glPickMode = false;
+  let cameraLocked = false;
+  let clickHandler = null;
+  let clusterRefreshTimer = null;
+  const glHeightCache = new Map();
+
+  const $ = id => document.getElementById(id);
+
+  window.viewer = null;
+  window.records = records;
+
+  document.addEventListener("DOMContentLoaded", initUi);
+
+  function initUi() {
+    const savedApi = localStorage.getItem(STORE.api);
+    if (savedApi) {
+      $("googleApiKey").value = savedApi;
+      $("saveApiKey").checked = true;
+    }
+
+    loadHomeToInputs();
+    refreshSavedViewsSelect();
+    updateGlInfo();
+    updateSelectedBox();
+
+    $("testApiBtn").addEventListener("click", testApi);
+    $("initCesiumBtn").addEventListener("click", initMap);
+
+    $("flyInitialBtn").addEventListener("click", flyToInitialPosition);
+    $("tokyoBtn").addEventListener("click", () => preset(139.767125, 35.681236, 1200));
+    $("oitaBtn").addEventListener("click", () => preset(131.6125, 33.2382, 1600));
+    $("registerHomeFromInputBtn").addEventListener("click", registerHomeFromInput);
+    $("registerHomeFromViewBtn").addEventListener("click", registerHomeFromView);
+    $("flyHomeBtn").addEventListener("click", flyHome);
+
+    $("saveCurrentViewBtn").addEventListener("click", saveCurrentView);
+    $("flySavedViewBtn").addEventListener("click", flySavedView);
+    $("deleteSavedViewBtn").addEventListener("click", deleteSavedView);
+    $("flyLastViewBtn").addEventListener("click", flyLastView);
+    $("toggleCameraLockBtn").addEventListener("click", toggleCameraLock);
+
+    $("pickGlHeightBtn").addEventListener("click", () => {
+      glPickMode = true;
+      setStatus("GL登録モードです。実際の床・地面ポリゴンをクリックしてください。", "warn");
+    });
+
+    $("clearGlHeightBtn").addEventListener("click", () => {
+      localStorage.removeItem(STORE.manualGl);
+      $("useManualGlHeight").checked = false;
+      updateGlInfo();
+      renderRecords();
+    });
+
+    $("useManualGlHeight").addEventListener("change", () => {
+      const data = getManualGl();
+      if (data) {
+        data.enabled = $("useManualGlHeight").checked;
+        localStorage.setItem(STORE.manualGl, JSON.stringify(data));
+      }
+      updateGlInfo();
+      renderRecords();
+    });
+
+    $("folderInput").addEventListener("change", onFolderChanged);
+    $("analyzeAndPlotBtn").addEventListener("click", analyzeAndPlot);
+
+    $("rerenderBtn").addEventListener("click", () => {
+      glHeightCache.clear();
+      clearExpanded();
+      renderRecords();
+    });
+
+    ["thumbnailSize", "heightOffset", "useExifAltitude", "useCluster", "clusterPixelRange", "routeMode"]
+      .forEach(id => $(id).addEventListener("change", renderRecords));
+
+    $("expandedRadius").addEventListener("change", clearExpanded);
+    $("hideNoGpsPhotos").addEventListener("change", refreshPhotoList);
+
+    $("flyAllBtn").addEventListener("click", flyToAll);
+    $("tiltViewBtn").addEventListener("click", tiltView);
+    $("topViewBtn").addEventListener("click", topView);
+    $("collapseExpandedBtn").addEventListener("click", clearExpanded);
+
+    $("startMoveModeBtn").addEventListener("click", startMoveMode);
+    $("cancelMoveModeBtn").addEventListener("click", cancelMoveMode);
+    $("clearCorrectionBtn").addEventListener("click", clearSelectedCorrection);
+    $("exportCorrectionsBtn").addEventListener("click", exportCorrections);
+    $("importCorrectionsInput").addEventListener("change", importCorrections);
+
+    setStatus("地図の起動には Google Map Tiles API キーが必要です。");
+  }
+
+  function deepMerge(a, b) {
+    const out = JSON.parse(JSON.stringify(b));
+    merge(out, a);
+    return out;
+
+    function merge(target, src) {
+      if (!src) return;
+      Object.keys(src).forEach(k => {
+        if (src[k] && typeof src[k] === "object" && !Array.isArray(src[k])) {
+          if (!target[k]) target[k] = {};
+          merge(target[k], src[k]);
+        } else {
+          target[k] = src[k];
+        }
+      });
+    }
+  }
+
+  function setStatus(msg, type) {
+    const cls = type ? ` class="${type}"` : "";
+    $("statusBox").innerHTML = `<span${cls}>${escapeHtml(msg)}</span>`;
+  }
+
+  function saveApiIfNeeded() {
+    if ($("saveApiKey").checked) {
+      localStorage.setItem(STORE.api, $("googleApiKey").value.trim());
+    } else {
+      localStorage.removeItem(STORE.api);
+    }
+  }
+
+  async function testApi() {
+    const key = $("googleApiKey").value.trim();
+    if (!key) return alert("APIキーを入力してください。");
+
+    saveApiIfNeeded();
+    setStatus("API疎通確認中...");
+
+    try {
+      const res = await fetch("https://tile.googleapis.com/v1/3dtiles/root.json?key=" + encodeURIComponent(key), {
+        cache: "no-store"
+      });
+      const text = await res.text();
+
+      if (!res.ok) {
+        setStatus("API疎通失敗\nHTTP Status: " + res.status + "\n\n" + text.slice(0, 1500), "ng");
+        return;
+      }
+
+      setStatus("API疎通OK。Google 3D Tilesを起動できます。", "ok");
+    } catch (e) {
+      setStatus("API疎通エラー\n" + e.message, "ng");
+    }
+  }
+
+  async function initMap() {
+    const key = $("googleApiKey").value.trim();
+    if (!key) return alert("APIキーを入力してください。");
+
+    saveApiIfNeeded();
+
+    try {
+      if (viewer) viewer.destroy();
+
+      clearAllState();
+
+      const profile = getProfile();
+
+      Cesium.RequestScheduler.requestsByServer["tile.googleapis.com:443"] = profile.requestsByServer;
+
+      viewer = new Cesium.Viewer("cesiumContainer", {
+        animation: false,
+        timeline: false,
+        baseLayerPicker: false,
+        geocoder: false,
+        homeButton: true,
+        sceneModePicker: true,
+        navigationHelpButton: true,
+        infoBox: true,
+        selectionIndicator: true,
+        shouldAnimate: false,
+        requestRenderMode: false,
+        imageryProvider: false,
+        terrainProvider: new Cesium.EllipsoidTerrainProvider()
+      });
+
+      window.viewer = viewer;
+      viewer.resolutionScale = profile.resolutionScale;
+      viewer.scene.backgroundColor = Cesium.Color.BLACK;
+      if (viewer.scene.globe) viewer.scene.globe.show = false;
+
+      googleTileset = new Cesium.Cesium3DTileset({
+        url: "https://tile.googleapis.com/v1/3dtiles/root.json?key=" + encodeURIComponent(key),
+        showCreditsOnScreen: true,
+        maximumScreenSpaceError: profile.maximumScreenSpaceError,
+        dynamicScreenSpaceError: true,
+        dynamicScreenSpaceErrorFactor: profile.dynamicScreenSpaceErrorFactor,
+        maximumMemoryUsage: profile.maximumMemoryUsage,
+        skipLevelOfDetail: true,
+        baseScreenSpaceError: 1024,
+        skipScreenSpaceErrorFactor: 16,
+        skipLevels: 1,
+        immediatelyLoadDesiredLevelOfDetail: false,
+        loadSiblings: false,
+        preloadWhenHidden: false,
+        preloadFlightDestinations: false
+      });
+
+      viewer.scene.primitives.add(googleTileset);
+
+      setupClickHandler();
+      setupCameraHook();
+      renderHomeMarker();
+
+      setStatus("Google 3D Tiles起動中。指定位置へ移動します。", "ok");
+
+      setTimeout(() => {
+        if ($("autoRestoreLastView").checked && localStorage.getItem(STORE.lastView)) {
+          flyLastView();
+        } else {
+          flyToInitialPosition();
+        }
+      }, 800);
+
+      setTimeout(() => {
+        if ($("lockCameraAfterMove").checked) lockCamera();
+      }, 1500);
+
+    } catch (e) {
+      setStatus("Google 3D Tiles起動失敗\n" + e.message, "ng");
+    }
+  }
+
+  function getProfile() {
+    const key = $("economyProfile").value || "economy";
+    return CFG.economy.profiles[key] || CFG.economy.profiles.economy;
+  }
+
+  function clearAllState() {
+    records = [];
+    window.records = records;
+    photoEntities = [];
+    clusterEntities = [];
+    expandedEntities = [];
+    routeEntities = [];
+    homeEntity = null;
+    selectedRecordId = null;
+    moveMode = false;
+    glPickMode = false;
+    $("photoList").textContent = "写真未読み込み";
+    $("summaryBox").textContent = "未解析";
+    updateSelectedBox();
+  }
+
+  function setupCameraHook() {
+    glHeightCache.clear();
+    const tiles = googleTileset;
+    tiles.allTilesLoaded.addEventListener(() => {
+      if (tiles !== googleTileset || !records.length || moveMode || expandedEntities.length) return;
+      // タイル読み込み前の暫定高さを更新する。
+      clearTimeout(clusterRefreshTimer);
+      clusterRefreshTimer = setTimeout(() => {
+        if (tiles !== googleTileset || moveMode || expandedEntities.length) return;
+        glHeightCache.clear();
+        renderRecords();
+      }, 250);
+    });
+    viewer.camera.moveEnd.addEventListener(() => {
+      saveLastViewDebounced();
+      if (records.length && !moveMode) {
+        clearTimeout(clusterRefreshTimer);
+        clusterRefreshTimer = setTimeout(() => {
+          clearExpanded();
+          glHeightCache.clear();
+          renderRecords();
+        }, 500);
+      }
+    });
+  }
+
+  function setupClickHandler() {
+    if (clickHandler) clickHandler.destroy();
+
+    clickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+
+    clickHandler.setInputAction(movement => {
+      if (glPickMode) {
+        const c = pickCartesian(movement.position, true);
+        if (!c) return alert("GL面を取得できません。見えている床ポリゴンをクリックしてください。");
+        const carto = Cesium.Cartographic.fromCartesian(c);
+        setManualGl(carto.height, Cesium.Math.toDegrees(carto.longitude), Cesium.Math.toDegrees(carto.latitude));
+        glPickMode = false;
+        glHeightCache.clear();
+        renderRecords();
+        setStatus("GL高さを登録しました: " + carto.height.toFixed(2) + " m", "ok");
+        return;
+      }
+
+      if (moveMode) {
+        handleManualMove(movement.position);
+        return;
+      }
+
+      const picked = viewer.scene.pick(movement.position);
+      if (!Cesium.defined(picked) || !picked.id) return;
+
+      const entity = picked.id;
+
+      if (entity.recordId) {
+        selectRecord(entity.recordId, true);
+        viewer.selectedEntity = entity;
+      } else if (entity.clusterRecordIds) {
+        expandCluster(entity.clusterRecordIds, entity.clusterLon, entity.clusterLat, entity.clusterHeight);
+        viewer.selectedEntity = entity;
+      }
+    }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+  }
+
+  function onFolderChanged() {
+    const files = getImageFiles();
+    setStatus("写真フォルダ検出\n対象画像数: " + files.length);
+  }
+
+  function getImageFiles() {
+    return Array.from($("folderInput").files || []).filter(f => {
+      if (f.type && f.type.toLowerCase().startsWith("image/")) return true;
+      const n = f.name.toLowerCase();
+      return [".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff"].some(e => n.endsWith(e));
+    });
+  }
+
+  async function analyzeAndPlot() {
+    if (!viewer) return alert("先にGoogle 3D Tilesを起動してください。");
+    if (typeof exifr === "undefined") return alert("exifrが読み込めていません。");
+
+    const files = getImageFiles();
+    if (!files.length) return alert("画像ファイルがありません。");
+
+    clearMapEntities();
+    records = [];
+    window.records = records;
+    selectedRecordId = null;
+
+    let gpsCount = 0, noGpsCount = 0, errCount = 0;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      setStatus(`写真抽出・EXIF解析中\n${i + 1}/${files.length}\n${file.name}`);
+
+      try {
+        let exif = null;
+        try {
+          exif = await exifr.parse(file, { gps: true, xmp: true, tiff: true, ifd0: true, exif: true, translateValues: true, reviveValues: true });
+        } catch {}
+
+        const gps = extractGps(exif);
+        const thumb = await createThumbnailSafe(file, 88);
+        let dataUrl = "";
+        try { dataUrl = await readAsDataURL(file); } catch {}
+
+        const rec = {
+          id: uid(),
+          originalIndex: i,
+          fileName: file.name,
+          path: file.webkitRelativePath || file.name,
+          size: file.size,
+          type: file.type || "",
+          originalDataUrl: dataUrl,
+          thumbnailDataUrl: thumb,
+          exif,
+          hasGps: gps.hasGps,
+          latitude: gps.latitude,
+          longitude: gps.longitude,
+          altitude: gps.altitude,
+          takenAt: getTakenAt(exif),
+          make: exif && exif.Make ? exif.Make : "",
+          model: exif && exif.Model ? exif.Model : "",
+          useCorrected: false,
+          correctedLatitude: null,
+          correctedLongitude: null,
+          correctedHeight: null,
+          correctedAt: null,
+          entityId: null
+        };
+
+        records.push(rec);
+        if (rec.hasGps) gpsCount++; else noGpsCount++;
+      } catch (e) {
+        errCount++;
+        console.error(e);
+      }
+
+      updateSummary(files.length, gpsCount, noGpsCount, errCount);
+    }
+
+    renderRecords();
+    refreshPhotoList();
+
+    if (gpsCount) flyToAll();
+    setStatus(`完了\nGPSあり: ${gpsCount}\nGPSなし: ${noGpsCount}\nエラー: ${errCount}`, gpsCount ? "ok" : "warn");
+  }
+
+  function extractGps(exif) {
+    let latitude = null, longitude = null, altitude = null;
+    if (!exif) return { hasGps: false, latitude, longitude, altitude };
+
+    if (typeof exif.latitude === "number") latitude = exif.latitude;
+    if (typeof exif.longitude === "number") longitude = exif.longitude;
+    if (typeof exif.GPSLatitude === "number") latitude = exif.GPSLatitude;
+    if (typeof exif.GPSLongitude === "number") longitude = exif.GPSLongitude;
+    if (typeof exif.GPSAltitude === "number") altitude = exif.GPSAltitude;
+    if (exif.GPSAltitudeRef === 1 && typeof altitude === "number") altitude = -Math.abs(altitude);
+
+    const hasGps = typeof latitude === "number" && typeof longitude === "number" &&
+      !Number.isNaN(latitude) && !Number.isNaN(longitude) &&
+      latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180;
+
+    return { hasGps, latitude, longitude, altitude };
+  }
+
+  function getTakenAt(exif) {
+    if (!exif) return null;
+    return exif.DateTimeOriginal || exif.CreateDate || exif.ModifyDate || exif.GPSDateStamp || null;
+  }
+
+  function hasCoords(r) {
+    if (r.useCorrected && typeof r.correctedLatitude === "number" && typeof r.correctedLongitude === "number") return true;
+    return !!r.hasGps;
+  }
+
+  function baseLonLat(r) {
+    if (r.useCorrected && typeof r.correctedLatitude === "number" && typeof r.correctedLongitude === "number") {
+      return { lon: r.correctedLongitude, lat: r.correctedLatitude };
+    }
+    return { lon: r.longitude, lat: r.latitude };
+  }
+
+  function getRecordPosition(r, kind) {
+    const base = baseLonLat(r);
+    const gl = estimateGlHeight(base.lon, base.lat);
+
+    let baseHeight = gl;
+    if (r.useCorrected && Number.isFinite(r.correctedHeight) && Math.abs(r.correctedHeight) < 10000) {
+      baseHeight = r.correctedHeight;
+    } else if ($("useExifAltitude").checked && Number.isFinite(r.altitude) && Math.abs(r.altitude) < 10000) {
+      baseHeight = Math.max(r.altitude, gl);
+    }
+    const minOffset = kind === "route" ? CFG.gl.minRouteOffsetMeters : CFG.gl.minPinOffsetMeters;
+    const offset = Math.max(Number($("heightOffset").value) || 0, minOffset);
+
+    return { lon: base.lon, lat: base.lat, height: baseHeight + offset, glHeight: gl, offset };
+  }
+
+  function estimateGlHeight(lon, lat) {
+    const manual = getManualGl();
+    if (manual && manual.enabled && $("useManualGlHeight").checked) return manual.height;
+
+    const key = lon.toFixed(CFG.gl.surfaceHeightCachePrecision) + "," + lat.toFixed(CFG.gl.surfaceHeightCachePrecision);
+    if (glHeightCache.has(key)) return glHeightCache.get(key);
+
+    // 周辺の屋根や道路を平均せず、撮影地点の直下を使う。
+    const h = topDownPickHeight(lon, lat) ?? sampleHeight(lon, lat);
+    if (h === null) return 0;
+    glHeightCache.set(key, h);
+    return h;
+  }
+
+  function topDownPickHeight(lon, lat) {
+    try {
+      if (!viewer.scene.pickFromRay) return null;
+      const origin = Cesium.Cartesian3.fromDegrees(lon, lat, 3000);
+      const below = Cesium.Cartesian3.fromDegrees(lon, lat, -500);
+      const direction = Cesium.Cartesian3.normalize(Cesium.Cartesian3.subtract(below, origin, new Cesium.Cartesian3()), new Cesium.Cartesian3());
+      const hit = viewer.scene.pickFromRay(new Cesium.Ray(origin, direction));
+      if (hit && hit.position) {
+        const c = Cesium.Cartographic.fromCartesian(hit.position);
+        if (Number.isFinite(c.height) && Math.abs(c.height) < 10000) return c.height;
+      }
+    } catch {}
+    return null;
+  }
+
+  function sampleHeight(lon, lat) {
+    try {
+      if (!viewer.scene.sampleHeight) return null;
+      const h = viewer.scene.sampleHeight(Cesium.Cartographic.fromDegrees(lon, lat));
+      if (Number.isFinite(h) && Math.abs(h) < 10000) return h;
+    } catch {}
+    return null;
+  }
+
+  function renderRecords() {
+    if (!viewer) return;
+    clearMapEntities();
+
+    const list = records.filter(hasCoords);
+    if (!list.length) {
+      drawRoutes();
+      updateSummary();
+      return;
+    }
+
+    if ($("useCluster").checked && !forceIndividualByCamera()) {
+      const clusters = buildClusters(list);
+      window.currentClusters = clusters;
+
+      clusters.forEach(c => c.records.length === 1 ? addPhotoPin(c.records[0]) : addClusterPin(c));
+    } else {
+      window.currentClusters = [];
+      list.forEach(addPhotoPin);
+    }
+
+    drawRoutes();
+    updateSummary();
+  }
+
+  function clearMapEntities() {
+    [...photoEntities, ...clusterEntities, ...expandedEntities, ...routeEntities].forEach(e => viewer.entities.remove(e));
+    photoEntities = [];
+    clusterEntities = [];
+    expandedEntities = [];
+    routeEntities = [];
+    records.forEach(r => r.entityId = null);
+  }
+
+  function clearExpanded() {
+    expandedEntities.forEach(e => viewer.entities.remove(e));
+    expandedEntities = [];
+  }
+
+  function forceIndividualByCamera() {
+    const d = cameraSurfaceDistance();
+    return d <= CFG.cluster.individualBelowCameraDistance;
+  }
+
+  function cameraSurfaceDistance() {
+    try {
+      const canvas = viewer.scene.canvas;
+      const center = new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
+      let target = null;
+      if (viewer.scene.pickPositionSupported) {
+        try { target = viewer.scene.pickPosition(center); } catch {}
+      }
+      if (!Cesium.defined(target)) target = viewer.camera.pickEllipsoid(center, Cesium.Ellipsoid.WGS84);
+      if (Cesium.defined(target)) return Cesium.Cartesian3.distance(viewer.camera.positionWC, target);
+    } catch {}
+    return Infinity;
+  }
+
+  function buildClusters(list) {
+    const pixelRange = Math.min(Number($("clusterPixelRange").value) || 28, Math.max(18, Math.round((Number($("thumbnailSize").value) || 88) * CFG.cluster.overlapRatioOfIcon)));
+    const items = [];
+
+    list.forEach(r => {
+      const p = getRecordPosition(r, "pin");
+      const c = Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.height);
+      const s = Cesium.SceneTransforms.wgs84ToWindowCoordinates(viewer.scene, c);
+      items.push({ r, s });
+    });
+
+    const used = new Set();
+    const clusters = [];
+
+    for (let i = 0; i < items.length; i++) {
+      if (used.has(items[i].r.id)) continue;
+      const base = items[i];
+      const group = [base.r];
+      used.add(base.r.id);
+
+      if (base.s) {
+        for (let j = i + 1; j < items.length; j++) {
+          if (used.has(items[j].r.id) || !items[j].s) continue;
+          const dx = items[j].s.x - base.s.x;
+          const dy = items[j].s.y - base.s.y;
+          if (Math.sqrt(dx*dx + dy*dy) <= pixelRange) {
+            group.push(items[j].r);
+            used.add(items[j].r.id);
+          }
+        }
+      }
+
+      clusters.push({ id: uid(), records: group });
+    }
+
+    return clusters;
+  }
+
+  function addPhotoPin(r) {
+    const p = getRecordPosition(r, "pin");
+    const size = Number($("thumbnailSize").value) || 88;
+    const e = viewer.entities.add({
+      id: "photo_" + r.id,
+      name: r.fileName,
+      position: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.height),
+      billboard: {
+        image: r.thumbnailDataUrl,
+        width: size,
+        height: Math.round(size * 1.25),
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        scaleByDistance: new Cesium.NearFarScalar(30, 1.2, 5000, 0.35)
+      },
+      point: {
+        pixelSize: 9,
+        color: r.useCorrected ? Cesium.Color.LIME : Cesium.Color.RED,
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: 2,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY
+      },
+      description: infoHtml(r, p)
+    });
+    e.recordId = r.id;
+    e.entityKind = "photo";
+    r.entityId = e.id;
+    photoEntities.push(e);
+  }
+
+  function addClusterPin(c) {
+    const rep = latest(c.records);
+    const avg = averagePosition(c.records);
+    const size = Number($("thumbnailSize").value) || 88;
+    const e = viewer.entities.add({
+      id: "cluster_" + c.id,
+      name: c.records.length + "枚の写真",
+      position: Cesium.Cartesian3.fromDegrees(avg.lon, avg.lat, avg.height),
+      billboard: {
+        image: rep.thumbnailDataUrl,
+        width: size,
+        height: Math.round(size * 1.25),
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY
+      },
+      label: {
+        text: String(c.records.length),
+        font: "bold 18px sans-serif",
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 3,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        showBackground: true,
+        backgroundColor: Cesium.Color.fromCssColorString("#2563eb").withAlpha(0.95),
+        pixelOffset: new Cesium.Cartesian2(34, -58),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY
+      },
+      description: clusterHtml(c.records, rep)
+    });
+    e.clusterRecordIds = c.records.map(r => r.id);
+    e.clusterLon = avg.lon;
+    e.clusterLat = avg.lat;
+    e.clusterHeight = avg.height;
+    e.entityKind = "cluster";
+    clusterEntities.push(e);
+  }
+
+  function expandCluster(ids, lon, lat, height) {
+    clearExpanded();
+    const arr = ids.map(id => records.find(r => r.id === id)).filter(Boolean)
+      .sort((a,b)=>toTime(b.takenAt)-toTime(a.takenAt))
+      .slice(0, CFG.cluster.maxExpandedPins);
+
+    const radius = Number($("expandedRadius").value) || 110;
+
+    arr.forEach((r, i) => {
+      const angle = Math.PI * 2 * i / arr.length;
+      const ring = arr.length <= 8 ? radius : radius + Math.floor(i / 8) * 90;
+      const p = getRecordPosition(r, "pin");
+      const size = Number($("thumbnailSize").value) || 88;
+
+      const e = viewer.entities.add({
+        id: "expanded_" + r.id + "_" + uid(),
+        name: r.fileName,
+        position: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.height),
+        billboard: {
+          pixelOffset: new Cesium.Cartesian2(Math.cos(angle) * ring, Math.sin(angle) * ring),
+          image: r.thumbnailDataUrl,
+          width: size,
+          height: Math.round(size * 1.25),
+          verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        },
+        point: {
+          pixelSize: 8,
+          color: Cesium.Color.YELLOW,
+          outlineColor: Cesium.Color.BLACK,
+          outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY
+        },
+        description: infoHtml(r, p)
+      });
+      e.recordId = r.id;
+      e.entityKind = "expandedPhoto";
+      expandedEntities.push(e);
+    });
+
+    setStatus(ids.length + "枚のクラスタを展開しました。展開写真クリックで移動します。", "ok");
+  }
+
+  function drawRoutes() {
+    routeEntities.forEach(e => viewer.entities.remove(e));
+    routeEntities = [];
+
+    const mode = $("routeMode").value;
+    if (mode === "none") return;
+
+    const list = records.filter(hasCoords).sort((a,b)=>toTime(a.takenAt)-toTime(b.takenAt));
+    if (list.length < 2) return;
+
+    if (mode === "all") {
+      addRoute(list, Cesium.Color.CYAN.withAlpha(0.95), "時系列ルート");
+    } else {
+      const groups = {};
+      list.forEach(r => {
+        const k = dateKey(r.takenAt);
+        if (!groups[k]) groups[k] = [];
+        groups[k].push(r);
+      });
+      Object.keys(groups).forEach((k,i) => {
+        if (groups[k].length >= 2) addRoute(groups[k], routeColor(i), "時系列ルート " + k);
+      });
+    }
+  }
+
+  function addRoute(list, color, name) {
+    const positions = list.map(r => {
+      const p = getRecordPosition(r, "route");
+      return Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.height);
+    });
+    const e = viewer.entities.add({
+      name,
+      polyline: {
+        positions,
+        width: 6,
+        material: color,
+        depthFailMaterial: color.withAlpha(0.35),
+        arcType: Cesium.ArcType.NONE
+      }
+    });
+    routeEntities.push(e);
+  }
+
+  function selectRecord(id, fly) {
+    selectedRecordId = id;
+    updateSelectedBox();
+    refreshPhotoList();
+
+    const r = records.find(x => x.id === id);
+    if (!r) return;
+
+    const clusters = window.currentClusters || [];
+    const c = clusters.find(c => c.records.length > 1 && c.records.some(x => x.id === id));
+    if (c) {
+      const avg = averagePosition(c.records);
+      expandCluster(c.records.map(x => x.id), avg.lon, avg.lat, avg.height);
+    }
+
+    const p = getRecordPosition(r, "pin");
+    if (fly) flyToLonLat(p.lon, p.lat, 110, -45, p.height);
+
+    const e = r.entityId ? viewer.entities.getById(r.entityId) : expandedEntities.find(e => e.recordId === r.id);
+    if (e) viewer.selectedEntity = e;
+  }
+
+  function handleManualMove(screenPosition) {
+    const r = records.find(x => x.id === selectedRecordId);
+    if (!r) {
+      moveMode = false;
+      return alert("先に写真を選択してください。");
+    }
+
+    const c = pickCartesian(screenPosition, true);
+    if (!c) return alert("座標を取得できません。");
+
+    const carto = Cesium.Cartographic.fromCartesian(c);
+    r.useCorrected = true;
+    r.correctedLongitude = Cesium.Math.toDegrees(carto.longitude);
+    r.correctedLatitude = Cesium.Math.toDegrees(carto.latitude);
+    r.correctedHeight = Number.isFinite(carto.height) ? carto.height : 0;
+    r.correctedAt = new Date().toISOString();
+    moveMode = false;
+
+    glHeightCache.clear();
+    renderRecords();
+    refreshPhotoList();
+    selectRecord(r.id, true);
+    setStatus("修正座標を登録しました。", "ok");
+  }
+
+  function pickCartesian(pos, requireSurface = false) {
+    let c = null;
+    try {
+      if (viewer.scene.pickPositionSupported) c = viewer.scene.pickPosition(pos);
+    } catch {}
+    if (!requireSurface && !Cesium.defined(c)) {
+      try { c = viewer.camera.pickEllipsoid(pos, Cesium.Ellipsoid.WGS84); } catch {}
+    }
+    return Cesium.defined(c) ? c : null;
+  }
+
+  function startMoveMode() {
+    if (!selectedRecordId) return alert("写真を選択してください。");
+    moveMode = true;
+    updateSelectedBox();
+    setStatus("手動移動モードです。配置したい場所をクリックしてください。", "warn");
+  }
+
+  function cancelMoveMode() {
+    moveMode = false;
+    updateSelectedBox();
+  }
+
+  function clearSelectedCorrection() {
+    const r = records.find(x => x.id === selectedRecordId);
+    if (!r) return alert("写真を選択してください。");
+    r.useCorrected = false;
+    r.correctedLatitude = null;
+    r.correctedLongitude = null;
+    r.correctedHeight = null;
+    renderRecords();
+    refreshPhotoList();
+  }
+
+  function refreshPhotoList() {
+    $("photoList").innerHTML = "";
+    if (!records.length) {
+      $("photoList").textContent = "写真未読み込み";
+      return;
+    }
+
+    records.forEach(r => {
+      if (!r.hasGps && !r.useCorrected && $("hideNoGpsPhotos").checked) return;
+
+      const item = document.createElement("div");
+      item.className = "photo-item" + (r.id === selectedRecordId ? " selected" : "");
+      item.innerHTML = `
+        <img src="${r.thumbnailDataUrl}">
+        <div class="photo-meta">
+          <div class="photo-name">${escapeHtml(r.fileName)}</div>
+          <div>${r.hasGps ? '<span class="ok">GPSあり</span>' : '<span class="ng">GPSなし</span>'}${r.useCorrected ? '<br><span class="blue">修正座標あり</span>' : ''}</div>
+          <div class="muted">${formatDate(r.takenAt) || "日時なし"}</div>
+        </div>`;
+      item.addEventListener("click", () => selectRecord(r.id, true));
+      $("photoList").appendChild(item);
+    });
+  }
+
+  function updateSelectedBox() {
+    const r = records.find(x => x.id === selectedRecordId);
+    if (!r) {
+      $("selectedBox").textContent = "写真未選択";
+      return;
+    }
+    $("selectedBox").textContent =
+      "選択中: " + r.fileName + "\n" +
+      "修正座標: " + (r.useCorrected ? r.correctedLatitude.toFixed(8) + ", " + r.correctedLongitude.toFixed(8) : "なし") + "\n" +
+      "手動移動モード: " + (moveMode ? "ON" : "OFF");
+  }
+
+  function infoHtml(r, p) {
+    const img = r.originalDataUrl || r.thumbnailDataUrl;
+    return `
+      <div style="max-width:390px;">
+        <h3>${escapeHtml(r.fileName)}</h3>
+        ${img ? `<img src="${img}" style="width:100%;max-height:280px;object-fit:contain;border:1px solid #ccc;">` : ""}
+        <table style="width:100%;font-size:13px;">
+          <tr><td>緯度</td><td>${p.lat.toFixed(8)}</td></tr>
+          <tr><td>経度</td><td>${p.lon.toFixed(8)}</td></tr>
+          <tr><td>表示高さ</td><td>${p.height.toFixed(2)} m</td></tr>
+          <tr><td>推定GL高さ</td><td>${(p.glHeight || 0).toFixed(2)} m</td></tr>
+          <tr><td>持上げ量</td><td>${(p.offset || 0).toFixed(2)} m</td></tr>
+          <tr><td>座標種別</td><td>${r.useCorrected ? "修正座標" : "EXIF座標"}</td></tr>
+          <tr><td>撮影日時</td><td>${escapeHtml(formatDate(r.takenAt) || "なし")}</td></tr>
+          <tr><td>パス</td><td>${escapeHtml(r.path)}</td></tr>
+        </table>
+      </div>`;
+  }
+
+  function clusterHtml(list, rep) {
+    return `<div style="max-width:390px;"><h3>${list.length}枚の写真</h3><p>代表画像: ${escapeHtml(rep.fileName)}</p><p>クリックすると展開します。</p></div>`;
+  }
+
+  function flyToLonLat(lon, lat, range, pitchDeg, height = 0) {
+    if (!viewer) return;
+    unlockCamera();
+    const target = Cesium.Cartesian3.fromDegrees(lon, lat, height);
+    viewer.camera.lookAt(target, new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(pitchDeg || -50), Math.max(range || 1200, 80)));
+    setTimeout(() => {
+      viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+      if ($("lockCameraAfterMove").checked) lockCamera();
+    }, 100);
+  }
+
+  function flyToInitialPosition() {
+    flyToLonLat(Number($("initialLon").value), Number($("initialLat").value), Number($("initialRange").value), -50);
+  }
+
+  function flyToAll() {
+    const list = records.filter(hasCoords);
+    if (!list.length) return alert("表示可能な写真がありません。");
+    const avg = averagePosition(list);
+    flyToLonLat(avg.lon, avg.lat, 500, -50, avg.height);
+  }
+
+  function tiltView() {
+    const c = getScreenCenter();
+    if (c) flyToLonLat(c.lon, c.lat, 900, -55, c.height);
+  }
+
+  function topView() {
+    const c = getScreenCenter();
+    if (c) flyToLonLat(c.lon, c.lat, 1300, -90, c.height);
+  }
+
+  function getScreenCenter() {
+    const canvas = viewer.scene.canvas;
+    const pos = new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
+    const c = pickCartesian(pos);
+    if (!c) return null;
+    const carto = Cesium.Cartographic.fromCartesian(c);
+    return { lon: Cesium.Math.toDegrees(carto.longitude), lat: Cesium.Math.toDegrees(carto.latitude), height: carto.height };
+  }
+
+  function preset(lon, lat, range) {
+    $("initialLon").value = lon;
+    $("initialLat").value = lat;
+    $("initialRange").value = range;
+    if (viewer) flyToInitialPosition();
+  }
+
+  function registerHomeFromInput() {
+    const h = { name: $("homeName").value || "ホーム", lon: Number($("initialLon").value), lat: Number($("initialLat").value), range: Number($("initialRange").value) || 1200 };
+    localStorage.setItem(STORE.home, JSON.stringify(h));
+    renderHomeMarker();
+  }
+
+  function registerHomeFromView() {
+    const c = getScreenCenter();
+    if (!c) return alert("表示中心を取得できません。");
+    $("initialLon").value = c.lon.toFixed(8);
+    $("initialLat").value = c.lat.toFixed(8);
+    registerHomeFromInput();
+  }
+
+  function loadHomeToInputs() {
+    const h = getHome();
+    if (!h) return;
+    $("homeName").value = h.name || "ホーム";
+    $("initialLon").value = h.lon;
+    $("initialLat").value = h.lat;
+    $("initialRange").value = h.range || 1200;
+  }
+
+  function getHome() {
+    try { return JSON.parse(localStorage.getItem(STORE.home) || "null"); } catch { return null; }
+  }
+
+  function flyHome() {
+    const h = getHome();
+    if (!h) return alert("ホーム未登録です。");
+    flyToLonLat(h.lon, h.lat, h.range || 1200, -50);
+  }
+
+  function renderHomeMarker() {
+    if (!viewer) return;
+    if (homeEntity) viewer.entities.remove(homeEntity);
+    const h = getHome();
+    if (!h) return;
+    homeEntity = viewer.entities.add({
+      name: h.name || "ホーム",
+      position: Cesium.Cartesian3.fromDegrees(h.lon, h.lat, 50),
+      point: { pixelSize: 15, color: Cesium.Color.LIME, outlineColor: Cesium.Color.BLACK, outlineWidth: 3, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      label: { text: h.name || "ホーム", fillColor: Cesium.Color.LIME, outlineColor: Cesium.Color.BLACK, outlineWidth: 3, style: Cesium.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new Cesium.Cartesian2(0, -28), disableDepthTestDistance: Number.POSITIVE_INFINITY }
+    });
+  }
+
+  function saveCurrentView() {
+    const c = getScreenCenter();
+    if (!c) return alert("表示位置を取得できません。");
+    const views = getViews();
+    views.push({ name: $("savedViewName").value || "保存ビュー", lon: c.lon, lat: c.lat, range: Number($("initialRange").value) || 1200, savedAt: new Date().toISOString() });
+    localStorage.setItem(STORE.views, JSON.stringify(views));
+    refreshSavedViewsSelect();
+  }
+
+  function getViews() {
+    try { return JSON.parse(localStorage.getItem(STORE.views) || "[]"); } catch { return []; }
+  }
+
+  function refreshSavedViewsSelect() {
+    const sel = $("savedViewsSelect");
+    sel.innerHTML = "";
+    const views = getViews();
+    if (!views.length) {
+      sel.innerHTML = `<option value="">保存ビューなし</option>`;
+      return;
+    }
+    views.forEach((v,i) => {
+      const o = document.createElement("option");
+      o.value = i;
+      o.textContent = `${v.name} / ${v.lat.toFixed(6)}, ${v.lon.toFixed(6)}`;
+      sel.appendChild(o);
+    });
+  }
+
+  function flySavedView() {
+    const views = getViews();
+    const v = views[Number($("savedViewsSelect").value)];
+    if (v) flyToLonLat(v.lon, v.lat, v.range || 1200, -50);
+  }
+
+  function deleteSavedView() {
+    const views = getViews();
+    const i = Number($("savedViewsSelect").value);
+    if (!views[i]) return;
+    views.splice(i, 1);
+    localStorage.setItem(STORE.views, JSON.stringify(views));
+    refreshSavedViewsSelect();
+  }
+
+  function saveLastViewDebounced() {
+    clearTimeout(window.__lastViewTimer);
+    window.__lastViewTimer = setTimeout(() => {
+      const c = getScreenCenter();
+      if (!c) return;
+      localStorage.setItem(STORE.lastView, JSON.stringify({ lon: c.lon, lat: c.lat, range: Number($("initialRange").value) || 1200 }));
+    }, 700);
+  }
+
+  function flyLastView() {
+    try {
+      const v = JSON.parse(localStorage.getItem(STORE.lastView) || "null");
+      if (v) flyToLonLat(v.lon, v.lat, v.range || 1200, -50);
+    } catch {}
+  }
+
+  function lockCamera() {
+    if (!viewer) return;
+    viewer.scene.screenSpaceCameraController.enableInputs = false;
+    cameraLocked = true;
+    setStatus("カメラ固定中。解除するにはボタンを押してください。", "ok");
+  }
+
+  function unlockCamera() {
+    if (!viewer) return;
+    viewer.scene.screenSpaceCameraController.enableInputs = true;
+    cameraLocked = false;
+  }
+
+  function toggleCameraLock() {
+    if (cameraLocked) {
+      unlockCamera();
+      setStatus("カメラ固定を解除しました。", "ok");
+    } else {
+      lockCamera();
+    }
+  }
+
+  function getManualGl() {
+    try { return JSON.parse(localStorage.getItem(STORE.manualGl) || "null"); } catch { return null; }
+  }
+
+  function setManualGl(height, lon, lat) {
+    const data = { enabled: true, height, lon, lat, registeredAt: new Date().toISOString() };
+    localStorage.setItem(STORE.manualGl, JSON.stringify(data));
+    $("useManualGlHeight").checked = true;
+    updateGlInfo();
+  }
+
+  function updateGlInfo() {
+    const g = getManualGl();
+    if (!g) {
+      $("glHeightInfo").textContent = "GL未登録";
+    } else {
+      $("glHeightInfo").textContent = `登録GL高さ: ${g.height.toFixed(2)} m\n登録位置: ${g.lat.toFixed(8)}, ${g.lon.toFixed(8)}\n使用: ${g.enabled && $("useManualGlHeight").checked ? "ON" : "OFF"}`;
+    }
+  }
+
+  function exportCorrections() {
+    const data = {
+      version: 10,
+      exportedAt: new Date().toISOString(),
+      corrections: records.filter(r => r.useCorrected).map(r => ({
+        fileName: r.fileName,
+        path: r.path,
+        correctedLatitude: r.correctedLatitude,
+        correctedLongitude: r.correctedLongitude,
+        correctedHeight: r.correctedHeight,
+        correctedAt: r.correctedAt
+      }))
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "photo_coordinate_corrections.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  async function importCorrections(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const data = JSON.parse(await file.text());
+    let applied = 0;
+    (data.corrections || []).forEach(c => {
+      const r = records.find(x => x.path === c.path || x.fileName === c.fileName);
+      if (!r) return;
+      if (typeof c.correctedLatitude === "number" && typeof c.correctedLongitude === "number") {
+        r.useCorrected = true;
+        r.correctedLatitude = c.correctedLatitude;
+        r.correctedLongitude = c.correctedLongitude;
+        r.correctedHeight = Number.isFinite(c.correctedHeight) ? c.correctedHeight : null;
+        r.correctedAt = c.correctedAt || new Date().toISOString();
+        applied++;
+      }
+    });
+    renderRecords();
+    refreshPhotoList();
+    setStatus("修正座標を読み込みました: " + applied + "件", "ok");
+  }
+
+  function latest(list) {
+    return list.slice().sort((a,b)=> {
+      const tb = toTime(b.takenAt);
+      const ta = toTime(a.takenAt);
+      if (tb !== ta) return tb - ta;
+      return (b.originalIndex || 0) - (a.originalIndex || 0);
+    })[0];
+  }
+
+  function averagePosition(list) {
+    let lon = 0, lat = 0, h = 0;
+    list.forEach(r => {
+      const p = getRecordPosition(r, "pin");
+      lon += p.lon;
+      lat += p.lat;
+      h += p.height;
+    });
+    return { lon: lon / list.length, lat: lat / list.length, height: h / list.length };
+  }
+
+  function offsetLatLon(lat, lon, north, east) {
+    const R = 6378137;
+    return {
+      lat: lat + (north / R) * 180 / Math.PI,
+      lon: lon + (east / (R * Math.cos(Math.PI * lat / 180))) * 180 / Math.PI
+    };
+  }
+
+  function toTime(v) {
+    if (!v) return 0;
+    if (v instanceof Date) return v.getTime();
+    const d = new Date(v);
+    const t = d.getTime();
+    return Number.isNaN(t) ? 0 : t;
+  }
+
+  function dateKey(v) {
+    const d = v instanceof Date ? v : new Date(v || 0);
+    if (Number.isNaN(d.getTime())) return "日時なし";
+    return d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+  }
+
+  function routeColor(i) {
+    return [Cesium.Color.CYAN, Cesium.Color.YELLOW, Cesium.Color.LIME, Cesium.Color.ORANGE, Cesium.Color.MAGENTA, Cesium.Color.SKYBLUE][i % 6].withAlpha(0.95);
+  }
+
+  async function createThumbnailSafe(file, size) {
+    try {
+      const img = await loadImage(file);
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = Math.round(size * 1.25);
+      const ctx = canvas.getContext("2d");
+      drawPin(ctx, img, size);
+      return canvas.toDataURL("image/png");
+    } catch {
+      return placeholder(size, file.name);
+    }
+  }
+
+  function loadImage(file) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(); };
+      img.src = url;
+    });
+  }
+
+  function drawPin(ctx, img, size) {
+    const w = size, h = Math.round(size * 1.25), cx = w/2, cy = w/2, r = w*0.40;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r+7, 0, Math.PI*2);
+    ctx.moveTo(cx-14, cy+r-4);
+    ctx.lineTo(cx, h-3);
+    ctx.lineTo(cx+14, cy+r-4);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(220,38,38,.98)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r+2, 0, Math.PI*2);
+    ctx.fillStyle = "#fff";
+    ctx.fill();
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r-3, 0, Math.PI*2);
+    ctx.clip();
+    drawCover(ctx, img, cx-r+3, cy-r+3, (r-3)*2, (r-3)*2);
+    ctx.restore();
+  }
+
+  function drawCover(ctx, img, x, y, w, h) {
+    const ir = img.width / img.height, br = w / h;
+    let sx, sy, sw, sh;
+    if (ir > br) {
+      sh = img.height;
+      sw = img.height * br;
+      sx = (img.width - sw) / 2;
+      sy = 0;
+    } else {
+      sw = img.width;
+      sh = img.width / br;
+      sx = 0;
+      sy = (img.height - sh) / 2;
+    }
+    ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+  }
+
+  function placeholder(size, label) {
+    const c = document.createElement("canvas");
+    c.width = size;
+    c.height = Math.round(size*1.25);
+    const ctx = c.getContext("2d");
+    ctx.fillStyle = "#6b7280";
+    ctx.beginPath();
+    ctx.arc(size/2, size/2, size*.42, 0, Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 12px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("IMG", size/2, size/2);
+    return c.toDataURL("image/png");
+  }
+
+  function readAsDataURL(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result);
+      r.onerror = () => reject(r.error);
+      r.readAsDataURL(file);
+    });
+  }
+
+  function formatDate(v) {
+    if (!v) return "";
+    if (v instanceof Date && !Number.isNaN(v.getTime())) {
+      return v.getFullYear() + "-" + String(v.getMonth()+1).padStart(2,"0") + "-" + String(v.getDate()).padStart(2,"0") + " " + String(v.getHours()).padStart(2,"0") + ":" + String(v.getMinutes()).padStart(2,"0") + ":" + String(v.getSeconds()).padStart(2,"0");
+    }
+    return String(v);
+  }
+
+  function updateSummary(total, gps, nogps, err) {
+    $("summaryBox").textContent =
+      "読み込み対象: " + (total ?? records.length) + "\n" +
+      "GPSあり: " + (gps ?? records.filter(r => r.hasGps).length) + "\n" +
+      "GPSなし: " + (nogps ?? records.filter(r => !r.hasGps).length) + "\n" +
+      "修正座標あり: " + records.filter(r => r.useCorrected).length + "\n" +
+      "表示可能: " + records.filter(hasCoords).length + "\n" +
+      "エラー: " + (err ?? 0) + "\n" +
+      "通常ピン: " + photoEntities.length + "\n" +
+      "クラスタ: " + clusterEntities.length + "\n" +
+      "展開ピン: " + expandedEntities.length;
+  }
+
+  function uid() {
+    return crypto.randomUUID ? crypto.randomUUID() : "id_" + Date.now() + "_" + Math.random().toString(36).slice(2);
+  }
+
+  function escapeHtml(v) {
+    return String(v ?? "")
+      .replace(/&/g,"&amp;")
+      .replace(/</g,"&lt;")
+      .replace(/>/g,"&gt;")
+      .replace(/"/g,"&quot;")
+      .replace(/'/g,"&#039;");
+  }
+
+  window.PhotoMap = {
+    renderRecords,
+    getRecordPosition,
+    flyToLonLat,
+    records: () => records
+  };
+})();
+</script>
+</body>
+</html>
