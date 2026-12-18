@@ -44,6 +44,7 @@ function csgZKey(zM) {
   return (Math.round((zM || 0) / CSG_Z_STEP) * CSG_Z_STEP).toFixed(3);
 }
 let _csgModulePromise = null;
+let _csgModuleSync = null;   // 読み込み済みの manifold（同期で使う所だけが読む・csgPushPullManyOpsSync）
 
 function _csgMpp() {
   return (typeof METERS_PER_PX === 'number' && METERS_PER_PX > 0) ? METERS_PER_PX : 0.1;
@@ -60,7 +61,7 @@ function csgLoad() {
     ? '/vendor/manifold-3d/' : new URL('vendor/manifold-3d/', document.baseURI).href;
   _csgModulePromise = dynImport(元 + 'manifold.js')
     .then(m => m.default({ locateFile: (f) => 元 + f }))
-    .then(Module => { Module.setup(); return Module; })
+    .then(Module => { Module.setup(); _csgModuleSync = Module; return Module; })
     .catch(e => { _csgModulePromise = null; throw e; });
   return _csgModulePromise;
 }
@@ -884,6 +885,66 @@ function csgPushPullOp(group, depthM, contoursOverride) {
     o, u: group.u, v: group.v, n,
     mode: 外 ? 'union' : 'subtract',
   };
+}
+
+// ══ 面をまとめて押し引きする・2026-12-17 差38 ══
+// 【なぜ要るか】Fusion のプレス/プルは選んだ面を全部、同じ距離だけ動かす（面のオフセット）。
+//   1面ずつ「押し出す箱」を独立に作って足すと、隣り合う2面を外へ出したとき角が欠ける（箱の和は角を埋めない）。
+// 【やり方】1面ずつ順に当てる。2つ目からは、当てた後の形で「同じ平面・元の面の重心を含む面」を探し直して押し出す
+//   （先に動かした面のぶん伸びた隣の面も一緒に押し出す＝角が埋まる。くり抜きも同じ）。
+//   見つからなければ元の面のまま押し出す（独立の箱と同じ）。
+// 返り値: 足す段の列（body.ops の後ろへそのまま足す）／manifold が未読み込み・失敗は null（呼ぶ側は独立の箱に落とす）
+//   groups … 押し引きする平らな面（csgPlanarFaces の要素）。先頭が1つ目。firstContours … 1つ目の面に描いた下書きの形（無ければ null）
+function csgPushPullManyOpsSync(body, groups, depthM, firstContours) {
+  const M = _csgModuleSync;
+  if (!M || !body || !Array.isArray(body.ops) || !body.ops.length || !Array.isArray(groups) || !groups.length) return null;
+  if (!isFinite(depthM) || Math.abs(depthM) < 1e-6) return null;
+  const { Manifold } = M;
+  const keep = [];
+  let acc = null;
+  const 当てる = (op) => {
+    const s = csgMakePrimitive(Manifold, op, keep);
+    if (!s) return;
+    if (!acc) { acc = s; return; }
+    const mode = op.mode || 'union';
+    const next = mode === 'subtract' ? acc.subtract(s) : mode === 'intersect' ? acc.intersect(s) : acc.add(s);
+    keep.push(next);
+    acc = next;
+  };
+  const mpp = _csgMpp();
+  const 内積 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  //   いまの形で、g0 と同じ平面にあって g0 の重心を含む面（無ければ null）
+  const 同じ平面の面 = (g0) => {
+    const pl = csgPlanarFaces(csgMeshIndexed(acc.getMesh())).groups || [];
+    const c = [g0.centerG.x * mpp, g0.centerG.y * mpp, g0.centerG.z];
+    for (const g of pl) {
+      if (!(内積(g.n, g0.n) > 0.9999)) continue;
+      if (Math.abs(内積(g0.n, [g.o[0] - g0.o[0], g.o[1] - g0.o[1], g.o[2] - g0.o[2]])) > 1e-4) continue;
+      const r = [c[0] - g.o[0], c[1] - g.o[1], c[2] - g.o[2]];
+      if (csgPointInFace(g, 内積(r, g.u), 内積(r, g.v))) return g;
+    }
+    return null;
+  };
+  try {
+    for (const op of body.ops) 当てる(op);
+    if (!acc) return null;
+    const ops = [];
+    for (let k = 0; k < groups.length; k++) {
+      const g0 = groups[k];
+      if (!g0) continue;
+      const g = k === 0 ? g0 : (同じ平面の面(g0) || g0);
+      const op = csgPushPullOp(g, depthM, k === 0 ? firstContours : null);
+      if (!op) continue;
+      当てる(op);
+      ops.push(op);
+    }
+    return ops;
+  } catch (e) {
+    console.warn('[CSG] 面をまとめて押し引きできませんでした', e && e.message);
+    return null;
+  } finally {
+    keep.forEach(s => { try { s.delete(); } catch (e) {} });
+  }
 }
 
 // ── ボディを評価して solid（既存と同じ形）にする ──

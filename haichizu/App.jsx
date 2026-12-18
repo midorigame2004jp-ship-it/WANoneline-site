@@ -2304,7 +2304,8 @@ window.App = function App() {
     if (ppDragRef.current) return; // pushpullドラッグ中はsolids再生成禁止
     // プレス/プルの設定窓が開いている間も同じ（下見を記録へ書き戻すたびに作り直すと、
     //   削り出した形では高さの差を2回当ててしまう）。閉じたときに「立体はいまの記録と合っている」と印を付ける
-    if (ppSessRef.current && ppSessRef.current.種 === 'bld') return;
+    if (ppSessRef.current && (ppSessRef.current.種 === 'bld'
+      || (ppSessRef.current.他の面 || []).some(x => x && x.種 === 'bld'))) return;   // 2つ目からの面に建屋があっても同じ（差38）
     if (_prevBuildingsRef.current !== buildings本) {
       const prevBuildings = _prevBuildingsRef.current;
       // 【形に関係ない変更なら作り直さない】機器・壁・扉・階の編集はここで抜ける。
@@ -4788,9 +4789,19 @@ window.App = function App() {
     set選んだ形の面(a);
   };
   //   〔プレス/プル〕(Q)：面を選んでいればその面の矢印と設定窓、無ければ面を待つ。知らせる文を返す（無ければ null）
-  //   面を2つ以上選んでいるときは、いまは1つ目の面だけで始める（複数の面を一度に押し引きするのは次の段・差37 の残り）
+  //   【面を2つ以上選んでいるとき・2026-12-17 差38】Fusion と同じく選んだ面を全部、同じ距離だけ押し引きする。
+  //   矢印と設定窓は1つ目の面に出し、2つ目からの面は窓（ppSess.他の面）に一緒に持たせる（下の _プレスプルを開く が受け取る）。
+  //   旗 window.__PRESSPULL_MULTI_FACE = false で従来（1つ目の面だけを押し引きする・差37 の時点）
+  const _まとめて押し引きするか = () => !(typeof window !== 'undefined' && window.__PRESSPULL_MULTI_FACE === false);
+  const _ppの他の面Ref = useRef(null);   // 〔プレス/プル〕から窓を開くまでの受け渡し（開いたら空にする）
   const プレスプルを押す = () => {
+    _ppの他の面Ref.current = null;
     if (!_面は選ぶだけか()) return '形の面をクリックすると矢印と設定窓が出ます。矢印を引くか距離を打ち、OK で確定します';
+    if (選んだ形の面 && (追加で選んだ面 || []).length && _まとめて押し引きするか()) {
+      _ppの他の面Ref.current = 追加で選んだ面.slice();
+      setCab3dArrow(選んだ形の面); set選んだ形の面(null); setプレスプル待ち(false);
+      return null;
+    }
     if (選んだ形の面 && (追加で選んだ面 || []).length) {
       const n = 1 + 追加で選んだ面.length;
       setCab3dArrow(選んだ形の面); set選んだ形の面(null); setプレスプル待ち(false);
@@ -7640,6 +7651,72 @@ window.App = function App() {
     const bld = (buildingsRef.current || []).find(b => b.id === 元.buildingId);
     const bi = Number.isFinite(元.blockIdx) ? 元.blockIdx : 0;
     _面を押し引きする(元, (bld && bld.blocks && bld.blocks[bi]) || null, faceId, d); return true; };
+  // 【建屋の面をまとめて押し引きする・2026-12-17 差38】項目は窓の面（種 'bld'）の列。押し始めた形から距離 d にする（d=0 で元へ戻す）。
+  //   同じ棟の面は順に当てる（記録を直す棟は上の面を伸ばしてから側面をずらす＝角まで伸びる。立体の面を押す棟も順に押す）。
+  //   1面ずつ _面を押し引きする を呼ぶと、立体の書き込み（setSolidsDirect）が後の呼び出しで前の分を上書きするので、ここでまとめて1回書く
+  const _面をまとめて押し引きする = (項目, d) => {
+    const 組 = new Map();
+    for (const it of (項目 || [])) {
+      if (!it || !it.元の立体) continue;
+      const k = it.buildingId + '|' + it.blockIdx;
+      if (!組.has(k)) 組.set(k, []);
+      組.get(k).push(it);
+    }
+    const 面 = (it) => ((it.元の立体 && it.元の立体.faces) || []).find(f => f.id === it.faceId);
+    const 動く = Math.abs(d) >= 1e-9;
+    let 立体 = solidsRef.current || [];
+    const 建 = new Map();   // buildingId → 棟を差し替えた建屋の写し
+    const 建屋 = (bid) => 建.has(bid) ? 建.get(bid) : ((buildingsRef.current || []).find(b => b.id === bid) || null);
+    const 書き戻し = [];
+    for (const arr of 組.values()) {
+      const 棟0 = arr[0].元の棟, bid = arr[0].buildingId, bi = arr[0].blockIdx;
+      const 記録 = !!棟0 && arr.some(it => { const f = 面(it); return f && _記録で押し引きする面か(棟0, f); });
+      if (記録) {
+        let 新棟 = 棟0;
+        if (動く) for (const it of arr) { const f = 面(it); if (f && _記録で押し引きする面か(棟0, f)) 新棟 = twistBlockPushPull(新棟, f, d) || 新棟; }
+        const b0 = 建屋(bid);
+        if (!b0 || !b0.blocks) continue;
+        const b1 = b0.blocks[bi] === 新棟 ? b0 : Object.assign({}, b0, { blocks: b0.blocks.map((x, i) => i === bi ? 新棟 : x) });
+        建.set(bid, b1);
+        //   立体もその場で作り直す（窓が開いている間は自動の作り直しが止まる・_面を押し引きする と同じ blockSolidsOf）
+        const 新ら = typeof blockSolidsOf === 'function' ? (blockSolidsOf(b1, 新棟, bi) || []) : [];
+        if (新ら.length) {
+          const 同じ棟 = (x) => x && x.buildingId === bid && (Number.isFinite(x.blockIdx) ? x.blockIdx : 0) === bi;
+          const 出 = []; let 入れた = false;
+          for (const x of 立体) { if (同じ棟(x)) { if (!入れた) { 出.push(...新ら); 入れた = true; } } else 出.push(x); }
+          if (!入れた) 出.push(...新ら);
+          立体 = 出;
+        }
+        continue;
+      }
+      //   立体の面を押す棟：同じ立体の面を順に押す（面の番号は押しても変わらない・pushPullFace）
+      const 元 = arr[0].元の立体;
+      let 新 = 元;
+      if (動く && typeof pushPullFace === 'function') for (const it of arr) if (it.元の立体.id === 元.id) 新 = pushPullFace(新, it.faceId, d);
+      立体 = 立体.map(x => x.id === 元.id ? 新 : x);
+      if (新 === 元) {   // 0 に戻した・押し引きできない面 ＝ 棟も押し始めたときのまま
+        const b0 = 建屋(bid);
+        if (棟0 && b0 && b0.blocks && b0.blocks[bi] !== 棟0) 建.set(bid, Object.assign({}, b0, { blocks: b0.blocks.map((x, i) => i === bi ? 棟0 : x) }));
+      } else 書き戻し.push([元, 新]);
+    }
+    if (立体 !== (solidsRef.current || [])) setSolidsDirect(立体);
+    if (建.size) setBuildings(prev => prev.map(b => {
+      const b1 = 建.get(b.id); if (!b1 || !b.blocks) return b;
+      let 変 = false; const blocks = b.blocks.map((x, i) => { const y = b1.blocks[i]; if (y && y !== x && (組.has(b.id + '|' + i))) { 変 = true; return y; } return x; });
+      return 変 ? Object.assign({}, b, { blocks }) : b;
+    }));
+    書き戻し.forEach(([元, 新]) => _押し引きを建屋へ書き戻す(元, 新));
+  };
+  //   窓の面の全部（1つ目＋2つ目から）
+  const _ppの全面 = (s) => s ? [s, ...(s.他の面 || [])] : [];
+  //   窓の面を全部、押し始めた形から距離 d にする（立体（ボディ）は押し出す箱を重ねて見せるだけ・確定は OK のとき）
+  const _まとめての形を当てる = (s, d) => {
+    const 全 = _ppの全面(s);
+    const 体 = 全.filter(x => x.種 === 'body' && x.csg);
+    setCsgPush(体.length && Math.abs(d) >= 0.01 ? Object.assign({}, 体[0].csg, { depthM: d, 他: 体.slice(1).map(x => x.csg) }) : null);
+    const 建 = 全.filter(x => x.種 === 'bld');
+    if (建.length) _面をまとめて押し引きする(建, d);
+  };
   // 建屋の面：押し始めた形から距離 d だけ押し引きした形にする（d=0 は押し始めた形そのもの＝キャンセルもこれ）
   const _プレスプルの形を当てる = (s, d) => {
     const _面0 = ((s.元の立体 && s.元の立体.faces) || []).find(f => f.id === s.faceId);
@@ -7662,30 +7739,47 @@ window.App = function App() {
     const d = Math.max(-200, Math.min(200, +x.toFixed(4)));
     if (d === s.距離m) return;
     _ppSessSet(Object.assign({}, s, { 距離m: d }));
+    if ((s.他の面 || []).length) { _まとめての形を当てる(s, d); return; }   // 面が2つ以上（差38）
     // 立体（ボディ）は形を作り直さず、押し出す箱を薄く重ねて見せる（確定は OK のとき1回）
     if (s.種 === 'body') { setCsgPush(Math.abs(d) >= 0.01 ? Object.assign({}, s.csg, { depthM: d }) : null); return; }
     _プレスプルの形を当てる(s, d);
   };
-  const _プレスプルを開く = (a) => {
-    if (a.csg) {
-      _ppSessSet({ 番号: ++ppSessNoRef.current, 種: 'body', solidId: a.solidId, faceId: a.faceId,
-        面の種類: 'plane', csg: a.csg, 距離m: 0 });
-      return;
-    }
+  //   窓の面1つ（矢印の形 a から）。押し始めた形（元の立体・元の棟）をここで控える
+  const _プレスプルの面 = (a) => {
+    if (!a) return null;
+    if (a.csg) return { 種: 'body', solidId: a.solidId, faceId: a.faceId, 面の種類: 'plane', csg: a.csg };
     const sol = (solidsRef.current || []).find(x => x.id === a.solidId);
     const f = sol && (sol.faces || []).find(x => x.id === a.faceId);
-    if (!sol || !f) return;
+    if (!sol || !f) return null;
     const bid = a.buildingId || sol.buildingId;
     const bld = (buildingsRef.current || []).find(b => b.id === bid) || null;
     const bi = Number.isFinite(sol.blockIdx) ? sol.blockIdx : 0;
-    _ppSessSet({ 番号: ++ppSessNoRef.current, 種: 'bld', solidId: sol.id, faceId: f.id, 面の種類: f.type || '',
-      buildingId: bid, blockIdx: bi, 元の立体: sol, 元の棟: (bld && bld.blocks && bld.blocks[bi]) || null, 距離m: 0 });
+    return { 種: 'bld', solidId: sol.id, faceId: f.id, 面の種類: f.type || '',
+      buildingId: bid, blockIdx: bi, 元の立体: sol, 元の棟: (bld && bld.blocks && bld.blocks[bi]) || null };
+  };
+  const _プレスプルを開く = (a) => {
+    const 他 = _ppの他の面Ref.current; _ppの他の面Ref.current = null;
+    const 主 = _プレスプルの面(a); if (!主) return;
+    const 他の面 = (他 || []).map(_プレスプルの面).filter(Boolean);
+    _ppSessSet(Object.assign({ 番号: ++ppSessNoRef.current }, 主, { 距離m: 0 }, 他の面.length ? { 他の面 } : {}));
   };
   //   how … 'ok'（確定）｜'cancel'（押し始めた形に戻す）
   //   o.矢印はそのまま … 別の面をクリックし直したとき（新しく出た矢印は消さない）
   const プレスプルを終える = (how, o) => {
     const s = ppSessRef.current; if (!s) return;
     if (how === 'ok') _寿命Ref.current.確定 = true;   // 土台3（別の面・別のコマンドに替えたときの確定も同じ）
+    if ((s.他の面 || []).length) {   // 面が2つ以上（差38）：立体（ボディ）の面はここで確定、建屋の面は下見がそのまま形
+      const 体 = _ppの全面(s).filter(x => x.種 === 'body' && x.csg);
+      if (how === 'ok' && Math.abs(s.距離m) > 0.01 && 体.length) {
+        _csgCommitPushPull(体[0].csg.bodyId, 体[0].csg.groupIdx, s.距離m, 体.slice(1).map(x => x.csg));
+        return;
+      }
+      if (how === 'cancel') { const 建 = _ppの全面(s).filter(x => x.種 === 'bld'); if (建.length) _面をまとめて押し引きする(建, 0); }
+      setCsgPush(null);
+      _ppSessSet(null);
+      if (!(o && o.矢印はそのまま)) setCab3dArrow(null);
+      return;
+    }
     if (s.種 === 'body' && how === 'ok' && Math.abs(s.距離m) > 0.01) {
       // 確定は唯一の関数を通す（中で窓・下見・矢印・下書きも片付ける。面の番号が変わるので矢印は必ず消す）
       _csgCommitPushPull(s.csg.bodyId, s.csg.groupIdx, s.距離m);
@@ -7699,6 +7793,7 @@ window.App = function App() {
   // 設定窓の「面」の欄の文
   const プレスプルの面の名前 = (s) => {
     if (!s) return '未選択：形の面をクリックしてください';
+    if ((s.他の面 || []).length) return '選んだ面 ' + (1 + s.他の面.length) + '個（同じ距離だけ動かします）';
     if (s.種 === 'body') {
       const b = (bodiesRef.current || []).find(x => x.id === (s.csg && s.csg.bodyId));
       return ((b && (b.name || b.label)) || '立体') + ' の平らな面';
@@ -7718,7 +7813,7 @@ window.App = function App() {
     }
     if (s && a && a.solidId === s.solidId && a.faceId === s.faceId) return;
     if (s) {
-      const 立体を確定する = s.種 === 'body' && Math.abs(s.距離m) > 0.01;
+      const 立体を確定する = _ppの全面(s).some(x => x.種 === 'body') && Math.abs(s.距離m) > 0.01;
       プレスプルを終える('ok', { 矢印はそのまま: true });
       if (立体を確定する) return;   // 確定で面の番号が変わるので、新しく出た矢印も消える（_csgCommitPushPull の中）
     }
@@ -10575,11 +10670,36 @@ window.App = function App() {
   // 【なぜ1関数か】ドラッグで離したときと、寸法を打って押したときで**同じ処理**を通す。
   //   別々に書くと、輪郭・元に戻す・面の番号の後始末のどれかが片方だけ抜ける。
   // depthM は符号つき。**正＝面の向きへ足す／負＝くり抜く**。符号の意味はここだけで決める。
-  const _csgCommitPushPull = (bodyId, groupIdx, depthM) => {
+  //   他 … 2つ目からの面 [{ bodyId, groupIdx }]（プレス/プルで面を2つ以上選んだとき・差38）。同じ距離で一緒に確定する（取り消しは1段）
+  const _csgCommitPushPull = (bodyId, groupIdx, depthM, 他) => {
     // プレス/プルの設定窓が開いていれば閉じる（確定はこの1回。窓の OK・古い行の〔足す〕〔くり抜く〕どれから来ても同じ）
     if (ppSessRef.current) _ppSessSet(null);
     setCsgPush(null);
     const 効く = !!bodyId && Math.abs(depthM) > 0.01;
+    if (効く && Array.isArray(他) && 他.length) {
+      //   ボディごとに面を集め、1面ずつ順に当てた段を作る（隣り合う面の角も埋まる・csgPushPullManyOpsSync）。
+      //   manifold が使えないときは面ごとの独立の箱に落とす
+      const 一覧 = [{ bodyId, groupIdx }, ...他];
+      const 体の面 = new Map();
+      一覧.forEach((x, n) => { if (!x || !x.bodyId) return; if (!体の面.has(x.bodyId)) 体の面.set(x.bodyId, []); 体の面.get(x.bodyId).push({ x, 主: n === 0 }); });
+      const sk = csgSketchRef.current;
+      const 足す = new Map();
+      for (const [bid, arr] of 体の面) {
+        const sol = (csgSolidsRef.current || []).find(x => x.id === bid);
+        const body = (bodiesRef.current || []).find(b => b.id === bid);
+        const gs = arr.map(it => sol && sol.planarFaces && sol.planarFaces[it.x.groupIdx]);
+        const c1 = (arr[0].主 && sk && sk.done && sk.bodyId === bid && sk.groupIdx === arr[0].x.groupIdx
+                    && typeof csgPolyContour === 'function') ? csgPolyContour(sk.pts) : null;
+        let ops = (typeof csgPushPullManyOpsSync === 'function' && gs.every(Boolean))
+          ? csgPushPullManyOpsSync(body, gs, depthM, c1 ? [c1] : null) : null;
+        if (!ops) ops = gs.map((g, n) => (g && typeof csgPushPullOp === 'function') ? csgPushPullOp(g, depthM, (n === 0 && c1) ? [c1] : null) : null).filter(Boolean);
+        if (ops.length) 足す.set(bid, ops);
+      }
+      if (足す.size) setBodies(prev => prev.map(b => 足す.has(b.id) ? { ...b, ops: [...(b.ops || []), ...足す.get(b.id)] } : b));
+      setCab3dArrow(null);
+      setCsgSketch(null);
+      return;
+    }
     if (効く) {
       const sol = (csgSolidsRef.current || []).find(x => x.id === bodyId);
       const g = sol && sol.planarFaces && sol.planarFaces[groupIdx];
@@ -32663,7 +32783,14 @@ window.App = function App() {
             // 下書きがあれば**その矩形だけ**を押し出す（面まるごとではない）
             const _skP = _csgActiveSketch();
             const _loops = (_skP && _skP.contour && _skP.g === _g) ? [_skP.cornersG] : _g.loopsG;
-            _loops.forEach((lp, li) => {
+            // 【面が2つ以上・2026-12-17 差38】2つ目からの面にも同じ距離の箱を重ねる（下書きは1つ目の面だけ）
+            const _他の箱 = [];
+            for (const x of (csgPush.他 || [])) {
+              const s2 = (csgSolids || []).find(q => q.id === x.bodyId);
+              const g2 = s2 && s2.planarFaces && s2.planarFaces[x.groupIdx];
+              if (g2 && g2.loopsG) for (const lp of g2.loopsG) _他の箱.push({ lp, ox: g2.n[0] * d / _mppP, oy: g2.n[1] * d / _mppP, oz: g2.n[2] * d });
+            }
+            [..._loops.map(lp => ({ lp, ox, oy, oz })), ..._他の箱].forEach(({ lp, ox, oy, oz }, li) => {
               const a = lp.map(q => proj(q.x, q.y, _bldZPx(q.z)));
               const b = lp.map(q => proj(q.x + ox, q.y + oy, _bldZPx(q.z + oz)));
               const _pts = (arr) => arr.map(q => q.x.toFixed(1) + ',' + q.y.toFixed(1)).join(' ');
@@ -32683,7 +32810,7 @@ window.App = function App() {
             // 何メートル動かしているか
             const c0 = proj(_g.centerG.x + ox / 2, _g.centerG.y + oy / 2, _bldZPx(_g.centerG.z + oz / 2));
             return (
-              <svg data-csg-push={外 ? 'add' : 'cut'} data-csg-push-m={d.toFixed(3)}
+              <svg data-csg-push={外 ? 'add' : 'cut'} data-csg-push-m={d.toFixed(3)} data-csg-push-n={1 + (csgPush.他 || []).length}
                 style={{ position:'absolute', inset:0, width:'100%', height:'100%', pointerEvents:'none', zIndex:34 }}
                 viewBox={`0 0 ${CAB_W} ${CAB_H}`} preserveAspectRatio="xMidYMid meet">
                 {els}
@@ -33109,9 +33236,14 @@ window.App = function App() {
                   pointerEvents="none">{長さの文字(sweepRiseM || 3)}</text>
               </svg>);
           })()}
-          {/* 【選んだ形の面・2026-12-13 差4】矢印の代わりに、選んだ面を青く塗って縁を引く（入力は受けない）。CSG は平らな面のまとまりごと */}
+          {/* 【選んだ形の面・2026-12-13 差4】矢印の代わりに、選んだ面を塗って縁を引く（入力は受けない）。CSG は平らな面のまとまりごと。色はオレンジ（2026-12-17） */}
           {/* 【2026-12-17 差37】面を2つ以上選んだら全部の面を同じ塗りで出す（1つ目と足した面を見分けない＝Fusion と同じ） */}
-          {選んだ形の面 && !cab3dArrow && 選んだ面の一覧().map((a) => {
+          {/* 【選んだ面が見えていなかった・2026-12-17 ユーザー指摘「全然公開サイトでは選べん」】塗りの <g> を svg に入れずに置いていたので、
+              HTML の中の知らない部品として扱われ、何も描かれていなかった（選んではいたが見えない）。下見の箱・矢印と同じく svg に入れる */}
+          {/*   旗 window.__SELECTED_FACE_SVG = false で従来（svg に入れない＝見えない）。検査 selected_face_visible の陽性対照 */}
+          {選んだ形の面 && !cab3dArrow && ((中身) => (typeof window !== 'undefined' && window.__SELECTED_FACE_SVG === false) ? <>{中身}</> : (<svg data-cab-selected-faces="1"
+            style={{ position:'absolute', inset:0, width:'100%', height:'100%', pointerEvents:'none', zIndex:34 }}
+            viewBox={`0 0 ${CAB_W} ${CAB_H}`} preserveAspectRatio="xMidYMid meet">{中身}</svg>))(選んだ面の一覧().map((a) => {
             const 立 = a.csg ? (csgSolidsRef.current || []).find(x => x.id === a.solidId) : (solids || []).find(x => x.id === a.solidId);
             if (!立) return null;
             const 面ら = a.csg
@@ -33121,10 +33253,17 @@ window.App = function App() {
             return (<g key={_選んだ面の鍵(a)} data-cab-selected-face={a.solidId + '|' + a.faceId} pointerEvents="none">
               {面ら.map((f, i) => { const q = (f.vertices || []).map(v => proj(v.x, v.y, _bldZPx(v.z || 0)));
                 if (q.length < 3) return null;
+                //   【選んだ面はオレンジのまま・2026-12-17 ユーザー指摘「一回クリックしたらオレンジが維持されない」】
+                //   この図は「選択・ホバーはオレンジ」（建屋・機器・壁と同じ）。旧は選んだ面を薄い青（不透明度 0.28）で塗ったので、
+                //   クリックするとカーソルの下の橙が消えて、選べていないように見えた。カーソルを乗せた時と同じ橙（_cabFaceLook の光る面）で塗る。
+                //   旗 window.__SELECTED_FACE_ORANGE = false で従来（薄い青）
+                const 橙 = !(typeof window !== 'undefined' && window.__SELECTED_FACE_ORANGE === false);
                 return <polygon key={i} points={q.map(p => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ')}
-                  fill="rgba(37,99,235,0.28)" stroke={a.csg ? 'none' : '#1D4ED8'} strokeWidth={2} strokeLinejoin="round" />; })}
+                  {...(橙 ? { 'data-cab-selected-orange': '1' } : {})}
+                  fill={橙 ? '#F59E0B' : 'rgba(37,99,235,0.28)'} fillOpacity={橙 ? 0.75 : 1}
+                  stroke={橙 ? (a.csg ? 'none' : '#B45309') : (a.csg ? 'none' : '#1D4ED8')} strokeWidth={2} strokeLinejoin="round" />; })}
             </g>);
-          })}
+          }))}
           {cab3dArrow && (() => {
             // ppDrag中は現在のsolidsからfaceの重心をリアルタイム計算（矢印追従）
             let cx = cab3dArrow.cx, cy = cab3dArrow.cy, cz = cab3dArrow.cz;
