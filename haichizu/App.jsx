@@ -16324,6 +16324,13 @@ window.App = function App() {
         }
         const G = terrainGLRef.current;
         if (G && G.gl) {
+          const photo = groundPhotoRef.current;
+          if (photo && G.photo?.版 !== photo) {
+            _tglPaintTexInto(G,'photo',photo.pixels,photo.size,photo);
+          } else if (!photo && G.photo) {
+            G.gl.deleteTexture(G.photo.tex);
+            G.photo = null;
+          }
           // 頂点は地形・配色・陰影が変わったときだけ送り直す（カメラは行列だけ）
           // 崖の壁も地面と同じ頂点に入れる（奥行きの判定つき＝へこんだ範囲でも奥の崖が手前の地面の上に出ない）
           const _壁 = (terrainWalls && _skirtGLOn()) ? terrainWalls.壁 : null;
@@ -17075,6 +17082,25 @@ window.App = function App() {
   //   ＝App 本体に置いていた頃と同じ症状（地形だけ古いまま）に戻る。
   const _terrainDrawRef = useRef(_drawTerrainCanvas);
   _terrainDrawRef.current = _drawTerrainCanvas;
+  const [showPhoto,setShowPhoto] = useState(false);
+  const [photoStatus,setPhotoStatus] = useState('');
+  const groundPhotoRef = useRef(null);
+  const photoBounds = showPhoto && terrain ? JSON.stringify([gridToGeo(0,0),gridToGeo(TW,TH)]) : '';
+  useEffect(() => {
+    const controller = new AbortController();
+    groundPhotoRef.current = null;
+    const redraw = () => _terrainDrawRef.current?.();
+    redraw();
+    if (!photoBounds) return;
+    setPhotoStatus('読込中');
+    gsiGroundPhoto(2048,controller.signal).catch(() => null).then(photo => {
+      if (controller.signal.aborted) return;
+      groundPhotoRef.current = photo;
+      redraw();
+      setPhotoStatus(!photo ? '取得不可' : !terrainGLRef.current?.photo ? '表示不可' : photo.partial ? '一部欠測' : '');
+    });
+    return () => controller.abort();
+  },[photoBounds,terrain]);
   const _terrainRafRef = useRef(0);
   const _terrainCamRef = useRef(null);
   // 【カメラが動いたら同じコマで描く・2026-11-28 ユーザー報告「3次元図をドラッグすると建物は追従するが道路と地面は遅れてついてくる」】
@@ -30167,6 +30193,11 @@ window.App = function App() {
       <FloatWin id="cab" title="3次元図" winState={winState} setWinState={setWinState} bringFront={bringFront} overflow="hidden"
         headerExtra={
           <>
+            {terrain && <button aria-pressed={showPhoto} onClick={() => setShowPhoto(v => !v)}
+              title="地形を保ったまま通常表示と国土地理院の全国最新写真を切り替えます。写真のない部分は通常表示です。"
+              style={{color:'#fff',background:showPhoto?'#0369a1':'#475569',border:0,borderRadius:3,fontSize:11,cursor:'pointer'}}>
+              {showPhoto ? '通常に戻す｜出典 国土地理院 '+photoStatus : '地理院写真'}
+            </button>}
             <button onClick={() => {
               const next = !cabSecMode;
               setCabSecMode(next);

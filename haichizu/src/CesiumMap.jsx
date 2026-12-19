@@ -11498,6 +11498,25 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
         whiteSpace: 'nowrap', overflow: 'hidden',
         display: 'flex', alignItems: 'center',
       }}>
+        <button title="画面中央付近のGoogleストリートビューを別タブで開きます（撮影地点のみ）"
+          style={{fontSize:11,marginRight:4,cursor:'pointer'}} onClick={() => {
+            const v = viewerRef.current;
+            if (!v || v.isDestroyed()) return;
+            const scene = v.scene;
+            const center = new Cesium.Cartesian2(scene.canvas.clientWidth/2,scene.canvas.clientHeight/2);
+            let hit;
+            if (scene.pickPositionSupported) {
+              try { hit = scene.pickPosition(center); } catch (_) { /* 地球との交点を使う */ }
+            }
+            if (!hit) {
+              const ray = v.camera.getPickRay(center);
+              hit = ray && scene.globe.pick(ray,scene);
+            }
+            if (!hit) return alert('画面中央に地面を映してください。');
+            const pos = Cesium.Cartographic.fromCartesian(hit);
+            const coords = [pos.latitude,pos.longitude].map(n=>Cesium.Math.toDegrees(n).toFixed(7));
+            window.open('https://www.google.com/maps/@?api=1&map_action=pano&viewpoint='+coords.join('%2C'),'_blank','noopener,noreferrer');
+          }}>ストリートビュー ↗</button>
         {!fieldDrawMode && !bldAddMode && !bldScanMode && (
           <span style={{ display: 'flex', gap: 4 }}>
             <button

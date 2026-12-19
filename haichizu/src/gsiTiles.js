@@ -67,7 +67,7 @@ function gsiDemKindsFor(選) {
 }
 
 // 種類ごとの拡張子は表1つ（種類が増えてもここに1行。if を書き足さない）
-const GSI_TILE_EXT = { dem: 'txt', dem5a: 'txt', dem5b: 'txt', experimental_bvmap: 'pbf' };
+const GSI_TILE_EXT = { seamlessphoto: 'jpg', dem: 'txt', dem5a: 'txt', dem5b: 'txt', experimental_bvmap: 'pbf' };
 function gsiTileExt(kind) { return GSI_TILE_EXT[kind] || 'png'; }
 
 // ══ 地図の種類（土地の凹凸を含む）・2026-11-24 ユーザー指示 ══
@@ -3007,4 +3007,48 @@ async function gsiLoadBuildings(bounds, opts) {
     建物の穴, つないでできた穴: _縫.つないでできた穴 || 0, 捨てた穴: _縫.捨てた穴 || 0,
     層数, 線をつないだ: _繋.つないだ, タイル数: タイル総数, 上限超過, 譲った回数: 譲る.回数, 範囲外の種類, 交差点の角, 道路の面, 面に置き換えた線, 道路の島, 水面の島, 短すぎる線,
     道路の芯線, トンネル, 鉄道のトンネル, 取らなかった鉄道 };
+}
+
+// 図面の回転を含めて地理院写真を地面と同じ座標へ写す。未取得部分は透明。
+async function gsiGroundPhoto(size, signal) {
+  const corners = [[0,0],[TW,0],[0,TH],[TW,TH]].map(([x,y]) => gridToGeo(x,y));
+  let z = 18, x0, x1, y0, y1;
+  for (; z >= 2; z--) {
+    const xs = corners.map(p => Math.floor(gsiLngToTileX(p.lng,z)));
+    const ys = corners.map(p => Math.floor(gsiLatToTileY(p.lat,z)));
+    x0 = Math.min(...xs); x1 = Math.max(...xs);
+    y0 = Math.min(...ys); y1 = Math.max(...ys);
+    if ((x1-x0+1)*(y1-y0+1) <= 96) break;
+  }
+  if (z < 2) throw Error('範囲外');
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const point = (x,y) => {
+    const p = geoToGrid(gsiTileYToLat(y,z), gsiTileXToLng(x,z));
+    return [p.x*size/TW, p.y*size/TH];
+  };
+  const jobs = [];
+  for (let y=y0;y<=y1;y++) for (let x=x0;x<=x1;x++)
+    jobs.push({url:gsiTileUrl('seamlessphoto',z,x,y), a:point(x,y), b:point(x+1,y), c:point(x,y+1)});
+  const count = jobs.length;
+  let loaded = 0;
+  async function worker() {
+    while (jobs.length && !signal.aborted) {
+      const {url,a,b,c} = jobs.pop();
+      try {
+        const res = await fetch(gsiResolveUrl(url),{signal});
+        if (!res.ok) continue;
+        const image = await createImageBitmap(await res.blob());
+        try {
+          ctx.setTransform(b[0]-a[0],b[1]-a[1],c[0]-a[0],c[1]-a[1],a[0],a[1]);
+          ctx.drawImage(image,0,0,1.001,1.001);
+          loaded++;
+        } finally { image.close(); }
+      } catch (_) { /* 写真がない場所では元の配色を使う */ }
+    }
+  }
+  await Promise.all(Array.from({length:6},worker));
+  if (signal.aborted || !loaded) return null;
+  return {pixels:new Uint8Array(ctx.getImageData(0,0,size,size).data.buffer),size,partial:loaded<count};
 }
