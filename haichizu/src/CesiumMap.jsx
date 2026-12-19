@@ -847,6 +847,53 @@ function _cesiumStopOwnLoop(viewer) {
 }
 
 // ===== CesiumMapコンポーネント =====
+function StreetViewPanel({ location, onBack }) {
+  const storageKey = 'wanoneline.googleMapsKey';
+  const [apiKey, setApiKey] = useState(() => {
+    try { return localStorage.getItem(storageKey) || ''; } catch (_) { return ''; }
+  });
+  const [editing, setEditing] = useState(!apiKey);
+  const [revision, setRevision] = useState(0);
+  const [notice, setNotice] = useState('');
+  const button = {background:'#334155',color:'white',border:'1px solid #64748b',borderRadius:4,padding:'4px 8px',fontSize:12,cursor:'pointer'};
+  const params = new URLSearchParams({ key:apiKey, location, radius:'100', language:'ja' });
+  return (
+    <section aria-label="ストリートビュー" style={{position:'absolute',inset:0,zIndex:300,display:'flex',flexDirection:'column',background:'#1e293b',color:'white',fontSize:12,overflow:'auto'}}>
+      <div style={{display:'flex',alignItems:'center',gap:6,padding:5,flexWrap:'wrap'}}>
+        <button type="button" style={button} onClick={onBack}>← 地図に戻る</button>
+        <strong style={{flex:1}}>ストリートビュー</strong>
+        {!editing && <>
+          <button type="button" style={button} onClick={()=>setRevision(n=>n+1)}>再試行</button>
+          <button type="button" style={button} onClick={()=>setEditing(true)}>キー設定</button>
+        </>}
+      </div>
+      {notice && <div role="status">{notice}</div>}
+      {editing ? (
+        <form style={{margin:'auto',padding:16,maxWidth:400,lineHeight:1.7}} onSubmit={e=>{
+          e.preventDefault();
+          const key = e.currentTarget.elements.mapsKey.value.trim();
+          if (!key) return;
+          try { localStorage.setItem(storageKey,key); setNotice(''); }
+          catch (_) { setNotice('保存できないため、この表示中だけキーを使います。'); }
+          setApiKey(key);
+          setEditing(false);
+        }}>
+          <strong>Google Maps Embed API キー</strong>
+          <p>Maps Embed API を有効にした Google のキーを入力してください。Cesium ion の鍵は使えません。</p>
+          <p>「Google 地図の確認」と共通のキーをこのブラウザに保存します。表示できない場合はキーとサイトの許可設定をご確認ください。</p>
+          <input name="mapsKey" aria-label="Google API キー" type="password" autoComplete="off" required pattern=".*\S.*" placeholder="Google API キー" style={{width:'100%',boxSizing:'border-box',padding:7,marginBottom:10}}/>
+          <button type="submit" style={{...button,background:'#2563eb'}}>保存して表示</button>
+          {apiKey && <button type="button" style={button} onClick={()=>setEditing(false)}>キャンセル</button>}
+        </form>
+      ) : (
+        <iframe key={revision} title="Google ストリートビュー" style={{flex:1,width:'100%',minWidth:200,minHeight:200,border:0}}
+          referrerPolicy="strict-origin-when-cross-origin" allowFullScreen
+          src={'https://www.google.com/maps/embed/v1/streetview?'+params.toString()} />
+      )}
+    </section>
+  );
+}
+
 function CesiumMap(props) {
   // 配置図の編集中データを残し、再試行した窓のビューアだけを作り直す。
   const [attempt, setAttempt] = useState(0);
@@ -882,6 +929,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
   //   立体の地図（Google の 3D タイル）は Cesium ion の鍵で読み込む。公開版には鍵を置かない（ユーザー方針）ので必ず失敗し、
   //   これまでは黙って衛星写真の地球（見た目が2D）に切り替えていた。切り替えずに理由を窓に出す。
   //   旗 window.__CESIUM3D_FALLBACK_SATELLITE = true で従来（衛星写真に切り替える）＝陽性対照。
+  const [streetLocation, setStreetLocation] = useState(null);
   const [unavail3d, setUnavail3d] = useState(null);
   // ===== 階（建物内部 Phase A）用のUI状態 =====
   const [floorAddZ, setFloorAddZ] = useState(0);      // 追加する階の床標高(m)
@@ -11498,6 +11546,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
           </>
         );
       })()}
+      {streetLocation && <StreetViewPanel location={streetLocation} onBack={()=>setStreetLocation(null)} />}
       {/* 座標バー */}
       <div style={{
         position: 'absolute', bottom: 4, left: 4, right: 4,
@@ -11507,7 +11556,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
         whiteSpace: 'nowrap', overflow: 'hidden',
         display: 'flex', alignItems: 'center',
       }}>
-        <button title="画面中央付近のGoogleストリートビューを別タブで開きます（撮影地点のみ）"
+        <button title="画面中央付近のGoogleストリートビューをこの窓に表示します（半径100m以内の撮影地点）"
           style={{fontSize:11,marginRight:4,cursor:'pointer'}} onClick={() => {
             const v = viewerRef.current;
             if (!v || v.isDestroyed()) return;
@@ -11524,8 +11573,8 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
             if (!hit) return alert('画面中央に地面を映してください。');
             const pos = Cesium.Cartographic.fromCartesian(hit);
             const coords = [pos.latitude,pos.longitude].map(n=>Cesium.Math.toDegrees(n).toFixed(7));
-            window.open('https://www.google.com/maps/@?api=1&map_action=pano&viewpoint='+coords.join('%2C'),'_blank','noopener,noreferrer');
-          }}>ストリートビュー ↗</button>
+            setStreetLocation(coords.join(','));
+          }}>ストリートビュー</button>
         {!fieldDrawMode && !bldAddMode && !bldScanMode && (
           <span style={{ display: 'flex', gap: 4 }}>
             <button
