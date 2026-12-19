@@ -847,7 +847,33 @@ function _cesiumStopOwnLoop(viewer) {
 }
 
 // ===== CesiumMapコンポーネント =====
-function StreetViewPanel({ location, onBack }) {
+function StreetViewPanel({ location, onBack, solids, blds }) {
+  const [layer,setLayer]=useState(false);
+  const [eye,setEye]=useState(2.5);
+  const frame=useRef(null);
+  const models=useMemo(()=>{
+    if(!layer)return [];
+    const imported=new Set((blds||[]).filter(b=>b._src?.由来).map(b=>b.buildingId));
+    const result=[];
+    for(const solid of solids||[]){
+      if(imported.has(solid.buildingId))continue;
+      const faces=[];
+      let origin, radius=0;
+      for(const face of solid.faces||[]){
+        if(!face.vertices || face.vertices.length<3)continue;
+        const rings=[face.vertices,...(face.holes||[])].filter(r=>r.length>=3).map(r=>r.map(v=>{
+          const g=gridToGeo(v.x,v.y);
+          if(!origin)origin=g;
+          radius=Math.max(radius,111320*Math.hypot(g.lat-origin.lat,g.lng-origin.lng));
+          return {lat:g.lat,lng:g.lng,z:v.z||0};
+        }));
+        faces.push(rings);
+      }
+      if(origin)result.push({lat:origin.lat,lng:origin.lng,radius,faces,color:solid.color});
+    }
+    return result;
+  },[layer,solids,blds]);
+  useEffect(()=>{frame.current?.contentWindow?.setModels?.(models,eye)},[models,eye]);
   const storageKey = 'wanoneline.googleMapsKey';
   const [apiKey, setApiKey] = useState(() => {
     try { return localStorage.getItem(storageKey) || ''; } catch (_) { return ''; }
@@ -863,6 +889,10 @@ function StreetViewPanel({ location, onBack }) {
         <button type="button" style={button} onClick={onBack}>← 地図に戻る</button>
         <strong style={{flex:1}}>ストリートビュー</strong>
         {!editing && <>
+          <button type="button" style={button} aria-pressed={layer} onClick={()=>{
+            if(!layer && !window.confirm('作成した建物を重ねるには Maps JavaScript API が必要です。Dynamic Street View の料金が発生する場合があります。撮影地点は地図中央付近に戻ります。続けますか？'))return;
+            setLayer(!layer);
+          }}>{layer?'通常表示':'建物を重ねる'}</button>
           <button type="button" style={button} onClick={()=>setRevision(n=>n+1)}>再試行</button>
           <button type="button" style={button} onClick={()=>setEditing(true)}>キー設定</button>
         </>}
@@ -878,13 +908,27 @@ function StreetViewPanel({ location, onBack }) {
           setApiKey(key);
           setEditing(false);
         }}>
-          <strong>Google Maps Embed API キー</strong>
-          <p>Maps Embed API を有効にした Google のキーを入力してください。Cesium ion の鍵は使えません。</p>
+          <strong>Google {layer?'Maps JavaScript API':'Maps Embed API'} キー</strong>
+          <p>通常表示は Maps Embed API、建物表示は Maps JavaScript API を有効にした Google のキーを入力してください。Cesium ion の鍵は使えません。</p>
           <p>「Google 地図の確認」と共通のキーをこのブラウザに保存します。表示できない場合はキーとサイトの許可設定をご確認ください。</p>
           <input name="mapsKey" aria-label="Google API キー" type="password" autoComplete="off" required pattern=".*\S.*" placeholder="Google API キー" style={{width:'100%',boxSizing:'border-box',padding:7,marginBottom:10}}/>
           <button type="submit" style={{...button,background:'#2563eb'}}>保存して表示</button>
           {apiKey && <button type="button" style={button} onClick={()=>setEditing(false)}>キャンセル</button>}
         </form>
+      ) : layer ? (
+        <>
+          <div style={{padding:'4px 8px',background:'#0f172a'}}>
+            {models.length?'作成建物・約300m以内（位置は概算）':'作成した建物がありません'}　
+            <label>視点高(m) <input type="number" step="0.5" value={eye} style={{width:60}} onChange={e=>setEye(Number(e.target.value))}/></label>
+          </div>
+          <iframe ref={frame} key={'models'+revision} title="ストリートビューと作成建物"
+            style={{flex:1,width:'100%',minHeight:200,border:0}} src="street-buildings.html"
+            onLoad={e=>{
+              const child=e.currentTarget.contentWindow;
+              child.setModels(models,eye);
+              child.startStreet(apiKey,location);
+            }}/>
+        </>
       ) : (
         <iframe key={revision} title="Google ストリートビュー" style={{flex:1,width:'100%',minWidth:200,minHeight:200,border:0}}
           referrerPolicy="strict-origin-when-cross-origin" allowFullScreen
@@ -11546,7 +11590,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
           </>
         );
       })()}
-      {streetLocation && <StreetViewPanel location={streetLocation} onBack={()=>setStreetLocation(null)} />}
+      {streetLocation && <StreetViewPanel solids={solids} blds={blds} location={streetLocation} onBack={()=>setStreetLocation(null)} />}
       {/* 座標バー */}
       <div style={{
         position: 'absolute', bottom: 4, left: 4, right: 4,
