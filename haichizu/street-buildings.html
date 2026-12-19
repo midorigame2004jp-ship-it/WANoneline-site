@@ -2,20 +2,26 @@
 <html lang="ja"><meta charset="utf-8"><title>ストリートビューと建物</title>
 <style>
 body{margin:0;background:#1e293b;color:white;font:12px sans-serif}
-#models{z-index:1} #info{z-index:2} #count{position:absolute;top:6px;left:6px;background:#102338db;color:white;padding:4px;pointer-events:none;z-index:2}
-#scene,#models{position:absolute;inset:0;width:100%;height:100%}
-#models{pointer-events:none}
+html,body{height:100%}
+#scene{position:absolute;inset:0;width:100%;height:100%;isolation:isolate}
+#info{z-index:2}
 #info{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#172338ed;padding:12px;border-radius:6px;line-height:1.7;width:min(80%,360px)}
 </style>
-<div id="count"></div><div id="scene"></div><canvas id="models"></canvas><div id="info" role="status">読み込み中…</div>
+<div id="scene"></div><div id="info" role="status">読み込み中…</div>
 <script>
 'use strict';
-const scene=document.querySelector('#scene'), canvas=document.querySelector('#models');
-const ctx=canvas.getContext('2d'), info=document.querySelector('#info');
+const scene=document.querySelector('#scene'), info=document.querySelector('#info');
+let canvas,ctx,count;
+function attachOverlay(layer,status){
+  canvas=layer;
+  count=status;
+  ctx=canvas.getContext('2d');
+}
 let pano, models=[], eye=2.5, pending=false, failed=false;
 const rad=Math.PI/180;
 function failure(message){
   failed=true;
+  if(count)count.textContent='建物表示を停止しました';
   info.hidden=false;
   info.textContent=message;
   ctx.clearRect(0,0,canvas.width,canvas.height);
@@ -51,7 +57,8 @@ function setModels(next,height){
   schedule();
 }
 function schedule(){
-  if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;draw()})}
+  if(!pending){pending=true;requestAnimationFrame(()=>{pending=false;
+    try{draw()}catch(error){count.textContent='建物の描画エラー・再試行してください';console.error(error)}})}
 }
 // カメラより後ろの頂点は手前の平面で切り、視点をまたぐ壁の反転を防ぐ。
 function clip(points){
@@ -70,7 +77,10 @@ function clip(points){
 function draw(){
   if(!pano||failed)return;
   const pos=pano.getPosition(),w=scene.clientWidth,h=scene.clientHeight;
-  if(!pos||!w||!h)return;
+  if(!pos||!w||!h){
+    count.textContent='撮影位置を取得中…';
+    return;
+  }
   const scale=Math.min(2,devicePixelRatio);
   if(canvas.width!==Math.round(w*scale)||canvas.height!==Math.round(h*scale)){
     canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale);
@@ -104,13 +114,13 @@ function draw(){
       faces.push({rings,depth:rings[0].reduce((s,v)=>s+v.d,0)/rings[0].length,color:model.color});
     }
   }
-  document.getElementById('count').textContent=!models.length?'建物データなし':
+  count.textContent=!models.length?'建物データなし':
     !near.size?'約300m圏外・最寄り約'+Math.round(nearest)+'m。地図で建物の近くへ移動してください':
     !visible.size?'周辺に'+near.size+'棟・向きや視点高を変えてください':
     '表示 約'+visible.size+'棟 / 周辺 '+near.size+'棟';
   faces.sort((a,b)=>b.depth-a.depth);
   ctx.lineWidth=1.3;
-  ctx.strokeStyle='#093c64';
+  ctx.strokeStyle='#00e5ff';
   for(const face of faces){
     ctx.beginPath();
     for(const ring of face.rings){
@@ -121,7 +131,7 @@ function draw(){
       }
       ctx.closePath();
     }
-    ctx.globalAlpha=0.18;
+    ctx.globalAlpha=0.22;
     ctx.fillStyle=face.color||'#49baff';
     ctx.fill('evenodd');
     ctx.globalAlpha=0.64;

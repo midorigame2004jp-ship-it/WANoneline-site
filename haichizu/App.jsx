@@ -34336,6 +34336,7 @@ window.App = function App() {
           onStartDragNode={cesiumOnStartDragNode}
           onEndDragNode={cesiumOnEndDragNode}
           onRemoveWp={cesiumOnRemoveWp}
+          gsiTerrain={terrainDraw} gsiDiv={_terrainDiv()}
           blds={flatBlocks}
           solids={solids}
           setSolids={setSolids} setSolidsDirect={setSolidsDirect}
@@ -34591,6 +34592,7 @@ window.App = function App() {
           onStartDragNode={cesiumOnStartDragNode}
           onEndDragNode={cesiumOnEndDragNode}
           onRemoveWp={cesiumOnRemoveWp}
+          gsiTerrain={terrainDraw} gsiDiv={_terrainDiv()}
           blds={flatBlocks}
           solids={solids}
           setSolids={setSolids} setSolidsDirect={setSolidsDirect}

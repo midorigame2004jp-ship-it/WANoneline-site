@@ -850,7 +850,7 @@ function _cesiumStopOwnLoop(viewer) {
 function StreetViewPanel({ location, onBack, solids, blds }) {
   const [layer,setLayer]=useState(false);
   const [eye,setEye]=useState(2.5);
-  const frame=useRef(null);
+  const frame=useRef(null), overlay=useRef(null), count=useRef(null);
   const models=useMemo(()=>{
     if(!layer)return [];
     const sources=new Map((blds||[]).map(b=>[b.buildingId+'|'+b.blockIdx,b._src]));
@@ -923,15 +923,20 @@ function StreetViewPanel({ location, onBack, solids, blds }) {
             {models.length?'建物 ON・水色は取込（概算）':'建物がありません'}　
             <label>視点高(m) <input type="number" step="0.5" value={eye} style={{width:60}} onChange={e=>setEye(Number(e.target.value))}/></label>
           </div>
+          <div ref={count} role="status" style={{background:'#0f172a',padding:'2px 8px'}}>撮影地点を確認中…</div>
+          <div style={{position:'relative',flex:1,minHeight:200}}>
           <iframe ref={frame} key={'models'+revision} title="ストリートビューと作成建物"
-            style={{flex:1,width:'100%',minHeight:200,border:0}} src="street-buildings.html"
+            style={{position:'absolute',inset:0,width:'100%',height:'100%',border:0}} src="street-buildings.html?v=3"
             onLoad={e=>{
               const child=e.currentTarget.contentWindow;
-              if(!child?.setModels){setNotice('建物表示を読み込めません。再試行してください。');return;}
+              if(!child?.attachOverlay){setNotice('建物表示を読み込めません。再試行してください。');return;}
               setNotice('');
+              child.attachOverlay(overlay.current,count.current);
               child.setModels(models,eye);
               child.startStreet(apiKey,location);
             }}/>
+          <canvas ref={overlay} aria-hidden="true" style={{position:'absolute',inset:0,width:'100%',height:'100%',zIndex:1,pointerEvents:'none'}}/>
+          </div>
         </>
       ) : (
         <iframe key={revision} title="Google ストリートビュー" style={{flex:1,width:'100%',minWidth:200,minHeight:200,border:0}}
@@ -948,7 +953,22 @@ function CesiumMap(props) {
   return React.createElement(CesiumViewerSession, { ...props, key: attempt, retryViewer: () => setAttempt(n => n + 1) });
 }
 
-function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ, onDropNode, onAddWp, onMoveWp, onDropWp, onRemoveWp, onMoveNode, onStartDragNode, onEndDragNode, hoverId, hoverSeg, setHoverId, setHoverSeg, setWireTip, routeFilter, routeSegs, setRouteFilter, focusNodeRef, focusPosRef, onFocusNode, dragUpdateRef, dragStateRef, cesiumRenderRef, cesiumQueryRef, movedNodeRef, blds, solids, setSolids, setSolidsDirect, hSections = [], onAddBuilding, onResizeBuilding, onMoveBldFace, onDeleteBuilding, onRotateBuilding, onMoveBuilding, onAddBlock, onSetBlockPoints, onDeleteBlock, onRevertExtrude, onMergeBlockIntoParent, onRenameBuilding = null, sharedBaseElev, onBaseElevChange, onBldUndo, onBldRedo, onBldPushUndo, onRemoveNodePos, setCurrentSSE = () => {}, plantNorthAngle = 0, setPlantNorthAngle, qualitySettings = null, impLabelDistM = _IMP_LABEL_DIST_DEFAULT, sectionOverlays = [], onFocusBld = null, onDeleteBld = null, buildingsFull = [], floorFollow = true, onToggleFloorFollow = null, onAddFloor = null, onUpdateFloor = null, onDeleteFloor = null, onExportBuildings = null, onImportBuildings = null, onAddPartition = null, onUpdatePartition = null, onDeletePartition = null, onAddDoor = null, onDeleteDoor = null, onOpenBuildingEditor = null, winState = null,
+// 図の Z=0 に対応する楕円体高。屋根を含む表面の標高そのものを基準にはしない。
+function cesiumDrawingDatum(samples, terrain, div, fallback) {
+  if (!terrain?.elevations || !samples?.length) return fallback;
+  const offsets=[];
+  for(const {x,y,height} of samples){
+    if(!Number.isFinite(height) || height < -500 || height > 10000)continue;
+    const ground=terrainZAt(terrain,TW,TH,x,y,1,1,div);
+    if(Number.isFinite(ground))offsets.push(height-ground);
+  }
+  if(offsets.length<4)return fallback;
+  offsets.sort((a,b)=>a-b);
+  // 建屋・樹木による上振れを避け、極端な低い点も除く。
+  return offsets[Math.floor((offsets.length-1)*0.2)];
+}
+
+function CesiumViewerSession({ gsiTerrain, gsiDiv, retryViewer, winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ, onDropNode, onAddWp, onMoveWp, onDropWp, onRemoveWp, onMoveNode, onStartDragNode, onEndDragNode, hoverId, hoverSeg, setHoverId, setHoverSeg, setWireTip, routeFilter, routeSegs, setRouteFilter, focusNodeRef, focusPosRef, onFocusNode, dragUpdateRef, dragStateRef, cesiumRenderRef, cesiumQueryRef, movedNodeRef, blds, solids, setSolids, setSolidsDirect, hSections = [], onAddBuilding, onResizeBuilding, onMoveBldFace, onDeleteBuilding, onRotateBuilding, onMoveBuilding, onAddBlock, onSetBlockPoints, onDeleteBlock, onRevertExtrude, onMergeBlockIntoParent, onRenameBuilding = null, sharedBaseElev, onBaseElevChange, onBldUndo, onBldRedo, onBldPushUndo, onRemoveNodePos, setCurrentSSE = () => {}, plantNorthAngle = 0, setPlantNorthAngle, qualitySettings = null, impLabelDistM = _IMP_LABEL_DIST_DEFAULT, sectionOverlays = [], onFocusBld = null, onDeleteBld = null, buildingsFull = [], floorFollow = true, onToggleFloorFollow = null, onAddFloor = null, onUpdateFloor = null, onDeleteFloor = null, onExportBuildings = null, onImportBuildings = null, onAddPartition = null, onUpdatePartition = null, onDeletePartition = null, onAddDoor = null, onDeleteDoor = null, onOpenBuildingEditor = null, winState = null,
   // ── 配置済み配電盤 ──
   // 盤のスキーマ（wx,wyが角／rotが絶対角／wzがグリッドpx）を知るのは panelPlacementCore.js だけ。
   // ここでは ppc* ヘルパー越しにしか触らない。ドロップ判定も App 側の関数を受け取って使う
@@ -977,6 +997,8 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
   //   立体の地図（Google の 3D タイル）は Cesium ion の鍵で読み込む。公開版には鍵を置かない（ユーザー方針）ので必ず失敗し、
   //   これまでは黙って衛星写真の地球（見た目が2D）に切り替えていた。切り替えずに理由を窓に出す。
   //   旗 window.__CESIUM3D_FALLBACK_SATELLITE = true で従来（衛星写真に切り替える）＝陽性対照。
+  const drawingRef=useRef(null);
+  drawingRef.current={terrain:gsiTerrain,div:gsiDiv};
   const [streetLocation, setStreetLocation] = useState(null);
   const [unavail3d, setUnavail3d] = useState(null);
   // ===== 階（建物内部 Phase A）用のUI状態 =====
@@ -1801,6 +1823,14 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
       // 壁面・上面・下面の区別なし。全面同一パス。
       // ============================================================
       const buildBldEntities = (v, bldList, baseElev, abs, passedSolids) => {
+        const drawing=drawingRef.current;
+        const localDatum=(point,height)=>drawing.terrain && Number.isFinite(height)
+          ? height-terrainZAt(drawing.terrain,TW,TH,point.x,point.y,1,1,drawing.div) : height;
+        if(!abs && (v._drawingTerrain!==drawing.terrain || v._drawingDiv!==drawing.div)){
+          v._drawingTerrain=drawing.terrain;
+          v._drawingDiv=drawing.div;
+          v._drawingVersion=(v._drawingVersion||0)+1;
+        }
         // Per-solidキャッシュ初期化
         if (!v._solidCache) v._solidCache = new Map();
         const _solidFP = (s, base, absMode) => {
@@ -1808,7 +1838,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
             f.id + ':' + (f.vertices || []).map(vt => `${vt.x.toFixed(1)},${vt.y.toFixed(1)},${vt.z.toFixed(1)}`).join(';') +
             (f.holes ? ':h' + f.holes.map(h => h.map(vt => `${vt.x.toFixed(1)},${vt.y.toFixed(1)},${vt.z.toFixed(1)}`).join(';')).join('|') : '')
           ).join('|');
-          return `${s.id}~${s.color || ''}~${s.label || ''}~${base.toFixed(2)}~${absMode}~${fStr}`;
+          return `${s.id}~${s.color || ''}~${s.label || ''}~${base.toFixed(2)}~${absMode}~${v._drawingVersion||0}~${fStr}`;
         };
         // 削除されたsolidのキャッシュを除去
         const _activeIds = new Set((passedSolids || []).map(s => s.id));
@@ -2014,7 +2044,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
             let _base = baseElev;
             if (!abs && v.scene.globe && v.scene.globe.show && solid.faces.length > 0) {
               const vt0 = solid.faces[0].vertices && solid.faces[0].vertices[0];
-              if (vt0) { const g = gridToGeo(vt0.x, vt0.y); const gh = v.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(g.lng, g.lat)); if (gh != null && gh > -500) _base = gh; }
+              if (vt0) { const g = gridToGeo(vt0.x, vt0.y); const gh = v.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(g.lng, g.lat)); if (gh != null && gh > -500) _base = localDatum(vt0,gh); }
             }
             // 指紋に印を足す（旗を切ったとき entity の道がこの記録を使い回さないように）。名前は塊の LabelCollection に置く
             const _fpI = _solidFP(solid, baseElev, abs) + '~imp';
@@ -2061,7 +2091,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
               const g = gridToGeo(vt0.x, vt0.y);
               const carto = Cesium.Cartographic.fromDegrees(g.lng, g.lat);
               const gh = v.scene.globe.getHeight(carto);
-              if (gh != null && gh > -500) localBaseElev = gh;
+              if (gh != null && gh > -500) localBaseElev = localDatum(vt0,gh);
             }
           }
 
@@ -2493,7 +2523,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
       // 3Dモード: 3D Tilesの実際の地表面を非同期サンプル → 建屋再配置
       if (mode === '3d' && using3DTiles) {
         // フィールド内側を密にサンプル（端は海面等を拾いやすいので margin 20% 内側）
-        const samplePositions = [];
+        const samplePositions = [], drawingPoints=[];
         const NS = 6;
         const margin = 0.2; // 端20%を除外
         for (let r = 0; r <= NS; r++) {
@@ -2501,18 +2531,28 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
             const tx = margin + (1 - 2 * margin) * c / NS;
             const ty = margin + (1 - 2 * margin) * r / NS;
             const g = gridToGeo(TW * tx, TH * ty);
+            drawingPoints.push({x:TW*tx,y:TH*ty});
             samplePositions.push(Cesium.Cartographic.fromDegrees(g.lng, g.lat));
           }
         }
-        viewer.scene.sampleHeightMostDetailed(samplePositions).then(updated => {
+        // 仮配置した自分の建屋の屋根を基準面に拾わない。
+        const excluded = [
+          ...(viewer._impBatch?.chunks || []).map(chunk=>chunk.prim),
+          ...(viewer._bldExtraEntities || []),
+          ...(viewer._bldEntities || [])
+        ].filter(Boolean);
+        viewer.scene.sampleHeightMostDetailed(samplePositions,excluded).then(updated => {
           if (destroyed || viewer.isDestroyed()) return;
-          const heights = updated.map(p => p.height).filter(h => h != null && h > -500 && h < 10000);
+          const heights = updated.map(p => p?.height).filter(h => h != null && h > -500 && h < 10000);
           if (heights.length > 0) {
             // 中央値を使用（フィールド全体の代表高度）
             heights.sort((a, b) => a - b);
             const medianIdx = Math.floor(heights.length / 2);
-            const groundH = heights[medianIdx];
-            console.log(`3D Tiles地表面: 中央値=${groundH.toFixed(2)}m (${heights.length}点, 範囲:${heights[0].toFixed(1)}～${heights[heights.length - 1].toFixed(1)}m)`);
+            viewer._rawSurfaceMedian=heights[medianIdx];
+            viewer._drawingSamples=drawingPoints.map((pt,i)=>({x:pt.x,y:pt.y,height:updated[i]?.height}));
+            const ref=drawingRef.current;
+            const groundH=cesiumDrawingDatum(viewer._drawingSamples,ref.terrain,ref.div,viewer._rawSurfaceMedian);
+            console.log(`3D Tiles図面基準=${groundH.toFixed(2)}m (${heights.length}点, 範囲:${heights[0].toFixed(1)}～${heights[heights.length - 1].toFixed(1)}m)`);
             viewer._siteBaseElevation = groundH;
             setLocalBaseElev(groundH); // nodeEntities useEffectを再トリガー → アイコン位置をwireに合わせる
             if (onBaseElevChange) onBaseElevChange(groundH);
@@ -6074,6 +6114,14 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
     if (mode === '3d' && sharedBaseElev != null && sharedBaseElev > 0.01) {
       v._siteBaseElevation = sharedBaseElev;
     }
+    if(mode==='3d' && v._drawingSamples){
+      const datum=cesiumDrawingDatum(v._drawingSamples,gsiTerrain,gsiDiv,v._rawSurfaceMedian);
+      if(datum!==v._siteBaseElevation){
+        v._siteBaseElevation=datum;
+        setLocalBaseElev(datum);
+        onBaseElevChange?.(datum);
+      }
+    }
     const baseElev = v._siteBaseElevation || 0;
     const abs3d = (mode === '3d');
     const _rebuildBlds = blds || INIT_BLDS;
@@ -6493,7 +6541,7 @@ function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, 
     if (abs3d && v._adjustBldGroundLevel) {
       v._adjustBldGroundLevel(v, blds || INIT_BLDS, baseElev);
     }
-  }, [blds, solids, initDone, sharedBaseElev]);
+  }, [blds, solids, initDone, sharedBaseElev, gsiTerrain, gsiDiv]);
 
   // 歯車の「取り込んだ建物の名前を出す近さ」が変わったら、作り直さずに近さだけ変える
   useEffect(() => {
