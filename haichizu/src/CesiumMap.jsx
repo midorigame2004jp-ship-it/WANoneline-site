@@ -853,10 +853,11 @@ function StreetViewPanel({ location, onBack, solids, blds }) {
   const frame=useRef(null);
   const models=useMemo(()=>{
     if(!layer)return [];
-    const imported=new Set((blds||[]).filter(b=>b._src?.由来).map(b=>b.buildingId));
+    const sources=new Map((blds||[]).map(b=>[b.buildingId+'|'+b.blockIdx,b._src]));
     const result=[];
     for(const solid of solids||[]){
-      if(imported.has(solid.buildingId))continue;
+      const source=sources.get(solid.buildingId+'|'+solid.blockIdx);
+      const ground=Number.isFinite(source?.GL)?source.GL:0;
       const faces=[];
       let origin, radius=0;
       for(const face of solid.faces||[]){
@@ -865,11 +866,11 @@ function StreetViewPanel({ location, onBack, solids, blds }) {
           const g=gridToGeo(v.x,v.y);
           if(!origin)origin=g;
           radius=Math.max(radius,111320*Math.hypot(g.lat-origin.lat,g.lng-origin.lng));
-          return {lat:g.lat,lng:g.lng,z:v.z||0};
+          return {lat:g.lat,lng:g.lng,z:(v.z||0)-ground};
         }));
         faces.push(rings);
       }
-      if(origin)result.push({lat:origin.lat,lng:origin.lng,radius,faces,color:solid.color});
+      if(origin)result.push({lat:origin.lat,lng:origin.lng,radius,faces,id:solid.buildingId,color:source?.由来?"#16b9ed":solid.color});
     }
     return result;
   },[layer,solids,blds]);
@@ -889,14 +890,15 @@ function StreetViewPanel({ location, onBack, solids, blds }) {
         <button type="button" style={button} onClick={onBack}>← 地図に戻る</button>
         <strong style={{flex:1}}>ストリートビュー</strong>
         {!editing && <>
-          <button type="button" style={button} aria-pressed={layer} onClick={()=>{
-            if(!layer && !window.confirm('作成した建物を重ねるには Maps JavaScript API が必要です。Dynamic Street View の料金が発生する場合があります。撮影地点は地図中央付近に戻ります。続けますか？'))return;
+          <button type="button" style={{...button,background:layer?'#334155':'#0369a1'}} aria-pressed={layer} onClick={()=>{
+            if(!layer && !window.confirm('作成・取込建物を重ねるには Maps JavaScript API が必要です。Dynamic Street View の料金が発生する場合があります。撮影地点は地図中央付近に戻ります。続けますか？'))return;
             setLayer(!layer);
           }}>{layer?'通常表示':'建物を重ねる'}</button>
           <button type="button" style={button} onClick={()=>setRevision(n=>n+1)}>再試行</button>
           <button type="button" style={button} onClick={()=>setEditing(true)}>キー設定</button>
         </>}
       </div>
+      {!layer && !editing && <div style={{padding:'3px 8px',background:'#0f172a'}}>建物表示 OFF　「建物を重ねる」で作成・取込建物を表示</div>}
       {notice && <div role="status">{notice}</div>}
       {editing ? (
         <form style={{margin:'auto',padding:16,maxWidth:400,lineHeight:1.7}} onSubmit={e=>{
@@ -918,13 +920,15 @@ function StreetViewPanel({ location, onBack, solids, blds }) {
       ) : layer ? (
         <>
           <div style={{padding:'4px 8px',background:'#0f172a'}}>
-            {models.length?'作成建物・約300m以内（位置は概算）':'作成した建物がありません'}　
+            {models.length?'建物 ON・水色は取込（概算）':'建物がありません'}　
             <label>視点高(m) <input type="number" step="0.5" value={eye} style={{width:60}} onChange={e=>setEye(Number(e.target.value))}/></label>
           </div>
           <iframe ref={frame} key={'models'+revision} title="ストリートビューと作成建物"
             style={{flex:1,width:'100%',minHeight:200,border:0}} src="street-buildings.html"
             onLoad={e=>{
               const child=e.currentTarget.contentWindow;
+              if(!child?.setModels){setNotice('建物表示を読み込めません。再試行してください。');return;}
+              setNotice('');
               child.setModels(models,eye);
               child.startStreet(apiKey,location);
             }}/>
