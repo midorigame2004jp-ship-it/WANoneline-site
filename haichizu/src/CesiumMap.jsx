@@ -847,7 +847,13 @@ function _cesiumStopOwnLoop(viewer) {
 }
 
 // ===== CesiumMapコンポーネント =====
-function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ, onDropNode, onAddWp, onMoveWp, onDropWp, onRemoveWp, onMoveNode, onStartDragNode, onEndDragNode, hoverId, hoverSeg, setHoverId, setHoverSeg, setWireTip, routeFilter, routeSegs, setRouteFilter, focusNodeRef, focusPosRef, onFocusNode, dragUpdateRef, dragStateRef, cesiumRenderRef, cesiumQueryRef, movedNodeRef, blds, solids, setSolids, setSolidsDirect, hSections = [], onAddBuilding, onResizeBuilding, onMoveBldFace, onDeleteBuilding, onRotateBuilding, onMoveBuilding, onAddBlock, onSetBlockPoints, onDeleteBlock, onRevertExtrude, onMergeBlockIntoParent, onRenameBuilding = null, sharedBaseElev, onBaseElevChange, onBldUndo, onBldRedo, onBldPushUndo, onRemoveNodePos, setCurrentSSE = () => {}, plantNorthAngle = 0, setPlantNorthAngle, qualitySettings = null, impLabelDistM = _IMP_LABEL_DIST_DEFAULT, sectionOverlays = [], onFocusBld = null, onDeleteBld = null, buildingsFull = [], floorFollow = true, onToggleFloorFollow = null, onAddFloor = null, onUpdateFloor = null, onDeleteFloor = null, onExportBuildings = null, onImportBuildings = null, onAddPartition = null, onUpdatePartition = null, onDeletePartition = null, onAddDoor = null, onDeleteDoor = null, onOpenBuildingEditor = null, winState = null,
+function CesiumMap(props) {
+  // 配置図の編集中データを残し、再試行した窓のビューアだけを作り直す。
+  const [attempt, setAttempt] = useState(0);
+  return React.createElement(CesiumViewerSession, { ...props, key: attempt, retryViewer: () => setAttempt(n => n + 1) });
+}
+
+function CesiumViewerSession({ retryViewer, winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ, onDropNode, onAddWp, onMoveWp, onDropWp, onRemoveWp, onMoveNode, onStartDragNode, onEndDragNode, hoverId, hoverSeg, setHoverId, setHoverSeg, setWireTip, routeFilter, routeSegs, setRouteFilter, focusNodeRef, focusPosRef, onFocusNode, dragUpdateRef, dragStateRef, cesiumRenderRef, cesiumQueryRef, movedNodeRef, blds, solids, setSolids, setSolidsDirect, hSections = [], onAddBuilding, onResizeBuilding, onMoveBldFace, onDeleteBuilding, onRotateBuilding, onMoveBuilding, onAddBlock, onSetBlockPoints, onDeleteBlock, onRevertExtrude, onMergeBlockIntoParent, onRenameBuilding = null, sharedBaseElev, onBaseElevChange, onBldUndo, onBldRedo, onBldPushUndo, onRemoveNodePos, setCurrentSSE = () => {}, plantNorthAngle = 0, setPlantNorthAngle, qualitySettings = null, impLabelDistM = _IMP_LABEL_DIST_DEFAULT, sectionOverlays = [], onFocusBld = null, onDeleteBld = null, buildingsFull = [], floorFollow = true, onToggleFloorFollow = null, onAddFloor = null, onUpdateFloor = null, onDeleteFloor = null, onExportBuildings = null, onImportBuildings = null, onAddPartition = null, onUpdatePartition = null, onDeletePartition = null, onAddDoor = null, onDeleteDoor = null, onOpenBuildingEditor = null, winState = null,
   // ── 配置済み配電盤 ──
   // 盤のスキーマ（wx,wyが角／rotが絶対角／wzがグリッドpx）を知るのは panelPlacementCore.js だけ。
   // ここでは ppc* ヘルパー越しにしか触らない。ドロップ判定も App 側の関数を受け取って使う
@@ -1390,6 +1396,7 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
   // Cesiumビューア初期化（1回だけ）
   useEffect(() => {
     if (!containerRef.current || typeof Cesium === 'undefined') return;
+    const CESIUM_TOKEN = readCesiumToken();
     const _衛星へ = typeof window !== 'undefined' && window.__CESIUM3D_FALLBACK_SATELLITE === true;
     if (mode === '3d' && !CESIUM_TOKEN && !_衛星へ) {
       // 鍵が無い＝立体の地図は必ず読めない。地図そのものを作らない（何も描かず、重さも使わない）
@@ -8912,23 +8919,25 @@ function CesiumMap({ winW, winH, mode, allMapPos, nodes, segs, segWp, wpZ, mapZ,
       {unavail3d && (
         <div data-cesium3d-unavailable="1" style={{ position: 'absolute', inset: 0, zIndex: 30, display: 'flex', alignItems: 'center', justifyContent: 'center',
           background: '#1E293B', color: '#FCA5A5', fontSize: 13, lineHeight: 1.6, padding: 20, textAlign: 'center', whiteSpace: 'pre-wrap' }}>
-          <div>
+          <div style={{maxHeight:'100%',overflow:'auto',width:'100%'}}>
             {unavail3d}
-            {/* 鍵が無いときだけ、この PC に鍵を入れる欄を出す（2026-12-12）。鍵はこのブラウザの localStorage だけに残る */}
-            {!CESIUM_TOKEN && (
+            <div style={{color:'#E2E8F0',marginTop:10}}>
+              Cesium ion の鍵を何度でも入力し直せます。新しい鍵はこのブラウザに保存されます。
+            </div>
               <form data-cesium-ion-key-form="1" style={{ marginTop: 12, display: 'flex', gap: 6, justifyContent: 'center', flexWrap: 'wrap' }}
                 onSubmit={e => {
                   e.preventDefault();
                   const v = (e.currentTarget.elements.ionKey.value || '').trim();
                   if (!v) return;
                   try { localStorage.setItem(CESIUM_ION_LOCAL_KEY, v); } catch (_) { alert('このブラウザでは保存できません'); return; }
-                  location.reload();
+                  retryViewer();
                 }}>
-                <input name="ionKey" type="password" autoComplete="off" placeholder="Cesium ion の鍵（この PC だけに保存）"
+                <input name="ionKey" required aria-label="Cesium ion の鍵" type="password" autoComplete="off" placeholder="Cesium ion の鍵（この PC だけに保存）"
                   style={{ width: 260, fontSize: 12, padding: '3px 6px', borderRadius: 4, border: '1px solid #64748B', background: '#0F172A', color: '#E2E8F0' }} />
-                <button type="submit" style={{ fontSize: 12, padding: '3px 10px', borderRadius: 4, border: 'none', background: '#2563EB', color: '#FFF', cursor: 'pointer' }}>鍵を入れて読み直す</button>
+                <button type="submit" style={{ fontSize: 12, padding: '3px 10px', borderRadius: 4, border: 'none', background: '#2563EB', color: '#FFF', cursor: 'pointer' }}>鍵を保存して再試行</button>
+                {readCesiumToken() && <button type="button" onClick={retryViewer}
+                  style={{fontSize:12,padding:'3px 10px',cursor:'pointer'}}>同じ鍵で再試行</button>}
               </form>
-            )}
           </div>
         </div>
       )}
